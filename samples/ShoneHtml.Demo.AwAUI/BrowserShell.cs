@@ -1,3 +1,4 @@
+using AwAUI.Threading;
 using AwAUI.UI;
 using ShoneHtml;
 using ShoneHtml.AwAUI;
@@ -11,13 +12,15 @@ public sealed class BrowserShell : Component
     private readonly HtmlPage _page;
     private readonly HtmlBrowser _browser;
     private readonly HtmlBrowserView _view;
+    private readonly AwAUIContext _browserContext = new();
+    private SynchronizationContext? _previousSynchronizationContext;
     private readonly State<string> _address = new("https://ebtool.com/zh-CN/html5-test/");
     private readonly State<string> _status = new("Ready");
 
     public BrowserShell()
     {
         _browser = new HtmlBrowser(new HtmlBrowserOptions { ScriptMode = HtmlBrowserScriptMode.TrustedInProcess },
-            SynchronizationContext.Current);
+            _browserContext);
         _page = HtmlPage.Parse("""
     <!doctype html>
     <html lang="en">
@@ -108,9 +111,65 @@ public sealed class BrowserShell : Component
         }
     }
 
+    protected override void OnMount()
+    {
+        _browserContext.Attach();
+        _previousSynchronizationContext = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(_browserContext);
+    }
+
     protected override void OnUnmount()
     {
         _browser.Dispose();
         _page.Dispose();
+        if (ReferenceEquals(SynchronizationContext.Current, _browserContext))
+            SynchronizationContext.SetSynchronizationContext(_previousSynchronizationContext);
+    }
+
+    private sealed class AwAUIContext : SynchronizationContext
+    {
+        private IDispatcher? _dispatcher;
+
+        internal void Attach() => _dispatcher = Reactive.CurrentThreadDispatcher ??
+            throw new InvalidOperationException("AwAUI UI dispatcher is not available.");
+
+        public override void Post(SendOrPostCallback callback, object? state)
+        {
+            var dispatcher = _dispatcher ?? throw new InvalidOperationException("AwAUI UI dispatcher is not attached.");
+            dispatcher.Post(() => Invoke(callback, state));
+        }
+
+        public override void Send(SendOrPostCallback callback, object? state)
+        {
+            var dispatcher = _dispatcher ?? throw new InvalidOperationException("AwAUI UI dispatcher is not attached.");
+            if (dispatcher.CheckAccess())
+            {
+                Invoke(callback, state);
+                return;
+            }
+
+            var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            dispatcher.Post(() =>
+            {
+                try
+                {
+                    Invoke(callback, state);
+                    completion.SetResult();
+                }
+                catch (Exception error)
+                {
+                    completion.SetException(error);
+                }
+            });
+            completion.Task.GetAwaiter().GetResult();
+        }
+
+        private void Invoke(SendOrPostCallback callback, object? state)
+        {
+            var previous = Current;
+            SetSynchronizationContext(this);
+            try { callback(state); }
+            finally { SetSynchronizationContext(previous); }
+        }
     }
 }
