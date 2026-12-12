@@ -1,8 +1,9 @@
 using System.Runtime.CompilerServices;
 using AngleSharp.Dom;
 using AngleSharp.Html.Dom;
+using AwAUI.Css;
+using AwAUI.Css.Cascade;
 using AwAUI.UI;
-using UiText = AwAUI.UI.Text;
 using UiImage = AwAUI.UI.Image;
 using UiInput = AwAUI.UI.Input;
 using UiButton = AwAUI.UI.Button;
@@ -15,6 +16,9 @@ namespace ShoneHtml.AwAUI;
 public sealed class HtmlDocumentComponent : Component
 {
     private readonly HtmlPage _page;
+    private readonly ConditionalWeakTable<IElement, object> _elementKeys = new();
+    private CascadeStyleSheet? _pageStyleSheet;
+    private string? _pageCssText;
     private long _structureFingerprint;
     private bool _disposed;
 
@@ -22,13 +26,14 @@ public sealed class HtmlDocumentComponent : Component
     {
         _page = page ?? throw new ArgumentNullException(nameof(page));
         Key = page;
+        HtmlCssBridge.EnsureRegistered();
     }
 
     public HtmlPage Page => _page;
     public int BuildCount { get; private set; }
     public bool IsAnimating { get; internal set; }
 
-    protected override string? GlobalStyleSheet => HtmlCssBridge.BuildCssText(_page);
+    protected override string? GlobalStyleSheet => BrowserStyles.Css;
 
     protected override UiNode Build()
     {
@@ -38,24 +43,49 @@ public sealed class HtmlDocumentComponent : Component
         return root is null ? new Div { Class = "shone-html-empty" } : ProjectElement(root);
     }
 
-    protected override void OnMount() => _page.Changed += OnPageChanged;
+    protected override void OnMount()
+    {
+        _page.Changed += OnPageChanged;
+        UpdatePageStyleSheet();
+    }
 
     protected override void OnUnmount()
     {
         if (_disposed) return;
         _disposed = true;
         _page.Changed -= OnPageChanged;
+        if (Root?.Pipeline is RenderPipeline pipeline && _pageStyleSheet is { } sheet)
+            pipeline.RemoveStyleSheet(sheet);
+        _pageStyleSheet = null;
+        _pageCssText = null;
     }
 
     private void OnPageChanged()
     {
-        if (_disposed || IsAnimating) return;
+        if (_disposed) return;
+        UpdatePageStyleSheet();
+        if (IsAnimating) return;
         if (ComputeStructureFingerprint() != _structureFingerprint) Invalidate();
+    }
+
+    private void UpdatePageStyleSheet()
+    {
+        if (Root?.Pipeline is not RenderPipeline pipeline) return;
+        var css = HtmlCssBridge.BuildPageCssText(_page);
+        if (string.Equals(css, _pageCssText, StringComparison.Ordinal)) return;
+
+        var replacement = StyleSheet.Parse(css, "shone-html.css");
+        if (_pageStyleSheet is { } existing)
+            _pageStyleSheet = pipeline.ReplaceStyleSheet(existing, replacement);
+        else
+            _pageStyleSheet = pipeline.AddStyleSheet(replacement, CascadeOrigin.Author);
+        _pageCssText = css;
     }
 
     private long ComputeStructureFingerprint()
     {
         var hash = new HashCode();
+        hash.Add(_page.Title, StringComparer.Ordinal);
         foreach (var node in _page.Document.All)
         {
             hash.Add(node.LocalName, StringComparer.Ordinal);
@@ -71,7 +101,10 @@ public sealed class HtmlDocumentComponent : Component
 
     private UiNode ProjectNode(INode node) => node switch
     {
-        IText text => new UiText(text.Data),
+        // Bare HTML text must remain an anonymous text node. AwAUI.UI.Text is a
+        // block-level text element, so wrapping every DOM text node in it splits
+        // inline runs and makes menu labels appear on their own layout rows.
+        IText text => new TextNode(text.Data),
         IElement element when IsNonRenderedElement(element) => new Fragment(),
         IElement element => ProjectElement(element),
         _ => new Fragment()
@@ -104,7 +137,7 @@ public sealed class HtmlDocumentComponent : Component
             _ => new Div()
         };
 
-        result.Key = RuntimeHelpers.GetHashCode(element);
+        result.Key = _elementKeys.GetValue(element, static _ => new object());
         var id = element.GetAttribute("id");
         result.Id = string.IsNullOrEmpty(id) ? null : id;
         result.Class = BuildClass(element);

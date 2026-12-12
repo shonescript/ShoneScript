@@ -12,6 +12,7 @@ public sealed class HtmlBrowserView : Component
     public HtmlBrowserView(HtmlPage page)
     {
         _page = page ?? throw new ArgumentNullException(nameof(page));
+        HtmlCssBridge.EnsureRegistered();
     }
 
     public HtmlBrowserView(HtmlBrowser browser) : this(browser, null)
@@ -22,14 +23,13 @@ public sealed class HtmlBrowserView : Component
     {
         Browser = browser ?? throw new ArgumentNullException(nameof(browser));
         _page = browser.Page ?? startPage ?? HtmlPage.Parse("");
+        HtmlCssBridge.EnsureRegistered();
     }
 
     public HtmlBrowser? Browser { get; }
     public HtmlPage Page => _page!;
     public Ref<Element> ViewportRef { get; } = new();
     public HtmlDocumentComponent? DocumentComponent => _document;
-
-    protected override string? GlobalStyleSheet => BrowserStyles.Css;
 
     protected override Node Build()
     {

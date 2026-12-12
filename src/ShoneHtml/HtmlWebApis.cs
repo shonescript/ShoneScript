@@ -49,12 +49,17 @@ internal sealed partial class HtmlScriptHost
         });
 
         var css = NewObject();
-        Method(css, "supports", 1, (_, args) => JsValue.From(args.Length switch
+        Method(css, "supports", 1, (_, args) =>
         {
-            >= 2 => HtmlStyles.SupportsDeclaration(args[0].ToJsString(), args[1].ToJsString()),
-            1 => HtmlStyles.SupportsCondition(args[0].ToJsString()),
-            _ => throw TypeError("CSS.supports requires at least one argument")
-        }));
+            if (args.Length == 0) throw TypeError("CSS.supports requires at least one argument");
+            var subject = args[0].ToJsString();
+            var value = args.Length >= 2 ? args[1].ToJsString() : null;
+            if (HtmlCssSupport.TrySupports(subject, value) is { } supported)
+                return JsValue.From(supported);
+            return JsValue.From(value is not null
+                ? HtmlStyles.SupportsDeclaration(subject, value)
+                : HtmlStyles.SupportsCondition(subject));
+        });
         _engine.SetGlobal("CSS", JsValue.From(css));
     }
 
