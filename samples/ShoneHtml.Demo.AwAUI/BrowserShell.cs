@@ -11,7 +11,7 @@ public sealed class BrowserShell : Component
     private readonly HtmlPage _page;
     private readonly HtmlBrowser _browser;
     private readonly HtmlBrowserView _view;
-    private readonly State<string> _address = new("about:blank");
+    private readonly State<string> _address = new("https://ebtool.com/zh-CN/html5-test/");
     private readonly State<string> _status = new("Ready");
 
     public BrowserShell()
