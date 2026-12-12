@@ -204,7 +204,7 @@ public sealed class HtmlView : Panel
                     context.DrawImage(image, ToWindow(frame.Place(item, imageBounds).Bounds));
                 if (item.Text is { Length: > 0 } text)
                     context.Text.Draw(GetTextLayout(text, item.TextStyle), rect.TopLeft,
-                        new TextDrawOptions(item.TextStyle.Color));
+                        new TextDrawOptions(item.TextStyle.Color.ToMew()));
                 if (item.ControlBounds is { } && _fields.TryGetValue(item.Element, out var field))
                     field.Host.Render(context);
                 else if (ReferenceEquals(_focusedElement, item.Element) && IsFocused)
@@ -968,7 +968,7 @@ public sealed class HtmlView : Panel
         {
             pixels ??= HtmlImageDecoder.Decode(bytes);
             if (pixels is { Width: > 0, Height: > 0 } && (long)pixels.Width * pixels.Height <= MaxDecodedImagePixels)
-                entry.Source = HtmlRendererProjection.CreateImageSource(pixels);
+                entry.Source = HtmlMewImage.CreateImageSource(pixels);
         }
         catch (Exception error) when (IsDecodeError(error)) { }
         return entry;

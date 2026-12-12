@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using AngleSharp.Dom;
-using Aprillz.MewUI;
 using ShoneJs.Runtime;
 using ShoneJs.Runtime.Builtins;
 

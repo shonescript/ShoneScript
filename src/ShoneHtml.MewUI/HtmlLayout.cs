@@ -1153,7 +1153,7 @@ internal sealed class HtmlLayout
         private static int AddBox(Plane plane, IElement element, in HtmlStyle style, double border)
         {
             var index = plane.Items.Count;
-            plane.Items.Add(new(new(default, element, style.Background, style.BorderColor ?? style.Text.Color, border, null, style.Text)));
+            plane.Items.Add(new(new(default, element, style.Background.ToMew(), (style.BorderColor ?? style.Text.Color).ToMew(), border, null, style.Text)));
             return index;
         }
 

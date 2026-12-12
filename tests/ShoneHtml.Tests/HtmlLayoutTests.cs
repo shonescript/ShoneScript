@@ -35,14 +35,14 @@ public sealed class HtmlLayoutTests(ITestOutputHelper output)
         var result = new HtmlLayout().Get(page.Document, page.Version, 500, Measure);
 
         var specific = TextItem(result, "specific");
-        Assert.Equal(Color.FromRgb(255, 0, 0), specific.TextStyle.Color);
+        Assert.Equal(HtmlColor.FromRgb(255, 0, 0), specific.TextStyle.Color);
         Assert.Equal("Test Font", specific.TextStyle.FontFamily);
         Assert.Equal(20, specific.TextStyle.FontSize);
         Assert.True(specific.TextStyle.Bold);
         Assert.True(specific.TextStyle.Italic);
-        Assert.Equal(Color.FromRgb(0, 128, 0), TextItem(result, "later").TextStyle.Color);
-        Assert.Equal(Color.FromRgb(0x12, 0x34, 0x56), TextItem(result, "inline").TextStyle.Color);
-        Assert.Equal(Color.FromRgb(0x66, 0x33, 0x99), TextItem(result, "important").TextStyle.Color);
+        Assert.Equal(HtmlColor.FromRgb(0, 128, 0), TextItem(result, "later").TextStyle.Color);
+        Assert.Equal(HtmlColor.FromRgb(0x12, 0x34, 0x56), TextItem(result, "inline").TextStyle.Color);
+        Assert.Equal(HtmlColor.FromRgb(0x66, 0x33, 0x99), TextItem(result, "important").TextStyle.Color);
         Assert.Equal(HtmlTextStyle.Default, TextItem(result, "outside").TextStyle);
     }
 
@@ -342,13 +342,13 @@ public sealed class HtmlLayoutTests(ITestOutputHelper output)
             viewportHeight: height, externalStyleSheet: External), "Target");
 
         var wide = Target(600, 700);
-        Assert.Equal(Color.FromRgb(0, 0, 255), wide.TextStyle.Color);
+        Assert.Equal(HtmlColor.FromRgb(0, 0, 255), wide.TextStyle.Color);
         Assert.False(wide.TextStyle.Bold);
         Assert.Equal(16, wide.TextStyle.FontSize);
         var narrow = Target(400, 600);
-        Assert.Equal(Color.FromRgb(128, 0, 128), narrow.TextStyle.Color);
+        Assert.Equal(HtmlColor.FromRgb(128, 0, 128), narrow.TextStyle.Color);
         Assert.Equal(24, narrow.TextStyle.FontSize);
-        Assert.Equal(Color.FromRgb(0, 0, 255), Target(400, 300).TextStyle.Color);
+        Assert.Equal(HtmlColor.FromRgb(0, 0, 255), Target(400, 300).TextStyle.Color);
     }
 
     [Fact]
@@ -374,7 +374,7 @@ public sealed class HtmlLayoutTests(ITestOutputHelper output)
         var layout = new HtmlLayout();
         var focus = page.Document.GetElementById("focus");
         var first = layout.Get(page.Document, page.Version, 400, Measure);
-        Assert.Equal(Color.FromRgb(255, 0, 0), TextItem(first, "Adjacent").TextStyle.Color);
+        Assert.Equal(HtmlColor.FromRgb(255, 0, 0), TextItem(first, "Adjacent").TextStyle.Color);
         Assert.Equal(HtmlTextStyle.Default, TextItem(first, "Nested").TextStyle);
         Assert.True(TextItem(first, "Sibling").TextStyle.Bold);
         Assert.Equal(20, TextItem(first, "Sibling").TextStyle.FontSize);

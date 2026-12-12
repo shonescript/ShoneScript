@@ -5,7 +5,6 @@ using System.Globalization;
 using System.Text.RegularExpressions;
 using AngleSharp.Dom;
 using AngleSharp.Html.Dom;
-using Aprillz.MewUI;
 
 namespace ShoneHtml;
 

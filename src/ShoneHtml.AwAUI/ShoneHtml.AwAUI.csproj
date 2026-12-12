@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AwAUIUseMarkup>false</AwAUIUseMarkup>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../ShoneHtml/ShoneHtml.csproj" />
+    <PackageReference Include="AwAUI.UI" Version="0.2.4" />
+    <PackageReference Include="AwAUI.Css" Version="0.2.4" />
+    <PackageReference Include="AwAUI.Layout" Version="0.2.4" />
+    <PackageReference Include="AwAUI.Graphics" Version="0.2.4" />
+  </ItemGroup>
+</Project>

@@ -7,11 +7,14 @@
   <ItemGroup>
     <ProjectReference Include="../ShoneJs/ShoneJs.csproj" />
     <PackageReference Include="AngleSharp" Version="1.10.5" />
-    <PackageReference Include="Aprillz.MewUI.Core" Version="0.22.1" />
     <PackageReference Include="Sdcb.SimdCodecs.Webp" Version="2.0.0" />
+    <PackageReference Include="SixLabors.ImageSharp" Version="3.1.12" />
     <InternalsVisibleTo Include="ShoneHtml.Tests" />
     <InternalsVisibleTo Include="ShoneHtml.Worker" />
-    <InternalsVisibleTo Include="ShoneDemo" />
+    <InternalsVisibleTo Include="ShoneHtml.MewUI" />
+    <InternalsVisibleTo Include="ShoneHtml.AwAUI" />
+    <InternalsVisibleTo Include="ShoneBrowser" />
+    <InternalsVisibleTo Include="ShoneDemo.MewUI" />
     <InternalsVisibleTo Include="ShoneScript.Benchmarks" />
   </ItemGroup>
 </Project>

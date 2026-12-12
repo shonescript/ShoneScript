@@ -2,14 +2,14 @@ using System.Globalization;
 using AngleSharp.Dom;
 using AngleSharp.Html.Dom;
 using AngleSharp.Html.Parser;
-using Aprillz.MewUI;
 
 namespace ShoneHtml;
 
 internal sealed record HtmlRendererSnapshot(string Title, HtmlRendererNode[] Nodes);
 internal sealed record HtmlRendererNode(int Id, int Parent, string? Tag, string? Text,
     Dictionary<string, string>? Attributes, string? Css, HtmlRendererPixels? Pixels);
-internal sealed record HtmlRendererPixels(int Width, int Height, byte[] Rgba);
+/// <summary>An immutable RGBA pixel snapshot owned by the core page bridge.</summary>
+public sealed record HtmlRendererPixels(int Width, int Height, byte[] Rgba);
 internal sealed record HtmlRendererMirror(IDocument Document, Dictionary<IElement, int> Ids,
     Dictionary<IElement, string> Styles, Dictionary<IElement, HtmlRendererPixels> Images);
 
@@ -232,14 +232,6 @@ internal static class HtmlRendererProjection
         return new(document, ids, styles, images);
     }
 
-    internal static ImageSource CreateImageSource(HtmlRendererPixels pixels)
-    {
-        _ = PixelBytes(pixels);
-        var bgra = (byte[])pixels.Rgba.Clone();
-        SwapRedBlue(bgra);
-        return ImageSource.FromBgraPixels(pixels.Width, pixels.Height, bgra, true);
-    }
-
     private static HtmlRendererPixels? Decode(byte[] bytes, Budget budget)
     {
         var count = HtmlRaster.GetPixelCount(bytes);
@@ -250,12 +242,6 @@ internal static class HtmlRendererProjection
         if (pixels is not null)
             budget.Image(PixelBytes(pixels));
         return pixels;
-    }
-
-    private static void SwapRedBlue(byte[] pixels)
-    {
-        for (var index = 0; index < pixels.Length; index += 4)
-            (pixels[index], pixels[index + 2]) = (pixels[index + 2], pixels[index]);
     }
 
     private static int PixelBytes(HtmlRendererPixels pixels)

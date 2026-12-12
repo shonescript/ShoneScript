@@ -4,6 +4,8 @@
     <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <AssemblyName>ShoneDemo.MewUI</AssemblyName>
+    <RootNamespace>ShoneDemo.MewUI</RootNamespace>
     <_WorkerRuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">$(NETCoreSdkRuntimeIdentifier)</_WorkerRuntimeIdentifier>
     <_WorkerRuntimeIdentifier Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</_WorkerRuntimeIdentifier>
     <_WorkerProject>../../src/ShoneHtml.Worker/ShoneHtml.Worker.csproj</_WorkerProject>
@@ -14,6 +16,7 @@
   <ItemGroup>
     <PackageReference Include="Aprillz.MewUI" Version="0.22.1" />
     <ProjectReference Include="../../src/ShoneHtml/ShoneHtml.csproj" />
+    <ProjectReference Include="../../src/ShoneHtml.MewUI/ShoneHtml.MewUI.csproj" />
     <!-- Include the worker in NuGet restore without linking it into the Demo. -->
     <ProjectReference Include="$(_WorkerProject)" Condition="'$(_DeployWindowsHtmlWorker)' == 'true'"
                       ReferenceOutputAssembly="false" BuildReference="false" SkipGetTargetFrameworkProperties="true"

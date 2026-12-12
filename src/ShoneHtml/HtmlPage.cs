@@ -53,13 +53,14 @@ public sealed partial class HtmlPage : IDisposable
 
     public string Title => Document.Title ?? "";
     public Uri? Address { get; internal set; }
+    /// <summary>The live AngleSharp document. Read it only from the page owner thread.</summary>
+    public IDocument Document { get; private set; }
     public Uri? BaseAddress => Document.QuerySelector("base[href]")?.GetAttribute("href") is { } href &&
         Uri.TryCreate(Address, href, out var resolved) && HtmlResources.IsHttpAddress(resolved) ? resolved : Address;
 
     public Uri? ResolveAddress(string reference) => Uri.TryCreate(BaseAddress, reference.Trim(), out var result) &&
         HtmlResources.IsHttpAddress(result) ? result : null;
 
-    internal IDocument Document { get; private set; }
     internal HtmlRendererDocument? RendererContext { get; }
     internal bool IsRendererMirror => _rendererIds is not null;
     internal HtmlBrowser? Browser { get; }
@@ -67,8 +68,10 @@ public sealed partial class HtmlPage : IDisposable
     internal CancellationToken Lifetime { get; }
     internal string ResourceStatus { get; private set; } = "";
     internal IElement? FocusedElement { get; private set; }
-    internal long Version { get; private set; }
-    internal event Action? Changed;
+    /// <summary>Monotonically increasing version published after a DOM or resource change.</summary>
+    public long Version { get; private set; }
+    /// <summary>Raised on the page owner dispatcher after <see cref="Version"/> changes.</summary>
+    public event Action? Changed;
     internal string? GetExternalStyle(IElement link) => _styles.GetValueOrDefault(link);
     internal byte[]? GetImage(IElement image) => _images.TryGetValue(image, out var state) ? state.Bytes : null;
     internal HtmlImage ImageState(IElement image) => _images.GetOrCreateValue(image);

@@ -4,6 +4,10 @@ namespace ShoneHtml;
 
 internal static class HtmlRaster
 {
+    private static ReadOnlySpan<byte> PngHeader => [137, 80, 78, 71, 13, 10, 26, 10];
+
+    internal static bool IsPng(ReadOnlySpan<byte> bytes) => bytes.StartsWith(PngHeader);
+
     internal static long GetPixelCount(ReadOnlySpan<byte> bytes)
     {
         if (IsWebp(bytes))
