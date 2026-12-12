@@ -21,6 +21,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
     private int _rewindStart = -1;
     private int _functionDepth, _loopDepth, _switchDepth, _parseDepth;
     private bool _asyncFunction;
+    private bool _allowIn = true;
     private bool AllowAwait => _asyncFunction || goal == ParseGoal.Module && _functionDepth == 0;
     private int _pendingTypeClosers;
     private List<TypeNode?> _lastParameterTypes = [];
@@ -248,7 +249,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         return new BlockStmt(body) { Span = SpanFrom(start.Start), IsStrict = _strict };
     }
 
-    private Stmt VariableDeclaration()
+    private Stmt VariableDeclaration(bool allowMissingConstInitializer = false)
     {
         var start = Take();
         if (Current.Kind is TokenKind.LeftBracket or TokenKind.LeftBrace)
@@ -267,7 +268,8 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
                 throw Error("Duplicate lexical declaration", name);
             var annotation = typeScript && Match(TokenKind.Colon) ? ParseType() : null;
             var init = Match(TokenKind.Equal) ? Expression(1) : null;
-            if (start.Kind == TokenKind.Const && init is null) throw Error("const declaration requires an initializer", Current);
+            if (start.Kind == TokenKind.Const && init is null && !allowMissingConstInitializer)
+                throw Error("const declaration requires an initializer", Current);
             declarations.Add(new VarStmt(start.Kind, name.Text, init)
             {
                 TypeAnnotation = annotation,
@@ -453,27 +455,57 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             return new SyntaxOnlyStmt("for-await");
         }
         Need(TokenKind.LeftParen);
-        Stmt? init = Current.Kind switch
+        if (Match(TokenKind.Semicolon))
         {
-            TokenKind.Semicolon => null,
-            TokenKind.Var or TokenKind.Let or TokenKind.Const => VariableDeclaration(),
-            _ => ExpressionStatementWithoutSemicolon()
-        };
+            var test = Current.Kind == TokenKind.Semicolon ? null : Expression();
+            Need(TokenKind.Semicolon);
+            var update = Current.Kind == TokenKind.RightParen ? null : Expression();
+            Need(TokenKind.RightParen);
+            return new ForStmt(null, test, update, LoopBody());
+        }
+
+        var declaration = Current.Kind is TokenKind.Var or TokenKind.Let or TokenKind.Const;
+        var previousAllowIn = _allowIn;
+        Stmt init;
+        try
+        {
+            _allowIn = false;
+            init = declaration
+                ? VariableDeclaration(allowMissingConstInitializer: true)
+                : ExpressionStatementWithoutSemicolon();
+        }
+        finally { _allowIn = previousAllowIn; }
+
+        if (Current.Kind == TokenKind.In || Current.Kind == TokenKind.Identifier && Current.Text == "of")
+        {
+            var delimiter = Take();
+            if (declaration)
+            {
+                if (init is VarListStmt || init is VarStmt { Init: not null })
+                    throw Error("Invalid for-in/of declaration", delimiter);
+            }
+            else ValidateTarget(((ExprStmt)init).Expression, delimiter);
+            _ = Expression(1);
+            Need(TokenKind.RightParen);
+            _ = LoopBody();
+            return new SyntaxOnlyStmt(delimiter.Kind == TokenKind.In ? "for-in" : "for-of");
+        }
+
+        if (init is VarStmt { Kind: TokenKind.Const, Init: null })
+            throw Error("const declaration requires an initializer", Current);
         Need(TokenKind.Semicolon);
-        var test = Current.Kind == TokenKind.Semicolon ? null : Expression();
+        var testExpression = Current.Kind == TokenKind.Semicolon ? null : Expression();
         Need(TokenKind.Semicolon);
-        var update = Current.Kind == TokenKind.RightParen ? null : Expression();
+        var updateExpression = Current.Kind == TokenKind.RightParen ? null : Expression();
         Need(TokenKind.RightParen);
         var body = LoopBody();
-        if (init is not null)
-        {
-            var lexical = DirectDeclarations([init]).Where(declaration => declaration.Kind != TokenKind.Var)
-                .Select(declaration => declaration.Name).ToHashSet(StringComparer.Ordinal);
-            if (lexical.Count != 0)
-                foreach (var (name, start) in VarDeclaredNames([body], includeFunctions: false))
-                    if (lexical.Contains(name)) throw Error("Declaration conflicts with a loop binding", start);
-        }
-        return new ForStmt(init, test, update, body);
+        var forLoop = new ForStmt(init, testExpression, updateExpression, body);
+        var lexical = DirectDeclarations([init]).Where(item => item.Kind != TokenKind.Var)
+            .Select(item => item.Name).ToHashSet(StringComparer.Ordinal);
+        if (lexical.Count != 0)
+            foreach (var (name, start) in VarDeclaredNames([body], includeFunctions: false))
+                if (lexical.Contains(name)) throw Error("Declaration conflicts with a loop binding", start);
+        return forLoop;
     }
 
     private ExprStmt ExpressionStatementWithoutSemicolon()
@@ -617,6 +649,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
                 left = new ConditionalExpr(left, then, Expression(1)) { Span = SpanFrom(left.Span.Start) };
                 continue;
             }
+            if (!_allowIn && Current.Kind == TokenKind.In) return left;
             var precedence = Precedence(Current.Kind);
             if (precedence < minPrecedence) return left;
             var op = Take();

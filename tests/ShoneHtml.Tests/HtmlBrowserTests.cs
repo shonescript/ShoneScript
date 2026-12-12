@@ -1,4 +1,5 @@
 using System.Text;
+using System.Security.Authentication;
 using AngleSharp.Dom;
 using AngleSharp.Html.Dom;
 using static ShoneHtml.Tests.BrowserHttpFixture;
@@ -12,6 +13,25 @@ public sealed class HtmlBrowserTests
     {
         ScriptMode = HtmlBrowserScriptMode.TrustedInProcess, ScriptOptions = new() { EnableScripts = false }
     };
+
+    [Fact]
+    public async Task ScriptErrorStatusIncludesInnerTlsFailureDetails()
+    {
+        using var browser = new HtmlBrowser(StaticFixture);
+        await browser.LoadHtmlAsync("<title>tls diagnostic</title>");
+        var page = Assert.IsType<HtmlPage>(browser.Page);
+        var error = new HttpRequestException("The SSL connection could not be established, see inner exception.",
+            new AuthenticationException("TLS peer reset the connection."));
+
+        await browser.RunAsync(() =>
+        {
+            browser.ReportScriptError(page, new HtmlScriptError("script[17]", error));
+            return Task.CompletedTask;
+        });
+
+        Assert.Contains("script[17]", browser.Status);
+        Assert.Contains("TLS peer reset the connection", browser.Status);
+    }
 
     [Theory]
     [InlineData(HtmlBrowserScriptMode.Auto, false)]

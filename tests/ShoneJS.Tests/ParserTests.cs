@@ -218,6 +218,17 @@ public class ParserTests
     public void RejectsInvalidOptionalAndNullishSyntax(string source) =>
         Assert.Throws<JsSyntaxException>(() => ParserFor(source).ParseExpression());
 
+    [Theory]
+    [InlineData("for (const key in options) { use(key); }", "for-in")]
+    [InlineData("for (const item of items) { use(item); }", "for-of")]
+    [InlineData("for (key in options) use(key);", "for-in")]
+    [InlineData("for (item of items) use(item);", "for-of")]
+    public void ParsesForInAndForOfLoops(string source, string loopKind)
+    {
+        var loop = Assert.IsType<SyntaxOnlyStmt>(Assert.Single(ParserFor(source).Parse()));
+        Assert.Equal(loopKind, loop.Kind);
+    }
+
     [Fact]
     public void ParsesHarnessConstructs()
     {

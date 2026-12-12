@@ -409,7 +409,9 @@ public sealed class HtmlBrowser : IDisposable
     {
         if (Page != page || page.Lifetime.IsCancellationRequested)
             return;
-        Status = $"{error.Source}: {error.Exception.Message}";
+        var detail = error.Exception.InnerException is { } inner
+            ? $" ({inner.GetBaseException().Message})" : "";
+        Status = $"{error.Source}: {error.Exception.Message}{detail}";
         Changed?.Invoke();
     }
 
