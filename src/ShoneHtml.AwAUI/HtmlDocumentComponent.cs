@@ -71,9 +71,13 @@ public sealed class HtmlDocumentComponent : Component
     private UiNode ProjectNode(INode node) => node switch
     {
         IText text => new UiText(text.Data),
+        IElement element when IsNonRenderedElement(element) => new Fragment(),
         IElement element => ProjectElement(element),
         _ => new Fragment()
     };
+
+    private static bool IsNonRenderedElement(IElement element) => element.LocalName is
+        "base" or "head" or "link" or "meta" or "script" or "style" or "template" or "title";
 
     private UiNode ProjectElement(IElement element)
     {

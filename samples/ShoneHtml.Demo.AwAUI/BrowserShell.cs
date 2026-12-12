@@ -16,7 +16,8 @@ public sealed class BrowserShell : Component
 
     public BrowserShell()
     {
-        _browser = new HtmlBrowser(new HtmlBrowserOptions { ScriptMode = HtmlBrowserScriptMode.TrustedInProcess });
+        _browser = new HtmlBrowser(new HtmlBrowserOptions { ScriptMode = HtmlBrowserScriptMode.TrustedInProcess },
+            SynchronizationContext.Current);
         _page = HtmlPage.Parse("""
     <!doctype html>
     <html lang="en">
@@ -57,7 +58,7 @@ public sealed class BrowserShell : Component
     </body>
     </html>
     """);
-        _view = new HtmlBrowserView(_page);
+        _view = new HtmlBrowserView(_browser, _page);
     }
 
     public HtmlPage Page => _page;
@@ -80,15 +81,32 @@ public sealed class BrowserShell : Component
                         Value = _address.Peek(),
                         Placeholder = "Address",
                         OnInput = input => _address.Value = input.Value ?? "",
-                        OnSubmit = _ => _status.Value = "Navigate"
+                        OnSubmit = _ => Navigate()
                     },
-                    new Button("Go") { OnClick = _ => _status.Value = "Navigate" }
+                    new Button("Go") { OnClick = _ => Navigate() }
                 ]
             },
             new Div { Class = "shone-browser-status", Children = [new UiText(_status.Peek())] },
             _view
         ]
     };
+
+    private async void Navigate()
+    {
+        var requested = _address.Value.Trim();
+        if (requested.Length == 0)
+            return;
+
+        _status.Value = "Navigate";
+        try
+        {
+            await _browser.NavigateAsync(requested);
+        }
+        catch (Exception error)
+        {
+            _status.Value = error.Message;
+        }
+    }
 
     protected override void OnUnmount()
     {

@@ -14,10 +14,14 @@ public sealed class HtmlBrowserView : Component
         _page = page ?? throw new ArgumentNullException(nameof(page));
     }
 
-    public HtmlBrowserView(HtmlBrowser browser)
+    public HtmlBrowserView(HtmlBrowser browser) : this(browser, null)
+    {
+    }
+
+    public HtmlBrowserView(HtmlBrowser browser, HtmlPage? startPage)
     {
         Browser = browser ?? throw new ArgumentNullException(nameof(browser));
-        _page = browser.Page ?? HtmlPage.Parse("");
+        _page = browser.Page ?? startPage ?? HtmlPage.Parse("");
     }
 
     public HtmlBrowser? Browser { get; }
