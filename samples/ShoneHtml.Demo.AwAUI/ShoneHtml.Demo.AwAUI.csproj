@@ -5,6 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AwAUIUseMarkup>false</AwAUIUseMarkup>
+    <DefineConstants Condition="'$(OS)' == 'Windows_NT'">$(DefineConstants);SHONE_WINDOWS_WEBVIEW</DefineConstants>
     <PublishAot Condition="'$(Configuration)' == 'Release'">true</PublishAot>
     <TrimMode Condition="'$(Configuration)' == 'Release'">full</TrimMode>
     <InvariantGlobalization>false</InvariantGlobalization>
@@ -14,5 +15,7 @@
     <PackageReference Include="AwAUI.Desktop" Version="0.2.4" />
     <PackageReference Include="AwAUI.Desktop.Windows" Version="0.2.4" Condition="$([MSBuild]::IsOSPlatform('Windows'))" />
     <PackageReference Include="AwAUI.Themes.Fluent" Version="0.2.4" />
+    <PackageReference Include="AwAUI.WebView.Desktop" Version="0.2.4" />
+    <PackageReference Include="AwAUI.WebView.Win32" Version="0.2.4" Condition="'$(OS)' == 'Windows_NT'" />
   </ItemGroup>
 </Project>

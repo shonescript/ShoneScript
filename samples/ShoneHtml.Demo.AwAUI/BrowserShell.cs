@@ -1,5 +1,7 @@
+using System;
 using AwAUI.Threading;
 using AwAUI.UI;
+using AwAUI.WebView;
 using ShoneHtml;
 using ShoneHtml.AwAUI;
 using UiInput = AwAUI.UI.Input;
@@ -12,11 +14,19 @@ public sealed class BrowserShell : Component
     private readonly HtmlBrowser _browser;
     private readonly HtmlBrowserView _view;
     private readonly AwAUIContext _browserContext = new();
+    private readonly WebViewController _webViewController;
+    private readonly Action _browserChangedHandler;
+    private readonly Action<WebViewStateChangedEventArgs> _webViewStateHandler;
+    private readonly Action<WebViewInitializationFailedEventArgs> _webViewInitializationFailedHandler;
+    private readonly Action<WebNavigationStartingEventArgs> _webViewNavigationStartingHandler;
+    private readonly Action<WebNavigationCompletedEventArgs> _webViewNavigationCompletedHandler;
     private SynchronizationContext? _previousSynchronizationContext;
     private Timer? _framePump;
     private bool _mounted;
-    private readonly State<string> _address = new("https://ebtool.com/zh-CN/html5-test/");
-    private readonly State<string> _status = new("Ready");
+    private bool _lightContextInstalled;
+    private readonly State<string> _address = new("https://cn.bing.com/");
+    private readonly State<string> _status = new("系统内核准备中");
+    private readonly State<bool> _useSystemKernel = new(true);
 
     private const string StartHtml = """
     <!doctype html>
@@ -93,48 +103,146 @@ public sealed class BrowserShell : Component
         }, _browserContext);
         _view = new HtmlBrowserView(_browser)
         {
-            // The shared layout surface is the demo's default; the library keeps the
-            // legacy projection available as an explicit fallback feature flag.
+            // Keep the shared layout surface as the lightweight renderer path.
             UseLayoutSurface = true
         };
+
+        _webViewController = new WebViewController(new WebViewCreationOptions
+        {
+            DetachPolicy = WebViewDetachPolicy.KeepAlive
+        });
+        _browserChangedHandler = OnBrowserChanged;
+        _webViewStateHandler = e => _status.Value = $"系统内核：{e.CurrentState}";
+        _webViewInitializationFailedHandler = e => _status.Value = $"系统内核初始化失败：{e.Message}";
+        _webViewNavigationStartingHandler = e =>
+        {
+            _address.Value = e.Uri.AbsoluteUri;
+            _status.Value = $"正在加载：{e.Uri}";
+        };
+        _webViewNavigationCompletedHandler = e =>
+        {
+            _address.Value = e.Uri.AbsoluteUri;
+            _status.Value = e.IsSuccess ? $"已加载：{e.Uri}" : $"加载失败：{e.ErrorMessage}";
+        };
+        _webViewController.StateChanged += _webViewStateHandler;
+        _webViewController.NavigationStarting += _webViewNavigationStartingHandler;
+        _webViewController.NavigationCompleted += _webViewNavigationCompletedHandler;
     }
 
     public HtmlPage Page => _view.Page;
     public HtmlBrowserView View => _view;
 
-    protected override Node Build() => new Div
+    protected override Node Build()
     {
-        Class = "shone-browser-shell",
-        Children =
-        [
-            new Div
+        var nativeMode = _useSystemKernel.Value;
+        var toolbarChildren = new NodeList
+        {
+            new Button("后退") { OnClick = _ => NavigateHistory(-1) },
+            new Button("前进") { OnClick = _ => NavigateHistory(1) },
+            new Button("刷新") { OnClick = _ => Reload() },
+            new UiInput
             {
-                Class = "shone-browser-toolbar",
-                Children =
-                [
-                    new Button("Back") { OnClick = eventArgs => { _ = RunNavigationAsync(_browser.GoBackAsync); } },
-                    new Button("Forward") { OnClick = eventArgs => { _ = RunNavigationAsync(_browser.GoForwardAsync); } },
-                    new UiInput
-                    {
-                        Value = _address.Peek(),
-                        Placeholder = "Address",
-                        OnInput = input => _address.Value = input.Value ?? "",
-                        OnSubmit = _ => Navigate()
-                    },
-                    new Button("Go") { OnClick = _ => Navigate() }
-                ]
+                Value = _address.Peek(),
+                Placeholder = "输入网址或域名",
+                OnInput = input => _address.Value = input.Value ?? "",
+                OnSubmit = _ => Navigate()
             },
-            new Div { Class = "shone-browser-status", Children = [new UiText(_status.Value)] },
-            _view
-        ]
-    };
+            new Button("前往") { OnClick = _ => Navigate() },
+            new Button(nativeMode ? "ShoneHtml 轻量模式" : "系统内核模式") { OnClick = _ => SwitchEngine() }
+        };
+        if (!nativeMode)
+            toolbarChildren.Add(new Button("内置渲染测试") { OnClick = _ => LoadStartHtml() });
+
+        Node content = nativeMode
+            ? new WebView
+            {
+                Controller = _webViewController,
+                OnInitializationFailed = _webViewInitializationFailedHandler,
+                Style = "flex: 1; width: 100%; min-height: 0;"
+            }
+            : _view;
+
+        return new Div
+        {
+            Class = "shone-browser-shell",
+            Style = "width: 100%; height: 100%; display: flex; flex-direction: column; min-height: 0;",
+            Children =
+            [
+                new Div { Class = "shone-browser-toolbar", Children = toolbarChildren },
+                new Div
+                {
+                    Class = "shone-browser-status",
+                    Children = nativeMode
+                        ? [new UiText(_status.Value), new UiText("系统内核直接联网，不经过 ShoneHtml HtmlPublicNetwork transport")]
+                        : [new UiText(_status.Value)]
+                },
+                new Div { Style = "flex: 1; display: flex; flex-direction: column; min-height: 0;", Children = [content] }
+            ]
+        };
+    }
 
     private void Navigate()
     {
         var requested = _address.Peek().Trim();
-        if (requested.Length > 0)
+        if (requested.Length == 0) return;
+
+        if (_useSystemKernel.Peek())
+        {
+            if (!requested.Contains("://", StringComparison.Ordinal))
+                requested = "https://" + requested;
+            if (!Uri.TryCreate(requested, UriKind.Absolute, out var uri))
+            {
+                _status.Value = "网址格式无效";
+                return;
+            }
+            _address.Value = uri.AbsoluteUri;
+            _webViewController.Navigate(uri);
+        }
+        else
+        {
             _ = RunNavigationAsync(() => _browser.NavigateAsync(requested));
+        }
     }
+
+    private void NavigateHistory(int delta)
+    {
+        if (_useSystemKernel.Peek())
+        {
+            if (delta < 0) _webViewController.GoBack();
+            else _webViewController.GoForward();
+        }
+        else
+        {
+            _ = RunNavigationAsync(delta < 0 ? _browser.GoBackAsync : _browser.GoForwardAsync);
+        }
+    }
+
+    private void Reload()
+    {
+        if (_useSystemKernel.Peek()) _webViewController.Reload();
+        else _ = RunNavigationAsync(_browser.RefreshAsync);
+    }
+
+    private void SwitchEngine()
+    {
+        bool useSystemKernel = !_useSystemKernel.Peek();
+        _useSystemKernel.Value = useSystemKernel;
+        if (useSystemKernel)
+        {
+            StopFramePump();
+            RestoreLightweightContext();
+            Navigate();
+        }
+        else
+        {
+            InstallLightweightContext();
+            StartFramePump();
+            Navigate();
+        }
+    }
+
+    private void LoadStartHtml() =>
+        _ = RunNavigationAsync(() => _browser.LoadHtmlAsync(StartHtml));
 
     private async Task RunNavigationAsync(Func<Task> navigate)
     {
@@ -148,35 +256,74 @@ public sealed class BrowserShell : Component
         }
     }
 
-    private void OnBrowserChanged() => _status.Value = _browser.Status is { Length: > 0 } status ? status : "Ready";
-
-    protected override void OnMount()
+    private void OnBrowserChanged()
     {
+        _status.Value = _browser.Status is { Length: > 0 } status ? status : "Ready";
+        if (_browser.Address is { } address) _address.Value = address.AbsoluteUri;
+    }
+
+    private void InstallLightweightContext()
+    {
+        if (_lightContextInstalled) return;
         _browserContext.Attach();
         _previousSynchronizationContext = SynchronizationContext.Current;
         SynchronizationContext.SetSynchronizationContext(_browserContext);
-        _browser.Changed += OnBrowserChanged;
-        _mounted = true;
+        _lightContextInstalled = true;
+    }
+
+    private void RestoreLightweightContext()
+    {
+        if (!_lightContextInstalled) return;
+        if (ReferenceEquals(SynchronizationContext.Current, _browserContext))
+            SynchronizationContext.SetSynchronizationContext(_previousSynchronizationContext);
+        _lightContextInstalled = false;
+    }
+
+    private void StartFramePump()
+    {
+        if (!_mounted || _framePump is not null) return;
         _framePump = new Timer(_ =>
         {
             try
             {
                 _browserContext.Post(_ =>
                 {
-                    if (_mounted) _view.Page.PumpTasks();
+                    if (_mounted && !_useSystemKernel.Peek()) _view.Page.PumpTasks();
                 }, null);
             }
             catch (ObjectDisposedException) { }
         }, null, 16, 16);
-        _ = RunNavigationAsync(() => _browser.LoadHtmlAsync(StartHtml));
+    }
+
+    private void StopFramePump()
+    {
+        _framePump?.Dispose();
+        _framePump = null;
+    }
+
+    protected override void OnMount()
+    {
+        _browser.Changed += _browserChangedHandler;
+        _mounted = true;
+        if (_useSystemKernel.Peek()) Navigate();
+        else
+        {
+            InstallLightweightContext();
+            StartFramePump();
+            Navigate();
+        }
     }
 
     protected override void OnUnmount()
     {
         _mounted = false;
-        _framePump?.Dispose();
-        _framePump = null;
-        _browser.Changed -= OnBrowserChanged;
+        StopFramePump();
+        _browser.Changed -= _browserChangedHandler;
+        RestoreLightweightContext();
+        _webViewController.StateChanged -= _webViewStateHandler;
+        _webViewController.NavigationStarting -= _webViewNavigationStartingHandler;
+        _webViewController.NavigationCompleted -= _webViewNavigationCompletedHandler;
+        _webViewController.Dispose();
         _browser.Dispose();
         if (ReferenceEquals(SynchronizationContext.Current, _browserContext))
             SynchronizationContext.SetSynchronizationContext(_previousSynchronizationContext);

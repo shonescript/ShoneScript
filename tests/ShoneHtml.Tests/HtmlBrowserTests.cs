@@ -120,6 +120,84 @@ public sealed class HtmlBrowserTests
     }
 
     [Fact]
+    public async Task InitialAssetFailuresExposeResolvedAddressesAndCategories()
+    {
+        await using var server = new BrowserHttpFixture(request => request.Target switch
+        {
+            "/page" => Response.Text("<link rel=stylesheet href='/site.css'><img src='/valid.png'><img src='/missing.png'><img src='/broken.png'>"),
+            "/site.css" => Response.Text("body { color: red; }", "text/css"),
+            "/valid.png" => new("image/png", Pixel),
+            "/missing.png" => new("text/plain", [], "404 Not Found"),
+            "/broken.png" => new("image/png", "not an image"u8.ToArray()),
+            _ => new("text/plain", [], "404 Not Found")
+        });
+        using var browser = new HtmlBrowser(StaticFixture);
+
+        await browser.NavigateAsync(server.Address("page"));
+
+        var page = Assert.IsType<HtmlPage>(browser.Page);
+        Assert.Equal("body { color: red; }", page.GetExternalStyle(page.Document.QuerySelector("link")!));
+        Assert.Equal(Pixel, page.GetImage(page.Document.QuerySelector("img[src='/valid.png']")!));
+        Assert.Collection(page.ResourceFailures,
+            failure =>
+            {
+                Assert.Equal(server.Address("missing.png"), failure.Address);
+                Assert.Equal("image", failure.Kind);
+                Assert.Equal(HtmlResourceFailureCategory.HttpStatus, failure.Category);
+                Assert.Contains("404", failure.Message);
+            },
+            failure =>
+            {
+                Assert.Equal(server.Address("broken.png"), failure.Address);
+                Assert.Equal("image", failure.Kind);
+                Assert.Equal(HtmlResourceFailureCategory.Decode, failure.Category);
+                Assert.Contains("decoded", failure.Message);
+            });
+        Assert.Equal(2, page.ResourceFailures.Count);
+        Assert.Contains("2 page resource(s) unavailable (HttpStatus: 1, Decode: 1)", browser.Status);
+    }
+
+    [Fact]
+    public async Task PublicModeRoutesExternalImagesThroughThePublicNetworkPolicy()
+    {
+        var requests = 0;
+        await using var server = new BrowserHttpFixture(_ =>
+        {
+            Interlocked.Increment(ref requests);
+            return new("image/png", Pixel);
+        });
+        using var browser = new HtmlBrowser(new HtmlBrowserOptions { ScriptMode = HtmlBrowserScriptMode.Disabled,
+            ScriptOptions = new() { EnableScripts = false } });
+
+        await browser.LoadHtmlAsync($"<img src='{server.Address("pixel.png")}'>");
+
+        var page = Assert.IsType<HtmlPage>(browser.Page);
+        var failure = Assert.Single(page.ResourceFailures);
+        Assert.Equal(server.Address("pixel.png"), failure.Address);
+        Assert.Equal("image", failure.Kind);
+        Assert.Equal(HtmlResourceFailureCategory.Network, failure.Category);
+        Assert.DoesNotContain("isolated renderer", failure.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("default port", failure.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, requests);
+    }
+
+    [Fact]
+    public async Task PublicModeDecodesEmbeddedPngAndSvgDuringLoadHtml()
+    {
+        await using var server = new BrowserHttpFixture(_ => Response.Text(""));
+        using var browser = new HtmlBrowser(new HtmlBrowserOptions { ScriptMode = HtmlBrowserScriptMode.Disabled,
+            ScriptOptions = new() { EnableScripts = false } });
+        var svg = "data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20width=%221%22%20height=%221%22%3E%3Crect%20width=%221%22%20height=%221%22%20fill=%22%23ff0000%22/%3E%3C/svg%3E";
+
+        await browser.LoadHtmlAsync($"<img id=png src='data:image/png;base64,{Convert.ToBase64String(Pixel)}'><img id=svg src='{svg}'>");
+
+        var page = Assert.IsType<HtmlPage>(browser.Page);
+        Assert.Equal(Pixel, page.GetImage(page.Document.GetElementById("png")!));
+        Assert.NotNull(page.GetImage(page.Document.GetElementById("svg")!));
+        Assert.Empty(page.ResourceFailures);
+    }
+
+    [Fact]
     public async Task DirectImageNavigationUsesTheResponseWithoutRefetching()
     {
         var requests = 0;

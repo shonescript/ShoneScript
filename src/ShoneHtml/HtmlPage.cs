@@ -46,6 +46,21 @@ public readonly record struct HtmlDomRect(double X, double Y, double Width, doub
 /// <summary>A failure in an inline script, event listener, or Promise job.</summary>
 public sealed record HtmlScriptError(string Source, Exception Exception);
 
+/// <summary>The category of a failed page resource request or decode.</summary>
+public enum HtmlResourceFailureCategory
+{
+    Network,
+    HttpStatus,
+    ContentType,
+    Decode,
+    Budget,
+    InvalidAddress,
+    MissingReference
+}
+
+/// <summary>Structured diagnostic for one unavailable page resource address and kind.</summary>
+public sealed record HtmlResourceFailure(Uri? Address, string Kind, HtmlResourceFailureCategory Category, string Message);
+
 /// <summary>A parsed page and its JavaScript state. Access live pages on their owning thread.</summary>
 public sealed partial class HtmlPage : IDisposable
 {
@@ -54,6 +69,7 @@ public sealed partial class HtmlPage : IDisposable
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<IElement, HtmlImage> _images = new();
     private int _pageResourceCount;
     private long _pageResourceBytes;
+    private IReadOnlyList<HtmlResourceFailure> _resourceFailures = Array.Empty<HtmlResourceFailure>();
     private long _pageImagePixels;
     private const int MaximumPageImagePixels = 24_000_000;
     private Dictionary<IElement, HtmlRendererPixels>? _pixels;
@@ -181,6 +197,8 @@ public sealed partial class HtmlPage : IDisposable
     private static double FiniteNonNegative(double value) => double.IsFinite(value) ? Math.Max(0, value) : 0;
     private static bool IsFinite(HtmlDomRect rect) => double.IsFinite(rect.X) && double.IsFinite(rect.Y) &&
         double.IsFinite(rect.Width) && double.IsFinite(rect.Height) && rect.Width >= 0 && rect.Height >= 0;
+    /// <summary>Failures discovered while loading the document's initial stylesheet and image resources. Read on the page owner thread, like <see cref="Document"/>.</summary>
+    public IReadOnlyList<HtmlResourceFailure> ResourceFailures => _resourceFailures;
     internal string ResourceStatus { get; private set; } = "";
     internal IElement? FocusedElement { get; private set; }
     /// <summary>Monotonically increasing version published after a DOM or resource change.</summary>
@@ -292,74 +310,158 @@ public sealed partial class HtmlPage : IDisposable
 
     private async Task LoadAssetsAsync(HtmlBrowserOptions options, CancellationToken token)
     {
+        var diagnostics = new List<HtmlResourceFailure>();
+        // Elements without src/href do not declare a resource. Explicit empty references are diagnosed below.
         var assets = Document.QuerySelectorAll("link[href], img[src]").Where(element => element.LocalName == "img" ||
             (element.GetAttribute("rel") ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
                 .Contains("stylesheet", StringComparer.OrdinalIgnoreCase) && !element.HasAttribute("disabled"));
-        var candidates = assets.Take(options.MaximumPageResources).ToArray();
-        var failures = assets.Skip(options.MaximumPageResources).Any() ? 1 : 0;
+        var baseAddress = BaseAddress;
+        var candidates = assets.Take(options.MaximumPageResources).Select(IdentifyAsset).ToArray();
         _pageResourceCount = candidates.Length;
-        foreach (var group in candidates
-            .Select(element =>
-            {
-                var reference = element.GetAttribute(element.LocalName == "img" ? "src" : "href")?.Trim();
-                var data = element.LocalName == "img" && reference?.StartsWith("data:", StringComparison.OrdinalIgnoreCase) == true
-                    ? reference : null;
-                var address = data is null && !string.IsNullOrWhiteSpace(reference) ? ResolveAddress(reference) : null;
-                return (Element: element, Key: (Reference: data ?? (address is null ? null : HtmlResources.WithoutFragment(address).AbsoluteUri),
-                    Kind: element.LocalName == "img" ? HtmlPublicRequestKind.Image : HtmlPublicRequestKind.Style));
-            })
-            .GroupBy(asset => asset.Key).Chunk(4))
+        var groups = candidates.GroupBy(asset => asset.Key).ToArray();
+        var seen = groups.Select(group => group.Key).ToHashSet();
+        var remainingBudgetDetails = Math.Max(1, options.MaximumPageResources);
+        foreach (var element in assets.Skip(options.MaximumPageResources))
         {
-            var results = await Task.WhenAll(group.Select(async assetsAtAddress =>
+            token.ThrowIfCancellationRequested();
+            var asset = IdentifyAsset(element);
+            if (!seen.Add(asset.Key)) continue;
+            if (remainingBudgetDetails-- == 0)
+            {
+                diagnostics.Add(new(null, "page", HtmlResourceFailureCategory.Budget,
+                    "Additional resources were skipped because the page resource count limit was exceeded."));
+                break;
+            }
+            diagnostics.Add(new(asset.Address, asset.KindName, HtmlResourceFailureCategory.Budget,
+                "Page resource count limit was exceeded."));
+        }
+
+        (IElement Element, Uri? Address, string KindName, (string? Reference, HtmlPublicRequestKind Kind) Key) IdentifyAsset(IElement element)
+        {
+            token.ThrowIfCancellationRequested();
+            var kind = element.LocalName == "img" ? HtmlPublicRequestKind.Image : HtmlPublicRequestKind.Style;
+            var name = kind == HtmlPublicRequestKind.Image ? "image" : "stylesheet";
+            var raw = element.GetAttribute(kind == HtmlPublicRequestKind.Image ? "src" : "href")!.Trim();
+            if (raw.Length == 0) return (element, null, name, ("", kind));
+            if (kind == HtmlPublicRequestKind.Image && raw.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+                return (element, null, name, (raw, kind));
+            if (!Uri.TryCreate(baseAddress, raw, out var resolved) || !HtmlResources.IsHttpAddress(resolved))
+                return (element, null, name, (null, kind));
+            var address = HtmlResources.WithoutFragment(resolved);
+            return (element, address, name, (address.AbsoluteUri, kind));
+        }
+
+        foreach (var item in groups.Where(group => string.IsNullOrEmpty(group.Key.Reference)))
+        {
+            var missing = item.Key.Reference is "";
+            diagnostics.Add(new(null, item.First().KindName,
+                missing ? HtmlResourceFailureCategory.MissingReference : HtmlResourceFailureCategory.InvalidAddress,
+                missing ? "Resource reference is empty." : "Resource address is invalid or unsupported."));
+        }
+
+        foreach (var group in groups.Where(group => !string.IsNullOrEmpty(group.Key.Reference)).Chunk(4))
+        {
+            var requests = await Task.WhenAll(group.Select(async assetsAtAddress =>
             {
                 var (reference, kind) = assetsAtAddress.Key;
                 try
                 {
                     token.ThrowIfCancellationRequested();
                     if (kind == HtmlPublicRequestKind.Image)
-                        return await LoadImageResourceAsync(reference, options.MaximumResponseBytes, token);
-                    if (reference is null)
-                        return null;
+                        return (Resource: await LoadImageResourceAsync(reference, options.MaximumResponseBytes, token), Error: (Exception?)null);
                     if (RendererContext is { } renderer)
-                        return await renderer.LoadAsync(new(kind, reference, "GET", null, null), token);
+                        return (Resource: await renderer.LoadAsync(new(kind, reference!, "GET", null, null), token), Error: (Exception?)null);
                     if (_publicScope is { } scope)
-                        return await scope.LoadAsync(new Uri(reference), token, kind);
-                    return await Browser!.Resources.LoadAsync(new Uri(reference), token);
+                        return (Resource: await scope.LoadAsync(new Uri(reference!), token, kind), Error: (Exception?)null);
+                    return (Resource: await Browser!.Resources.LoadAsync(new Uri(reference!), token), Error: (Exception?)null);
                 }
                 catch (Exception exception) when (exception is HttpRequestException or IOException)
                 {
-                    return null;
+                    token.ThrowIfCancellationRequested();
+                    return (Resource: (HtmlResource?)null, Error: exception);
                 }
             }));
             for (var index = 0; index < group.Length; index++)
             {
-                var result = results[index];
-                if (result is not { IsSuccess: true } || !CountResourceBytes(result.Bytes.Length, options.MaximumPageResourceBytes))
+                var item = group[index];
+                var sample = item.First();
+                var (result, error) = requests[index];
+                if (result is null)
                 {
-                    failures += group[index].Count();
+                    diagnostics.Add(DescribeAssetLoadFailure(sample.Address, sample.KindName, item.Key.Reference!, error));
                     continue;
                 }
-                var image = group[index].Key.Kind == HtmlPublicRequestKind.Image ? DecodePageImage(result, token) : null;
-                string? css = null;
-                foreach (var (element, _) in group[index])
+                if (!result.IsSuccess)
                 {
-                    if (element.LocalName == "img")
-                    {
-                        if (image is not null)
-                            ImageState(element).Load(result.Bytes, image, group[index].Key.Reference!);
-                        else
-                            failures++;
-                    }
-                    else if (result.ContentType is null && _publicScope is null && RendererContext is null ||
-                        string.Equals(result.ContentType?.Split(';', 2)[0].Trim(), "text/css", StringComparison.OrdinalIgnoreCase))
-                        _styles[element] = css ??= result.DecodeText();
-                    else
-                        failures++;
+                    diagnostics.Add(new(sample.Address, sample.KindName, HtmlResourceFailureCategory.HttpStatus,
+                        $"HTTP {(int)result.Status} {result.Status}."));
+                    continue;
                 }
+                if (result.Bytes.Length > options.MaximumResponseBytes || !CountResourceBytes(result.Bytes.Length, options.MaximumPageResourceBytes))
+                {
+                    diagnostics.Add(new(sample.Address, sample.KindName, HtmlResourceFailureCategory.Budget,
+                        "Page resource byte limit was exceeded."));
+                    continue;
+                }
+
+                var mediaType = result.ContentType?.Split(';', 2)[0].Trim();
+                if (sample.Key.Kind == HtmlPublicRequestKind.Image)
+                {
+                    if (mediaType is not null && !mediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase) ||
+                        mediaType is null && (_publicScope is not null || RendererContext is not null))
+                    {
+                        diagnostics.Add(new(sample.Address, sample.KindName, HtmlResourceFailureCategory.ContentType,
+                            $"Expected image content type, received '{mediaType ?? "none"}'."));
+                        continue;
+                    }
+                    var image = DecodePageImage(result, token, out var exceededPixelBudget);
+                    if (image is not null)
+                    {
+                        foreach (var asset in item)
+                            ImageState(asset.Element).Load(result.Bytes, image, sample.Key.Reference!);
+                    }
+                    else if (exceededPixelBudget)
+                        diagnostics.Add(new(sample.Address, sample.KindName, HtmlResourceFailureCategory.Budget,
+                            "Page image pixel limit was exceeded."));
+                    else
+                        diagnostics.Add(new(sample.Address, sample.KindName, HtmlResourceFailureCategory.Decode,
+                            "Image data could not be decoded."));
+                }
+                else if (mediaType is null && _publicScope is null && RendererContext is null ||
+                    string.Equals(mediaType, "text/css", StringComparison.OrdinalIgnoreCase))
+                {
+                    var css = result.DecodeText();
+                    foreach (var asset in item)
+                        _styles[asset.Element] = css;
+                }
+                else
+                    diagnostics.Add(new(sample.Address, sample.KindName, HtmlResourceFailureCategory.ContentType,
+                        $"Expected text/css content type, received '{mediaType ?? "none"}'."));
             }
         }
-        if (failures > 0)
-            ResourceStatus = $"{failures} page resource(s) unavailable.";
+        token.ThrowIfCancellationRequested();
+        if (diagnostics.Count == 0) return;
+        _resourceFailures = diagnostics.AsReadOnly();
+        var categories = diagnostics.GroupBy(failure => failure.Category).Select(group => $"{group.Key}: {group.Count()}");
+        ResourceStatus = $"{diagnostics.Count} page resource(s) unavailable ({string.Join(", ", categories)}).";
+    }
+
+    private HtmlResourceFailure DescribeAssetLoadFailure(Uri? address, string kind, string reference, Exception? error)
+    {
+        if (error is not null)
+        {
+            // The trusted transport currently exposes response/redirect budgets as plain HttpRequestException messages.
+            var budget = error is HtmlPublicNetworkLimitException or
+                HttpRequestException { HttpRequestError: HttpRequestError.ConfigurationLimitExceeded } or
+                HttpRequestException { Message: "Response body exceeds the configured limit." or "Too many redirects." };
+            var message = error.InnerException is { } inner ? $"{error.Message} ({inner.GetBaseException().Message})" : error.Message;
+            return new(address, kind, budget ? HtmlResourceFailureCategory.Budget : HtmlResourceFailureCategory.Network, message);
+        }
+        if (reference.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+            return new(null, kind, HtmlResourceFailureCategory.Decode, "Embedded image data could not be read.");
+        if (RendererContext is not null && reference.Length > 8192)
+            return new(address, kind, HtmlResourceFailureCategory.Budget, "Renderer resource address length limit was exceeded.");
+        return new(address, kind, HtmlResourceFailureCategory.Network, "Resource request failed.");
     }
 
     internal bool ReserveImageRequest(int limit)
@@ -378,10 +480,21 @@ public sealed partial class HtmlPage : IDisposable
 
     internal HtmlRendererPixels? DecodePageImage(HtmlResource resource, CancellationToken token)
     {
+        if (!HasValidImageContentType(resource)) return null;
+        return DecodePageImage(resource, token, out _);
+    }
+
+    private bool HasValidImageContentType(HtmlResource resource) =>
+        resource.ContentType is { } contentType
+            ? contentType.Split(';', 2)[0].Trim().StartsWith("image/", StringComparison.OrdinalIgnoreCase)
+            : _publicScope is null && RendererContext is null;
+
+    private HtmlRendererPixels? DecodePageImage(HtmlResource resource, CancellationToken token, out bool exceededPixelBudget)
+    {
         var remaining = MaximumPageImagePixels - _pageImagePixels;
-        if (remaining <= 0) return null;
-        var rasterPixels = HtmlRaster.GetPixelCount(resource.Bytes);
-        if (rasterPixels > remaining) return null;
+        var rasterPixels = remaining > 0 ? HtmlRaster.GetPixelCount(resource.Bytes) : 0;
+        exceededPixelBudget = remaining <= 0 || rasterPixels > remaining;
+        if (exceededPixelBudget) return null;
 
         // Charge raster sizes before decoding, even if the rest of the file is invalid.
         _pageImagePixels += rasterPixels;
@@ -394,9 +507,11 @@ public sealed partial class HtmlPage : IDisposable
     internal async Task<HtmlResource?> LoadImageResourceAsync(string? reference, int limit, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (reference is null || _publicScope is not null) return null;
+        if (reference is null) return null;
         if (reference.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
             return DecodeEmbeddedImage(reference, limit);
+        if (_publicScope is { } scope)
+            return await scope.LoadAsync(new Uri(reference), token, HtmlPublicRequestKind.Image).ConfigureAwait(false);
         if (RendererContext is { } renderer)
             return reference.Length <= 8192
                 ? await renderer.LoadAsync(new(HtmlPublicRequestKind.Image, reference, "GET", null, null), token).ConfigureAwait(false)

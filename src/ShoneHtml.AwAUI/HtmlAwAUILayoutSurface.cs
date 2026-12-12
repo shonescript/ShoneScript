@@ -2,6 +2,7 @@ using AngleSharp.Dom;
 using AwAUI;
 using AwAUI.Graphics;
 using AwAUI.Graphics.Text;
+using AwAUI.Platform;
 using AwAUI.Text;
 using AwAUI.UI;
 using ShoneHtml;
@@ -68,6 +69,7 @@ public sealed class HtmlAwAUILayoutSurface : Component
         LayoutVersion = LayoutVersion,
         ClipToBounds = true,
         OnContentBoxChanged = OnContentBoxChanged,
+        OnClick = OnSurfaceClick,
     };
 
     protected override void OnMount() => _page.Changed += OnPageChanged;
@@ -280,6 +282,15 @@ public sealed class HtmlAwAUILayoutSurface : Component
     {
         // The next measure callback records the new viewport dimensions and layout version.
         _frame = null;
+    }
+
+    private void OnSurfaceClick(PointerEvent e)
+    {
+        if (e.Button != PointerButtons.Left || SurfaceRef.Current is not DrawingSurfaceElement surface) return;
+
+        var bounds = surface.GetBoundingClientRect();
+        var contentBox = surface.LastContentBox;
+        _ = ClickAt(e.Position.X - bounds.X - contentBox.X, e.Position.Y - bounds.Y - contentBox.Y);
     }
 
     private static UiRect ToUiRect(LayoutRect rect) => new((float)rect.X, (float)rect.Y,
