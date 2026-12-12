@@ -24,6 +24,8 @@ internal sealed partial class HtmlScriptHost
         var button = RegisterHtmlElement("button", "HTMLButtonElement");
         var output = RegisterHtmlElement("output", "HTMLOutputElement");
         var fieldset = RegisterHtmlElement("fieldset", "HTMLFieldSetElement");
+        RegisterHtmlElement("video", "HTMLVideoElement");
+        RegisterHtmlElement("audio", "HTMLAudioElement");
         foreach (var (tag, name) in new (string, string)[] {
             ("dialog", "HTMLDialogElement"), ("meter", "HTMLMeterElement"), ("progress", "HTMLProgressElement"),
             ("slot", "HTMLSlotElement"), ("picture", "HTMLPictureElement"), ("track", "HTMLTrackElement"),

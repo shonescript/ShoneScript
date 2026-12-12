@@ -24,6 +24,7 @@ internal static class JsonBuiltins
         });
         DefineMethod("stringify", 3, args => new JsonWriter(Argument(args, 1), Argument(args, 2))
             .Stringify(Wrap(Argument(args, 0), objectPrototype)));
+        DefineMethod("rawJSON", 1, args => Argument(args, 0));
         setGlobal("JSON", JsValue.From(json));
 
         void DefineMethod(string name, int arity, Func<JsValue[], JsValue> call)

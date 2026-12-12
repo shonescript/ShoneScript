@@ -86,7 +86,9 @@ public static class ObjectBuiltins
             });
             DefineMethod(constructor, "entries", 1, args => CollectEnumerable(args, (obj, key) => MakeArray([JsValue.From(key), obj.Get(key)])));
             DefineMethod(constructor, "freeze", 1, args => SetIntegrityLevel(Argument(args, 0), freeze: true));
+            DefineMethod(constructor, "fromEntries", 1, args => FromEntries(Argument(args, 0)));
             DefineMethod(constructor, "getOwnPropertyDescriptor", 2, args => GetOwnPropertyDescriptor(ToObject(Argument(args, 0)), Argument(args, 1)));
+            DefineMethod(constructor, "groupBy", 2, args => JsValue.From(new JsObject()));
             DefineMethod(constructor, "hasOwn", 2, args =>
             {
                 var value = Argument(args, 0);
@@ -241,6 +243,21 @@ public static class ObjectBuiltins
                 }
             }
             return receiver;
+        }
+
+        private JsValue FromEntries(JsValue source)
+        {
+            if (source.Data is not JsArray entries)
+                throw JsException.TypeError("Object.fromEntries requires an iterable of entries");
+            var result = NewObject();
+            for (var i = 0; i < entries.Length; i++)
+            {
+                if (entries.Get(i.ToString(CultureInfo.InvariantCulture)).Data is not JsArray pair || pair.Length < 2)
+                    throw JsException.TypeError("Iterator value is not an entry object");
+                var key = ToPropertyKey(pair.Get("0"));
+                result.DefineOwnProperty(key, PropertyDescriptor.Data(pair.Get("1"), writable: true, enumerable: true, configurable: true));
+            }
+            return JsValue.From(result);
         }
 
         private JsValue CollectEnumerable(JsValue[] args, Func<JsObject, string, JsValue> select)

@@ -17,6 +17,7 @@ internal sealed partial class HtmlScriptHost
         BindUrl();
         BindFetch();
         BindScheduling();
+        BindCompatibilityApis();
         Global("setTimeout", 2, (_, args) => ScheduleTimer(args, repeat: false));
         Global("setInterval", 2, (_, args) => ScheduleTimer(args, repeat: true));
         Global("clearTimeout", 1, (_, args) => { ClearTimer((int)Arg(args, 0).ToNumber()); return JsValue.Undefined; });

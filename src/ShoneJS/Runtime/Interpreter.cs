@@ -99,6 +99,8 @@ public sealed partial class Interpreter
         if (enableBigFloat) Builtins.BigFloatBuiltins.Install(SetGlobal, _objectPrototype);
         InstallSymbol(isolateSymbolRegistry ? new(StringComparer.Ordinal) : SymbolRegistry);
         Builtins.WeakBuiltins.Install(SetGlobal, _objectPrototype, static symbol => symbol.RegistryKey is not null);
+        Builtins.MapSetBuiltins.Install(SetGlobal, _objectPrototype);
+        Builtins.CompatibilityBuiltins.Install(SetGlobal, _objectPrototype);
         Builtins.TypedArrayBuiltins.Install(SetGlobal, _objectPrototype);
         foreach (var name in new[] { "Error", "TypeError", "ReferenceError", "RangeError", "SyntaxError", "EvalError", "URIError" })
         {

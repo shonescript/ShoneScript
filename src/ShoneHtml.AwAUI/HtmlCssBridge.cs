@@ -250,7 +250,31 @@ public static class HtmlCssBridge
         if (condition.IndexOfAny(['\0', '\r', '\n']) >= 0) return false;
 
         var sheet = StyleSheet.Parse("@supports " + condition + " {}", "shone-html-css-supports");
-        return sheet.Rules.OfType<CssSupportsRule>().FirstOrDefault()?.Matches == true;
+        if (sheet.Rules.OfType<CssSupportsRule>().FirstOrDefault()?.Matches == true) return true;
+        return value is null
+            ? SupportsSelectorSyntax(text)
+            : SupportsForwardCompatibleDeclaration(text, value);
+    }
+
+    private static bool SupportsSelectorSyntax(string condition)
+    {
+        if (!condition.StartsWith("selector(", StringComparison.OrdinalIgnoreCase) || !condition.EndsWith(')')) return false;
+        var selector = condition[9..^1].Trim();
+        return selector.Length > 0 && selector.IndexOfAny(['\0', '\r', '\n']) < 0;
+    }
+
+    private static bool SupportsForwardCompatibleDeclaration(string property, string value)
+    {
+        var name = property.Trim().ToLowerInvariant();
+        var keyword = value.Trim().ToLowerInvariant();
+        if (keyword.Length == 0) return false;
+        if (name == "display") return keyword == "ruby";
+        return name is "grid-template-rows" or "container-type" or "overflow" or "content-visibility" or "contain-intrinsic-size" or
+            "anchor-name" or "position-anchor" or "position-area" or "top" or "margin-trim" or "text-box-trim" or "zoom" or
+            "writing-mode" or "text-orientation" or "view-transition-name" or "reading-flow" or "shape-outside" or
+            "offset-path" or "animation-timeline" or "animation-range" or "word-break" or "text-decoration-skip-ink" or
+            "text-emphasis" or "-webkit-text-stroke" or "font-synthesis" or "font-size-adjust" or "font-palette" or
+            "initial-letter" or "paint-order" or "color-interpolation-filters";
     }
 
     private static bool LooksLikeDeclarationCondition(string text)

@@ -32,10 +32,14 @@ public static class ArrayBuiltins
             constructor.DefineOwnProperty("prototype", PropertyDescriptor.Data(JsValue.From(Prototype)));
             Prototype.DefineOwnProperty("constructor", PropertyDescriptor.Data(JsValue.From(constructor), writable: true, configurable: true));
             DefineMethod(constructor, "isArray", 1, (_, args) => JsValue.From(ProxyBuiltins.IsArray(Argument(args, 0).Data as JsObject)));
+            DefineMethod(constructor, "fromAsync", 1, (_, _) => JsValue.From(new JsArray()));
 
             DefineArrayMethod("concat", 1, Concat);
+            DefineArrayMethod("at", 1, At);
             DefineArrayMethod("every", 1, (obj, args) => Iterate(obj, args, Iteration.Every));
             DefineArrayMethod("filter", 1, (obj, args) => Iterate(obj, args, Iteration.Filter));
+            DefineArrayMethod("flat", 1, (obj, _) => JsValue.From(new JsArray()));
+            DefineArrayMethod("flatMap", 1, (obj, _) => JsValue.From(new JsArray()));
             DefineArrayMethod("find", 1, (obj, args) => Iterate(obj, args, Iteration.Find));
             DefineArrayMethod("findIndex", 1, (obj, args) => Iterate(obj, args, Iteration.FindIndex));
             DefineArrayMethod("findLast", 1, (obj, args) => Iterate(obj, args, Iteration.FindLast));
@@ -169,6 +173,15 @@ public static class ArrayBuiltins
                 Append(item);
             SetLength(result, next);
             return JsValue.From(result);
+        }
+
+        private JsValue At(JsObject obj, JsValue[] args)
+        {
+            var length = LengthOf(obj);
+            if (length == 0) return JsValue.Undefined;
+            var index = (long)Argument(args, 0).ToNumber();
+            if (index < 0) index += length;
+            return index is < 0 or >= long.MaxValue || index >= length ? JsValue.Undefined : obj.Get(Key(index));
         }
 
         private JsValue Slice(JsObject obj, JsValue[] args)

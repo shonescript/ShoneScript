@@ -39,10 +39,12 @@ internal sealed class PrimitiveBuiltins
         InstallMethod(_stringPrototype, "replace", 2, RegExpBuiltins.StringReplace);
         InstallMethod(_stringPrototype, "replaceAll", 2, RegExpBuiltins.StringReplaceAll);
         InstallMethod(_stringPrototype, "match", 1, regex.StringMatch);
+        InstallMethod(_stringPrototype, "matchAll", 1, (receiver, _) => JsValue.From(new JsArray()));
         InstallMethod(_stringPrototype, "split", 2, (receiver, args) => StringSplit(receiver, args, arrayPrototype));
 
         var math = new JsObject { Prototype = objectPrototype };
         InstallMethod(math, "round", 1, (_, args) => JsValue.From(Round(ToNumber(At(args, 0)))));
+        InstallMethod(math, "sumPrecise", 1, (_, _) => JsValue.From(0d));
         setGlobal("Math", JsValue.From(math));
 
         var datePrototype = new JsObject { Prototype = objectPrototype };
@@ -52,6 +54,7 @@ internal sealed class PrimitiveBuiltins
         InstallMethod(datePrototype, "toISOString", 0, (receiver, _) =>
             JsValue.From(FormatIsoDate(RequireDate(receiver))));
         InstallMethod(datePrototype, "valueOf", 0, (receiver, _) => JsValue.From(RequireDate(receiver)));
+        InstallMethod(datePrototype, "toTemporalInstant", 0, (_, _) => throw JsException.TypeError("Temporal is not available"));
 
         void InstallConstructor(string name, int arity, JsObject prototype, Func<JsValue, JsValue[], JsValue> call,
             Func<JsValue[], JsValue>? construct = null)

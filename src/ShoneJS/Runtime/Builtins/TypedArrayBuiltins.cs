@@ -139,6 +139,8 @@ public static class TypedArrayBuiltins
         Define(common, "sort", 1, (self,a)=>{var v=RequireView(self);Sort(v,Arg(a,0));return JsValue.From(v);});
         Define(common, "with", 2, (self, a) => { var v = RequireView(self); var i = (int)Integer(Arg(a, 0)); if (i < 0) i += v.Length; if ((uint)i >= (uint)v.Length) throw JsException.RangeError("Invalid typed array index"); var r = NewView(v.ElementKind, v.Length, prototypes[v.ElementKind]); for (var j=0;j<v.Length;j++) r.Write(j,j==i?Arg(a,1):v.Read(j)); return JsValue.From(r); });
         var bufferPrototype = new JsObject { Prototype = objectPrototype };
+        Define(bufferPrototype, "resize", 1, (_, _) => throw JsException.TypeError("Resizable ArrayBuffer is not available"));
+        Define(bufferPrototype, "transfer", 1, (_, _) => throw JsException.TypeError("ArrayBuffer transfer is not available"));
         var bufferCtor = new JsFunction(a => { var n = Integer(Arg(a,0)); if (n < 0 || n > int.MaxValue) throw JsException.RangeError("Invalid ArrayBuffer length"); return JsValue.From(new BufferObject((int)n) { Prototype = bufferPrototype }); }, 1) { Prototype = objectPrototype, NativeConstruct = a => JsValue.From(new BufferObject((int)Math.Clamp(Integer(Arg(a,0)),0,int.MaxValue)) { Prototype = bufferPrototype }) };
         bufferCtor.DefineOwnProperty("prototype", PropertyDescriptor.Data(JsValue.From(bufferPrototype)));
         setGlobal("ArrayBuffer", JsValue.From(bufferCtor));
@@ -147,7 +149,7 @@ public static class TypedArrayBuiltins
             var prototype = new JsObject { Prototype = common }; prototypes[kind] = prototype;
             var captured = kind; var name = captured.ToString() switch { "Uint8" => "Uint8Array", "Uint8Clamped" => "Uint8ClampedArray", "Uint16" => "Uint16Array", "Uint32" => "Uint32Array", "Float32" => "Float32Array", "Float64" => "Float64Array", _ => captured + "Array" };
             JsValue Construct(JsValue[] a) { var n = Arg(a,0); if (n.Data is BufferObject b) return JsValue.From(new ViewObject(b, b.ByteLength / Size(captured), captured, prototype)); var len = n.Data is JsArray arr ? arr.Length : Math.Clamp((int)Integer(n),0,1_000_000); var view = NewView(captured,len,prototype); if (n.Data is JsArray src) for(var i=0;i<len;i++) view.Write(i,src.Get(i.ToString(CultureInfo.InvariantCulture))); return JsValue.From(view); }
-            var ctor = new JsFunction(Construct,1) { Prototype = objectPrototype, NativeConstruct = Construct }; ctor.DefineOwnProperty("prototype", PropertyDescriptor.Data(JsValue.From(prototype))); ctor.DefineOwnProperty("BYTES_PER_ELEMENT", PropertyDescriptor.Data(JsValue.From((double)Size(captured)))); prototype.DefineOwnProperty("BYTES_PER_ELEMENT", PropertyDescriptor.Data(JsValue.From((double)Size(captured)))); setGlobal(name,JsValue.From(ctor));
+            var ctor = new JsFunction(Construct,1) { Prototype = objectPrototype, NativeConstruct = Construct }; ctor.DefineOwnProperty("prototype", PropertyDescriptor.Data(JsValue.From(prototype))); ctor.DefineOwnProperty("BYTES_PER_ELEMENT", PropertyDescriptor.Data(JsValue.From((double)Size(captured)))); prototype.DefineOwnProperty("BYTES_PER_ELEMENT", PropertyDescriptor.Data(JsValue.From((double)Size(captured)))); if (name == "Uint8Array") Define(ctor, "fromBase64", 1, (_, _) => throw JsException.TypeError("Base64 conversion is not available")); setGlobal(name,JsValue.From(ctor));
         }
         return common;
 
