@@ -15,7 +15,7 @@ internal static class BrowserWindow
             ScriptMode = scriptMode,
             GetDisplayMetrics = () => DisplayMetrics(window)
         }, new UiContext());
-        var address = new TextBox().Placeholder("https://").Column(4);
+        var address = new TextBox().Placeholder("https://").Column(4).Text("https://ebtool.com/zh-CN/html5-test/");
         var scriptStatus = scriptMode switch
         {
             HtmlBrowserScriptMode.Disabled => "Scripts disabled",

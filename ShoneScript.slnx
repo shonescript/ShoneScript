@@ -1,0 +1,39 @@
+<Solution>
+  <Configurations>
+    <Platform Name="Any CPU" />
+    <Platform Name="x64" />
+    <Platform Name="x86" />
+  </Configurations>
+  <Folder Name="/benchmarks/">
+    <Project Path="benchmarks/ShoneScript.Benchmarks/ShoneScript.Benchmarks.csproj" />
+  </Folder>
+  <Folder Name="/samples/">
+    <Project Path="samples/ShoneHtml.Demo.MewUI/ShoneHtml.Demo.MewUI.csproj" />
+    <Project Path="samples/ShoneHtml.Demo.AwAUI/ShoneHtml.Demo.AwAUI.csproj" />
+    <Project Path="samples/ShoneScript.Cli/ShoneScript.Cli.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/ShoneHtml.AwAUI/ShoneHtml.AwAUI.csproj" />
+    <Project Path="src/ShoneHtml.MewUI/ShoneHtml.MewUI.csproj" />
+    <Project Path="src/ShoneHtml.Worker/ShoneHtml.Worker.csproj" />
+    <Project Path="src/ShoneHtml/ShoneHtml.csproj" />
+    <Project Path="src/ShoneJs/ShoneJs.csproj" />
+    <Project Path="src/ShoneLisp/ShoneLisp.csproj" />
+    <Project Path="src/ShoneLua/ShoneLua.csproj" />
+    <Project Path="src/ShoneProlog/ShoneProlog.csproj" />
+    <Project Path="src/ShonePy/ShonePy.csproj" />
+    <Project Path="src/ShoneSharp/ShoneCs.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ShoneCs.Tests/ShoneCs.Tests.csproj" />
+    <Project Path="tests/ShoneHtml.AwAUI.Tests/ShoneHtml.AwAUI.Tests.csproj" />
+    <Project Path="tests/ShoneHtml.MewUI.Tests/ShoneHtml.MewUI.Tests.csproj" />
+    <Project Path="tests/ShoneHtml.Tests/ShoneHtml.Tests.csproj" />
+    <Project Path="tests/ShoneJs.Test262/ShoneJs.Test262.csproj" />
+    <Project Path="tests/ShoneJs.Tests/ShoneJs.Tests.csproj" />
+    <Project Path="tests/ShoneLisp.Tests/ShoneLisp.Tests.csproj" />
+    <Project Path="tests/ShoneLua.Tests/ShoneLua.Tests.csproj" />
+    <Project Path="tests/ShoneProlog.Tests/ShoneProlog.Tests.csproj" />
+    <Project Path="tests/ShonePy.Tests/ShonePy.Tests.csproj" />
+  </Folder>
+</Solution>
