@@ -4,6 +4,9 @@ namespace ShoneHtml;
 
 internal static class HtmlRaster
 {
+    internal const int MaximumImageDimension = 4096;
+    internal const int MaximumImagePixels = 8_000_000;
+
     private static ReadOnlySpan<byte> PngHeader => [137, 80, 78, 71, 13, 10, 26, 10];
 
     internal static bool IsPng(ReadOnlySpan<byte> bytes) => bytes.StartsWith(PngHeader);
@@ -102,5 +105,6 @@ internal static class HtmlRaster
     private static int ReadUInt24(ReadOnlySpan<byte> bytes) => bytes[0] | bytes[1] << 8 | bytes[2] << 16;
 
     private static long CountPixels(long width, long height) =>
-        width is > 0 and <= 4096 && height is > 0 and <= 4096 && width * height <= 8_000_000 ? width * height : 0;
+        width is > 0 and <= MaximumImageDimension && height is > 0 and <= MaximumImageDimension &&
+        width * height <= MaximumImagePixels ? width * height : 0;
 }

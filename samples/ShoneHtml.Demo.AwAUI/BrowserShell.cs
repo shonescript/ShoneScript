@@ -9,7 +9,6 @@ namespace ShoneBrowser;
 
 public sealed class BrowserShell : Component
 {
-    private readonly HtmlPage _page;
     private readonly HtmlBrowser _browser;
     private readonly HtmlBrowserView _view;
     private readonly AwAUIContext _browserContext = new();
@@ -17,11 +16,7 @@ public sealed class BrowserShell : Component
     private readonly State<string> _address = new("https://ebtool.com/zh-CN/html5-test/");
     private readonly State<string> _status = new("Ready");
 
-    public BrowserShell()
-    {
-        _browser = new HtmlBrowser(new HtmlBrowserOptions { ScriptMode = HtmlBrowserScriptMode.TrustedInProcess },
-            _browserContext);
-        _page = HtmlPage.Parse("""
+    private const string StartHtml = """
     <!doctype html>
     <html lang="zh-CN">
     <head>
@@ -86,11 +81,16 @@ public sealed class BrowserShell : Component
       </script>
     </body>
     </html>
-    """);
-        _view = new HtmlBrowserView(_browser, _page);
+    """;
+
+    public BrowserShell()
+    {
+        _browser = new HtmlBrowser(new HtmlBrowserOptions { ScriptMode = HtmlBrowserScriptMode.TrustedInProcess },
+            _browserContext);
+        _view = new HtmlBrowserView(_browser);
     }
 
-    public HtmlPage Page => _page;
+    public HtmlPage Page => _view.Page;
     public HtmlBrowserView View => _view;
 
     protected override Node Build() => new Div
@@ -103,8 +103,8 @@ public sealed class BrowserShell : Component
                 Class = "shone-browser-toolbar",
                 Children =
                 [
-                    new Button("Back") { OnClick = eventArgs => { _status.Value = "Back"; _browser.GoBackAsync(); } },
-                    new Button("Forward") { OnClick = eventArgs => { _status.Value = "Forward"; _browser.GoForwardAsync(); } },
+                    new Button("Back") { OnClick = eventArgs => { _ = RunNavigationAsync(_browser.GoBackAsync); } },
+                    new Button("Forward") { OnClick = eventArgs => { _ = RunNavigationAsync(_browser.GoForwardAsync); } },
                     new UiInput
                     {
                         Value = _address.Peek(),
@@ -115,39 +115,45 @@ public sealed class BrowserShell : Component
                     new Button("Go") { OnClick = _ => Navigate() }
                 ]
             },
-            new Div { Class = "shone-browser-status", Children = [new UiText(_status.Peek())] },
+            new Div { Class = "shone-browser-status", Children = [new UiText(_status.Value)] },
             _view
         ]
     };
 
-    private async void Navigate()
+    private void Navigate()
     {
-        var requested = _address.Value.Trim();
-        if (requested.Length == 0)
-            return;
+        var requested = _address.Peek().Trim();
+        if (requested.Length > 0)
+            _ = RunNavigationAsync(() => _browser.NavigateAsync(requested));
+    }
 
-        _status.Value = "Navigate";
+    private async Task RunNavigationAsync(Func<Task> navigate)
+    {
         try
         {
-            await _browser.NavigateAsync(requested);
+            await navigate();
         }
         catch (Exception error)
         {
-            _status.Value = error.Message;
+            if (IsMounted) _status.Value = error.Message;
         }
     }
+
+    private void OnBrowserChanged() => _status.Value = _browser.Status is { Length: > 0 } status ? status : "Ready";
 
     protected override void OnMount()
     {
         _browserContext.Attach();
         _previousSynchronizationContext = SynchronizationContext.Current;
         SynchronizationContext.SetSynchronizationContext(_browserContext);
+        _browser.Changed += OnBrowserChanged;
+        _ = RunNavigationAsync(() => _browser.LoadHtmlAsync(StartHtml));
     }
 
     protected override void OnUnmount()
     {
+        _browser.Changed -= OnBrowserChanged;
         _browser.Dispose();
-        _page.Dispose();
         if (ReferenceEquals(SynchronizationContext.Current, _browserContext))
             SynchronizationContext.SetSynchronizationContext(_previousSynchronizationContext);
     }

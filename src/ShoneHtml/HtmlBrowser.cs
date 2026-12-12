@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace ShoneHtml;
 
@@ -44,8 +45,10 @@ public sealed class HtmlBrowserOptions
 /// <summary>A single browsing context. Use its synchronization context when accessing a live page.</summary>
 public sealed class HtmlBrowser : IDisposable
 {
-    private sealed record Navigation(Uri Address, HttpMethod Method, byte[]? Body = null, string? EncodedQuery = null);
+    private sealed record Navigation(Uri Address, HttpMethod Method, byte[]? Body = null, string? EncodedQuery = null,
+        string? Html = null);
     private sealed record Entry(Navigation Request, Uri Address, long DocumentId, double ScrollX, double Scroll, object? State = null);
+    private static readonly Uri BlankAddress = new("about:blank");
     private readonly List<Entry> _history = [];
     private readonly BrowserContext? _ownedContext;
     private readonly HtmlPublicNetwork? _publicNetwork;
@@ -110,6 +113,14 @@ public sealed class HtmlBrowser : IDisposable
     });
 
     public Task NavigateAsync(Uri address) => RunAsync(() => NavigateCoreAsync(new(address, HttpMethod.Get)));
+
+    /// <summary>Loads application-supplied HTML as a browser page using the current resource and script policy.</summary>
+    public Task LoadHtmlAsync(string html)
+    {
+        ArgumentNullException.ThrowIfNull(html);
+        return RunAsync(() => NavigateCoreAsync(new(BlankAddress, HttpMethod.Get, Html: html), allowFragment: false));
+    }
+
     internal Task NavigateReplacingAsync(Uri address) => RunAsync(() => NavigateCoreAsync(new(address, HttpMethod.Get), replace: true));
     internal Task SubmitAsync(HtmlFormRequest submission) => RunAsync(() =>
         NavigateCoreAsync(new(submission.Address, submission.Method, submission.Body, submission.EncodedQuery), allowFragment: false));
@@ -187,7 +198,7 @@ public sealed class HtmlBrowser : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!rendererInitiated) _rendererNavigations = 0;
-        if (!HtmlResources.IsHttpAddress(request.Address))
+        if (request.Html is null && !HtmlResources.IsHttpAddress(request.Address))
         {
             await RejectAddress();
             return;
@@ -217,7 +228,7 @@ public sealed class HtmlBrowser : IDisposable
         using var operation = new CancellationTokenSource();
         _navigation = operation;
         IsLoading = true;
-        Status = $"Loading {request.Address.Host}…";
+        Status = request.Html is null ? $"Loading {request.Address.Host}…" : "Loading HTML…";
         Changed?.Invoke();
         HtmlPage? pending = null;
         HtmlRendererSession? renderer = null;
@@ -226,11 +237,21 @@ public sealed class HtmlBrowser : IDisposable
         {
             var scope = _publicNetwork?.CreateScope();
             var contentType = request.Body is null ? null : "application/x-www-form-urlencoded";
-            var resource = scope is null
-                ? await Resources.LoadAsync(request.Address, operation.Token, request.Method, request.Body, contentType, encodedFormQuery: request.EncodedQuery)
-                : await scope.LoadAsync(request.Address, operation.Token, HtmlPublicRequestKind.Navigation, request.Method, request.Body, contentType,
+            HtmlResource resource;
+            if (request.Html is { } html)
+            {
+                if (Encoding.UTF8.GetByteCount(html) > Options.MaximumResponseBytes)
+                    throw new InvalidDataException("HTML exceeds the configured response limit.");
+                resource = new(request.Address, HttpStatusCode.OK, Encoding.UTF8.GetBytes(html), "text/html; charset=utf-8",
+                    new Dictionary<string, string>(), false);
+            }
+            else if (scope is null)
+                resource = await Resources.LoadAsync(request.Address, operation.Token, request.Method, request.Body, contentType, encodedFormQuery: request.EncodedQuery);
+            else
+                resource = await scope.LoadAsync(request.Address, operation.Token, HtmlPublicRequestKind.Navigation, request.Method, request.Body, contentType,
                     encodedFormQuery: request.EncodedQuery);
-            if (scope is not null && resource.IsSuccess && WantsRenderer && HtmlRendererSession.IsReleased)
+
+            if (request.Html is null && scope is not null && resource.IsSuccess && WantsRenderer && HtmlRendererSession.IsReleased)
             {
                 pending = HtmlPage.CreateRendererMirror(this, resource.Address);
                 try

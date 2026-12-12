@@ -93,13 +93,16 @@ internal static class HtmlRendererProjection
             };
             if (css is not null)
                 budget.Css(css, MaximumSheetLength);
-            HtmlRendererPixels? pixels = null;
-            if (tag == "img" && page.GetImage(element) is { } encoded)
-                pixels = Decode(encoded, budget);
-            else if (tag == "canvas" && page.GetCanvasPixels(element) is { } canvas)
+            var pixels = tag switch
             {
-                budget.Image(PixelBytes(canvas));
-                pixels = canvas with { Rgba = (byte[])canvas.Rgba.Clone() };
+                "img" => page.GetPixels(element),
+                "canvas" => page.GetCanvasPixels(element),
+                _ => null
+            };
+            if (pixels is not null)
+            {
+                budget.Image(PixelBytes(pixels));
+                pixels = pixels with { Rgba = (byte[])pixels.Rgba.Clone() };
             }
             nodes.Add(new(id, parent, tag, null, attributes, css, pixels));
             if (!Leaves.Contains(tag))
@@ -230,18 +233,6 @@ internal static class HtmlRendererProjection
         else if (snapshot.Title.Length != 0)
             throw InvalidProjection();
         return new(document, ids, styles, images);
-    }
-
-    private static HtmlRendererPixels? Decode(byte[] bytes, Budget budget)
-    {
-        var count = HtmlRaster.GetPixelCount(bytes);
-        if (count == 0)
-            return null;
-        budget.CheckImage(checked((int)count * 4));
-        var pixels = HtmlImageDecoder.Decode(bytes);
-        if (pixels is not null)
-            budget.Image(PixelBytes(pixels));
-        return pixels;
     }
 
     private static int PixelBytes(HtmlRendererPixels pixels)
@@ -417,11 +408,9 @@ internal static class HtmlRendererProjection
             }
         }
 
-        internal void CheckImage(int length) => Require(length <= MaximumImageBytes - _imageBytes);
-
         internal void Image(int length)
         {
-            CheckImage(length);
+            Require(length <= MaximumImageBytes - _imageBytes);
             _imageBytes += length;
         }
     }

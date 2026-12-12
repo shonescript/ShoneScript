@@ -1,8 +1,10 @@
 using System.Runtime.CompilerServices;
 using AngleSharp.Dom;
 using AngleSharp.Html.Dom;
+using AwAUI;
 using AwAUI.Css;
 using AwAUI.Css.Cascade;
+using AwAUI.Graphics;
 using AwAUI.UI;
 using UiImage = AwAUI.UI.Image;
 using UiInput = AwAUI.UI.Input;
@@ -17,9 +19,10 @@ public sealed class HtmlDocumentComponent : Component
 {
     private readonly HtmlPage _page;
     private readonly ConditionalWeakTable<IElement, object> _elementKeys = new();
+    private CascadeStyleSheet? _typographyStyleSheet;
     private CascadeStyleSheet? _pageStyleSheet;
     private string? _pageCssText;
-    private long _structureFingerprint;
+    private long _projectionFingerprint;
     private bool _disposed;
 
     public HtmlDocumentComponent(HtmlPage page)
@@ -38,7 +41,7 @@ public sealed class HtmlDocumentComponent : Component
     protected override UiNode Build()
     {
         BuildCount++;
-        _structureFingerprint = ComputeStructureFingerprint();
+        _projectionFingerprint = ComputeProjectionFingerprint();
         var root = _page.Document.DocumentElement;
         return root is null ? new Div { Class = "shone-html-empty" } : ProjectElement(root);
     }
@@ -46,6 +49,8 @@ public sealed class HtmlDocumentComponent : Component
     protected override void OnMount()
     {
         _page.Changed += OnPageChanged;
+        if (Root?.Pipeline is RenderPipeline pipeline)
+            _typographyStyleSheet = pipeline.AddStyleSheet(BrowserStyles.HtmlTypography, CascadeOrigin.UserAgent);
         UpdatePageStyleSheet();
     }
 
@@ -54,8 +59,12 @@ public sealed class HtmlDocumentComponent : Component
         if (_disposed) return;
         _disposed = true;
         _page.Changed -= OnPageChanged;
-        if (Root?.Pipeline is RenderPipeline pipeline && _pageStyleSheet is { } sheet)
-            pipeline.RemoveStyleSheet(sheet);
+        if (Root?.Pipeline is RenderPipeline pipeline)
+        {
+            if (_typographyStyleSheet is { } typography) pipeline.RemoveStyleSheet(typography);
+            if (_pageStyleSheet is { } sheet) pipeline.RemoveStyleSheet(sheet);
+        }
+        _typographyStyleSheet = null;
         _pageStyleSheet = null;
         _pageCssText = null;
     }
@@ -65,7 +74,7 @@ public sealed class HtmlDocumentComponent : Component
         if (_disposed) return;
         UpdatePageStyleSheet();
         if (IsAnimating) return;
-        if (ComputeStructureFingerprint() != _structureFingerprint) Invalidate();
+        if (ComputeProjectionFingerprint() != _projectionFingerprint) Invalidate();
     }
 
     private void UpdatePageStyleSheet()
@@ -82,7 +91,7 @@ public sealed class HtmlDocumentComponent : Component
         _pageCssText = css;
     }
 
-    private long ComputeStructureFingerprint()
+    private long ComputeProjectionFingerprint()
     {
         var hash = new HashCode();
         hash.Add(_page.Title, StringComparer.Ordinal);
@@ -90,6 +99,7 @@ public sealed class HtmlDocumentComponent : Component
         {
             hash.Add(node.LocalName, StringComparer.Ordinal);
             hash.Add(node.TextContent, StringComparer.Ordinal);
+            if (node.LocalName == "img") hash.Add(_page.GetPixels(node));
             foreach (var attribute in node.Attributes)
             {
                 hash.Add(attribute.Name, StringComparer.Ordinal);
@@ -121,6 +131,7 @@ public sealed class HtmlDocumentComponent : Component
         {
             "img" => new UiImage
             {
+                Source = _page.GetPixels(element) is { } pixels ? new DecodedImageSource(pixels) : null,
                 Alt = element.GetAttribute("alt"),
                 Width = ParseFloat(element.GetAttribute("width")),
                 Height = ParseFloat(element.GetAttribute("height"))
@@ -133,7 +144,7 @@ public sealed class HtmlDocumentComponent : Component
             },
             "textarea" => new UiTextArea { Value = element.TextContent },
             "button" => new UiButton(),
-            "span" or "a" or "b" or "i" or "em" or "strong" or "label" => new Span(),
+            "span" or "a" or "b" or "i" or "em" or "strong" or "u" or "ins" or "label" => new Span(),
             _ => new Div()
         };
 
@@ -180,4 +191,12 @@ public sealed class HtmlDocumentComponent : Component
 
     private static float? ParseFloat(string? value) => float.TryParse(value, System.Globalization.NumberStyles.Float,
         System.Globalization.CultureInfo.InvariantCulture, out var parsed) && parsed > 0 ? parsed : null;
+
+    private sealed class DecodedImageSource(HtmlRendererPixels pixels) : ImageSource
+    {
+        public override object Key => pixels.Rgba;
+
+        protected override ImageContent Load(ImageLoadContext context) => ImageContent.FromBitmap(
+            Bitmap.FromRgbaUnpremultiplied(pixels.Rgba, new PixelSize(pixels.Width, pixels.Height)), takeOwnership: true);
+    }
 }

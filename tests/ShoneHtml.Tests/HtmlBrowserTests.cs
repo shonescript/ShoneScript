@@ -144,6 +144,34 @@ public sealed class HtmlBrowserTests
     }
 
     [Fact]
+    public async Task LoadsApplicationHtmlThroughTheNavigationAssetPipeline()
+    {
+        var requests = 0;
+        const string svg = "data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%20120%2060'%3E%3Crect%20width='120'%20height='60'%20fill='%23245a88'/%3E%3Ccircle%20cx='60'%20cy='30'%20r='20'%20fill='%23ffcc44'/%3E%3C/svg%3E";
+        await using var server = new BrowserHttpFixture(request =>
+        {
+            Interlocked.Increment(ref requests);
+            return new Response("image/png", Pixel);
+        });
+        using var browser = new HtmlBrowser(StaticFixture);
+        await browser.LoadHtmlAsync($"<img id=\"png\" src=\"{server.Address("pixel.png")}\"><img id=\"svg\" src=\"{svg}\">");
+
+        var page = Assert.IsType<HtmlPage>(browser.Page);
+        var pngElement = page.Document.GetElementById("png")!;
+        Assert.NotNull(page.GetImage(pngElement));
+        Assert.Equal(Pixel, page.GetImage(pngElement));
+        var svgElement = page.Document.GetElementById("svg")!;
+        Assert.True(page.GetImage(svgElement) is not null, browser.Status);
+        var renderedSvg = Assert.IsType<HtmlRendererPixels>(page.GetImageSnapshot(svgElement));
+        Assert.Equal(120, renderedSvg.Width);
+        Assert.Equal(60, renderedSvg.Height);
+        Assert.Equal(new byte[] { 36, 90, 136, 255 }, renderedSvg.Rgba[..4]);
+        var center = (30 * renderedSvg.Width + 60) * 4;
+        Assert.Equal(new byte[] { 255, 204, 68, 255 }, renderedSvg.Rgba[center..(center + 4)]);
+        Assert.Equal(1, requests);
+    }
+
+    [Fact]
     public async Task FragmentHistoryAndReloadRestoreScrollAndTruncateForwardEntries()
     {
         var requests = 0;

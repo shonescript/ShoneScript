@@ -1,4 +1,8 @@
+using AwAUI;
+using AwAUI.Css;
+using AwAUI.Css.Values;
 using AwAUI.Headless;
+using AwAUI.Text.Testing;
 using AwAUI.UI;
 using ShoneHtml;
 using ShoneHtml.AwAUI;
@@ -16,6 +20,45 @@ public sealed class HtmlProjectionTests
         Assert.Equal("root", page.Document.QuerySelector("main")!.Id);
         Assert.Contains("shone-html-viewport", HtmlCssBridge.BuildCssText(page));
         _ = new HeadlessPlatform();
+    }
+
+    [Fact]
+    public void ProjectsDecodedPixelsIntoAwAuiImage()
+    {
+        const string encoded = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=";
+        var bytes = Convert.FromBase64String(encoded);
+        using var page = HtmlPage.Parse("<img id='image' width='1' height='1' alt='pixel'>");
+        var htmlImage = page.Document.GetElementById("image")!;
+        var pixels = Assert.IsType<HtmlRendererPixels>(HtmlImageDecoder.Decode(bytes));
+        page.ImageState(htmlImage).Load(bytes, pixels, "test:pixel");
+
+        var pipeline = new RenderPipeline(new TestTextEngine());
+        pipeline.SetViewport(new Size(120, 80), 1);
+        var root = new UIRoot { Pipeline = pipeline };
+        root.Mount(new HtmlDocumentComponent(page));
+
+        var image = Assert.IsType<ImageElement>(Descendants(root.RootElement).Single(element => element.Id == "image"));
+        var bitmap = Assert.IsType<global::AwAUI.Graphics.Bitmap>(image.Content?.Bitmap);
+        Assert.Equal(pixels.Rgba, bitmap.ToRgbaUnpremultiplied());
+        root.Unmount();
+    }
+
+    [Fact]
+    public void AppliesHtmlInlineTypographyToProjectedTagClasses()
+    {
+        using var page = HtmlPage.Parse("<div><strong id='bold'>B</strong><em id='italic'>I</em><u id='underline'>U</u></div>");
+        var pipeline = new RenderPipeline(new TestTextEngine());
+        pipeline.SetViewport(new Size(240, 80), 1);
+        var root = new UIRoot { Pipeline = pipeline };
+        root.Mount(new HtmlDocumentComponent(page));
+
+        var bold = Descendants(root.RootElement).Single(element => element.Id == "bold").ComputedStyle!;
+        var italic = Descendants(root.RootElement).Single(element => element.Id == "italic").ComputedStyle!;
+        var underline = Descendants(root.RootElement).Single(element => element.Id == "underline").ComputedStyle!;
+        Assert.True(bold.FontWeight >= 700);
+        Assert.Equal(CssFontStyle.Italic, italic.FontStyle);
+        Assert.True(underline.TextDecorationLine.HasFlag(CssTextDecorationLine.Underline));
+        root.Unmount();
     }
 
     [Fact]

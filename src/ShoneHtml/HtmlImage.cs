@@ -10,22 +10,22 @@ internal sealed class HtmlImage
     internal long Revision;
     internal bool Pending;
     internal byte[]? Bytes;
-    internal int NaturalWidth;
-    internal int NaturalHeight;
+    internal HtmlRendererPixels? Pixels { get; private set; }
+    internal int NaturalWidth => Pixels?.Width ?? 0;
+    internal int NaturalHeight => Pixels?.Height ?? 0;
     internal string CurrentSrc = "";
 
     internal void Load(byte[] bytes, HtmlRendererPixels image, string source)
     {
         Bytes = bytes;
-        NaturalWidth = image.Width;
-        NaturalHeight = image.Height;
+        Pixels = image;
         CurrentSrc = source;
     }
 
     internal void Reset()
     {
         Bytes = null;
-        NaturalWidth = NaturalHeight = 0;
+        Pixels = null;
         CurrentSrc = "";
     }
 }
@@ -157,7 +157,7 @@ internal sealed partial class HtmlScriptHost
         state.Pending = false;
         if (resource is { IsSuccess: true } &&
             _page.CountResourceBytes(resource.Bytes.Length, BrowserOptions?.MaximumPageResourceBytes ?? DefaultImagePageLimit) &&
-            _page.DecodePageImage(resource.Bytes, _page.Lifetime) is { } image)
+            _page.DecodePageImage(resource, _page.Lifetime) is { } image)
             state.Load(resource.Bytes, image, address!);
         _page.MarkDirty();
         DispatchImageEvent(element, state.Bytes is not null);

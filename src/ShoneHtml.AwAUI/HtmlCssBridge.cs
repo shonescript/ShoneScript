@@ -40,7 +40,7 @@ public static class HtmlCssBridge
     public static string BuildCssText(HtmlPage page)
     {
         ArgumentNullException.ThrowIfNull(page);
-        return BrowserStyles.Css + "\n" + BuildPageCssText(page);
+        return BrowserStyles.Css + "\n" + BrowserStyles.HtmlTypographyCss + "\n" + BuildPageCssText(page);
     }
 
     /// <summary>Builds only the page-owned rules so a mounted document can replace them at runtime.</summary>

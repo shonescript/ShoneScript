@@ -6,6 +6,7 @@ namespace ShoneHtml.AwAUI;
 public sealed class HtmlBrowserView : Component
 {
     private HtmlPage? _page;
+    private HtmlPage? _ownedPlaceholder;
     private HtmlDocumentComponent? _document;
     private bool _disposed;
 
@@ -22,7 +23,7 @@ public sealed class HtmlBrowserView : Component
     public HtmlBrowserView(HtmlBrowser browser, HtmlPage? startPage)
     {
         Browser = browser ?? throw new ArgumentNullException(nameof(browser));
-        _page = browser.Page ?? startPage ?? HtmlPage.Parse("");
+        _page = browser.Page ?? startPage ?? (_ownedPlaceholder = HtmlPage.Parse(""));
         HtmlCssBridge.EnsureRegistered();
     }
 
@@ -34,7 +35,11 @@ public sealed class HtmlBrowserView : Component
     protected override Node Build()
     {
         if (Browser is { Page: { } current } && !ReferenceEquals(current, _page))
+        {
             _page = current;
+            _ownedPlaceholder?.Dispose();
+            _ownedPlaceholder = null;
+        }
         if (_document is null || !ReferenceEquals(_document.Page, _page))
             _document = new HtmlDocumentComponent(_page!);
         return new Div
@@ -56,7 +61,9 @@ public sealed class HtmlBrowserView : Component
 
     protected override void OnMount()
     {
-        if (Browser is not null) Browser.Changed += OnBrowserChanged;
+        if (Browser is not { } browser) return;
+        browser.Changed += OnBrowserChanged;
+        if (browser.Page is { } current && !ReferenceEquals(current, _page)) Invalidate();
     }
 
     protected override void OnUnmount()
@@ -65,6 +72,8 @@ public sealed class HtmlBrowserView : Component
         _disposed = true;
         if (Browser is not null) Browser.Changed -= OnBrowserChanged;
         ViewportRef.Current?.ClearStyleOverrides();
+        _ownedPlaceholder?.Dispose();
+        _ownedPlaceholder = null;
         _document = null;
     }
 

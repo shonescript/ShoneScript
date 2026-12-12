@@ -1,4 +1,8 @@
+using System.Buffers;
+using System.Buffers.Text;
+using System.Globalization;
 using System.Net;
+using System.Text;
 using AngleSharp.Dom;
 using AngleSharp.Html.Dom;
 using AngleSharp.Html.Parser;
@@ -75,7 +79,8 @@ public sealed partial class HtmlPage : IDisposable
     internal string? GetExternalStyle(IElement link) => _styles.GetValueOrDefault(link);
     internal byte[]? GetImage(IElement image) => _images.TryGetValue(image, out var state) ? state.Bytes : null;
     internal HtmlImage ImageState(IElement image) => _images.GetOrCreateValue(image);
-    internal HtmlRendererPixels? GetPixels(IElement image) => _pixels?.GetValueOrDefault(image);
+    internal HtmlRendererPixels? GetPixels(IElement image) => _pixels?.GetValueOrDefault(image) ??
+        (_images.TryGetValue(image, out var state) ? state.Pixels : null);
     internal int GetRendererId(IElement element)
     {
         if (_rendererIds?.TryGetValue(element, out var id) == true) return id;
@@ -120,7 +125,7 @@ public sealed partial class HtmlPage : IDisposable
         var mediaType = resource.ContentType?.Split(';', 2)[0].Trim().ToLowerInvariant();
         var imageResponse = mediaType?.StartsWith("image/", StringComparison.Ordinal) == true;
         var directImage = imageResponse && publicScope is null && resource.IsSuccess && resource.Bytes.Length <= options.MaximumPageResourceBytes
-            ? await Task.Run(() => HtmlImageDecoder.Decode(resource.Bytes, token), token) : null;
+            ? await Task.Run(() => HtmlImageDecoder.Decode(resource.Bytes, token, resource.ContentType), token) : null;
         var document = await Task.Run(() =>
         {
             var parser = new HtmlParser();
@@ -185,7 +190,7 @@ public sealed partial class HtmlPage : IDisposable
         foreach (var group in candidates
             .Select(element =>
             {
-                var reference = element.GetAttribute(element.LocalName == "img" ? "src" : "href");
+                var reference = element.GetAttribute(element.LocalName == "img" ? "src" : "href")?.Trim();
                 var data = element.LocalName == "img" && reference?.StartsWith("data:", StringComparison.OrdinalIgnoreCase) == true
                     ? reference : null;
                 var address = data is null && !string.IsNullOrWhiteSpace(reference) ? ResolveAddress(reference) : null;
@@ -223,7 +228,7 @@ public sealed partial class HtmlPage : IDisposable
                     failures += group[index].Count();
                     continue;
                 }
-                var image = group[index].Key.Kind == HtmlPublicRequestKind.Image ? DecodePageImage(result.Bytes, token) : null;
+                var image = group[index].Key.Kind == HtmlPublicRequestKind.Image ? DecodePageImage(result, token) : null;
                 string? css = null;
                 foreach (var (element, _) in group[index])
                 {
@@ -260,12 +265,19 @@ public sealed partial class HtmlPage : IDisposable
         return true;
     }
 
-    internal HtmlRendererPixels? DecodePageImage(byte[] bytes, CancellationToken token)
+    internal HtmlRendererPixels? DecodePageImage(HtmlResource resource, CancellationToken token)
     {
-        var pixels = HtmlRaster.GetPixelCount(bytes);
-        if (pixels == 0 || _pageImagePixels + pixels > MaximumPageImagePixels) return null;
-        _pageImagePixels += pixels;
-        return HtmlImageDecoder.Decode(bytes, token);
+        var remaining = MaximumPageImagePixels - _pageImagePixels;
+        if (remaining <= 0) return null;
+        var rasterPixels = HtmlRaster.GetPixelCount(resource.Bytes);
+        if (rasterPixels > remaining) return null;
+
+        // Charge raster sizes before decoding, even if the rest of the file is invalid.
+        _pageImagePixels += rasterPixels;
+        var image = HtmlImageDecoder.Decode(resource.Bytes, token, resource.ContentType, remaining);
+        if (rasterPixels == 0 && image is not null)
+            _pageImagePixels += (long)image.Width * image.Height;
+        return image;
     }
 
     internal async Task<HtmlResource?> LoadImageResourceAsync(string? reference, int limit, CancellationToken token)
@@ -286,20 +298,50 @@ public sealed partial class HtmlPage : IDisposable
     private static HtmlResource? DecodeEmbeddedImage(string reference, int limit)
     {
         var comma = reference.IndexOf(',');
-        const string base64 = ";base64";
-        if (comma < 5 + base64.Length || !reference.AsSpan(5, comma - 5).EndsWith(base64, StringComparison.OrdinalIgnoreCase))
+        if (comma <= 5) return null;
+        var metadata = reference.AsSpan(5, comma - 5);
+        var parameterStart = metadata.IndexOf(';');
+        var media = (parameterStart < 0 ? metadata : metadata[..parameterStart]).Trim().ToString().ToLowerInvariant();
+        if (media is not ("image/png" or "image/jpeg" or "image/gif" or "image/bmp" or "image/webp" or "image/svg+xml"))
             return null;
-        var media = reference[5..(comma - base64.Length)].ToLowerInvariant();
-        if (media is not ("image/png" or "image/jpeg" or "image/gif" or "image/bmp" or "image/webp"))
-            return null;
+
         var payload = reference.AsSpan(comma + 1);
-        if (payload.Length > ((long)limit + 2) / 3 * 4)
-            return null;
-        var bytes = new byte[(int)((long)payload.Length / 4 * 3)];
-        if (!Convert.TryFromBase64Chars(payload, bytes, out var written) || written > limit)
-            return null;
-        return new HtmlResource(new Uri("about:blank"), HttpStatusCode.OK, bytes.AsSpan(0, written).ToArray(), media,
-            new Dictionary<string, string>(), false);
+        var fragment = payload.IndexOf('#');
+        if (fragment >= 0) payload = payload[..fragment];
+        var base64 = metadata.EndsWith(";base64", StringComparison.OrdinalIgnoreCase);
+        var payloadLimit = base64 ? (int)Math.Min(int.MaxValue, (limit + 2L) / 3 * 4) : limit;
+        var bytes = DecodeDataPayload(payload, payloadLimit);
+        if (bytes is null) return null;
+        if (base64)
+        {
+            if (Base64.DecodeFromUtf8InPlace(bytes, out var written) != OperationStatus.Done || written > limit)
+                return null;
+            Array.Resize(ref bytes, written);
+        }
+        return new HtmlResource(new Uri("about:blank"), HttpStatusCode.OK, bytes, media, new Dictionary<string, string>(), false);
+    }
+
+    private static byte[]? DecodeDataPayload(ReadOnlySpan<char> payload, int limit)
+    {
+        if (payload.Length > 3L * limit) return null;
+        var bytes = new byte[(int)Math.Min(limit, 3L * payload.Length)];
+        var written = 0;
+        while (!payload.IsEmpty)
+        {
+            var escape = payload.IndexOf('%');
+            var literalLength = escape < 0 ? payload.Length : escape;
+            if (!Encoding.UTF8.TryGetBytes(payload[..literalLength], bytes.AsSpan(written), out var count))
+                return null;
+            written += count;
+            if (escape < 0) break;
+            if (payload.Length - escape < 3 || written == bytes.Length ||
+                !byte.TryParse(payload.Slice(escape + 1, 2), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out bytes[written]))
+                return null;
+            written++;
+            payload = payload[(escape + 3)..];
+        }
+        Array.Resize(ref bytes, written);
+        return bytes;
     }
 
     internal async Task LoadScriptsAsync(HtmlPageOptions options)

@@ -28,10 +28,8 @@ public sealed partial class HtmlPage
     public HtmlRendererPixels? GetImageSnapshot(IElement element)
     {
         ArgumentNullException.ThrowIfNull(element);
-        if (!_images.TryGetValue(element, out var image) || image.Bytes is not { } bytes)
-            return null;
-        var decoded = HtmlImageDecoder.Decode(bytes, Lifetime);
-        return decoded is null ? null : decoded with { Rgba = (byte[])decoded.Rgba.Clone() };
+        var pixels = element.LocalName == "img" ? GetPixels(element) : null;
+        return pixels is null ? null : pixels with { Rgba = (byte[])pixels.Rgba.Clone() };
     }
 
     public HtmlRendererPixels? GetCanvasSnapshot(IElement element)
