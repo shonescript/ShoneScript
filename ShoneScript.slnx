@@ -14,6 +14,7 @@
   </Folder>
   <Folder Name="/src/">
     <Project Path="src/ShoneHtml.AwAUI/ShoneHtml.AwAUI.csproj" />
+    <Project Path="src/ShoneHtml.Layout/ShoneHtml.Layout.csproj" />
     <Project Path="src/ShoneHtml.MewUI/ShoneHtml.MewUI.csproj" />
     <Project Path="src/ShoneHtml.Worker/ShoneHtml.Worker.csproj" />
     <Project Path="src/ShoneHtml/ShoneHtml.csproj" />

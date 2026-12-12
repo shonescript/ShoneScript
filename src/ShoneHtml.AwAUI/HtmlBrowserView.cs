@@ -8,6 +8,8 @@ public sealed class HtmlBrowserView : Component
     private HtmlPage? _page;
     private HtmlPage? _ownedPlaceholder;
     private HtmlDocumentComponent? _document;
+    private HtmlAwAUILayoutSurface? _layoutSurface;
+    private bool _useLayoutSurface;
     private bool _disposed;
 
     public HtmlBrowserView(HtmlPage page)
@@ -31,6 +33,19 @@ public sealed class HtmlBrowserView : Component
     public HtmlPage Page => _page!;
     public Ref<Element> ViewportRef { get; } = new();
     public HtmlDocumentComponent? DocumentComponent => _document;
+    public HtmlAwAUILayoutSurface? LayoutSurface => _layoutSurface;
+
+    /// <summary>Opt-in feature flag for the shared layout + DrawingSurface path.</summary>
+    public bool UseLayoutSurface
+    {
+        get => _useLayoutSurface;
+        set
+        {
+            if (_useLayoutSurface == value) return;
+            _useLayoutSurface = value;
+            if (!_disposed) Invalidate();
+        }
+    }
 
     protected override Node Build()
     {
@@ -40,8 +55,31 @@ public sealed class HtmlBrowserView : Component
             _ownedPlaceholder?.Dispose();
             _ownedPlaceholder = null;
         }
+        if (UseLayoutSurface)
+        {
+            if (_layoutSurface is null || !ReferenceEquals(_layoutSurface.Page, _page))
+                _layoutSurface = new HtmlAwAUILayoutSurface(_page!);
+            _document = null;
+            return new Div
+            {
+                Key = "shone-html-viewport",
+                Class = "shone-html-viewport",
+                Ref = ViewportRef,
+                Children = new NodeList
+                {
+                    new Div
+                    {
+                        Key = "shone-html-document",
+                        Class = "shone-html-document",
+                        Children = [_layoutSurface]
+                    }
+                }
+            };
+        }
+
         if (_document is null || !ReferenceEquals(_document.Page, _page))
             _document = new HtmlDocumentComponent(_page!);
+        _layoutSurface = null;
         return new Div
         {
             Key = "shone-html-viewport",
@@ -75,11 +113,17 @@ public sealed class HtmlBrowserView : Component
         _ownedPlaceholder?.Dispose();
         _ownedPlaceholder = null;
         _document = null;
+        _layoutSurface = null;
     }
 
     /// <summary>Updates scrolling without changing component state or rebuilding the virtual tree.</summary>
     public void SetScrollOffset(float x, float y)
     {
+        if (UseLayoutSurface && _layoutSurface is { } surface)
+        {
+            surface.SetScrollOffset(x, y);
+            return;
+        }
         if (ViewportRef.Current is not { } element) return;
         element.SetStyleOverrides([
             new("--shone-html-scroll-x", $"{x.ToString(System.Globalization.CultureInfo.InvariantCulture)}px"),
@@ -98,6 +142,10 @@ public sealed class HtmlBrowserView : Component
     }
 
     public void ClearAnimationOverrides() => ViewportRef.Current?.ClearStyleOverrides();
+
+    public AngleSharp.Dom.IElement? HitTest(float x, float y) => _layoutSurface?.HitTest(x, y);
+
+    public Task ClickAt(float x, float y) => _layoutSurface?.ClickAt(x, y) ?? Task.CompletedTask;
 
     private void OnBrowserChanged()
     {

@@ -106,6 +106,9 @@ internal sealed partial class HtmlScriptHost : IDisposable
         _tasks.Pump();
     }
 
+    // Stable host hook: one explicit pump is one task-queue turn.
+    internal void PumpFrame() => PumpTasks();
+
     private bool PostTask(string source, Action action)
     {
         if (_tasks.Post(source, action)) return true;

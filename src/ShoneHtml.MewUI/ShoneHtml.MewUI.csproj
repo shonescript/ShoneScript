@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../ShoneHtml/ShoneHtml.csproj" />
+    <ProjectReference Include="../ShoneHtml.Layout/ShoneHtml.Layout.csproj" />
     <PackageReference Include="Aprillz.MewUI.Core" Version="0.22.1" />
     <InternalsVisibleTo Include="ShoneHtml.Tests" />
     <InternalsVisibleTo Include="ShoneScript.Benchmarks" />

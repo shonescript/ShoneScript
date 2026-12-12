@@ -13,6 +13,8 @@ public sealed class BrowserShell : Component
     private readonly HtmlBrowserView _view;
     private readonly AwAUIContext _browserContext = new();
     private SynchronizationContext? _previousSynchronizationContext;
+    private Timer? _framePump;
+    private bool _mounted;
     private readonly State<string> _address = new("https://ebtool.com/zh-CN/html5-test/");
     private readonly State<string> _status = new("Ready");
 
@@ -85,9 +87,16 @@ public sealed class BrowserShell : Component
 
     public BrowserShell()
     {
-        _browser = new HtmlBrowser(new HtmlBrowserOptions { ScriptMode = HtmlBrowserScriptMode.TrustedInProcess },
-            _browserContext);
-        _view = new HtmlBrowserView(_browser);
+        _browser = new HtmlBrowser(new HtmlBrowserOptions
+        {
+            ScriptMode = HtmlBrowserScriptMode.TrustedInProcess
+        }, _browserContext);
+        _view = new HtmlBrowserView(_browser)
+        {
+            // The shared layout surface is the demo's default; the library keeps the
+            // legacy projection available as an explicit fallback feature flag.
+            UseLayoutSurface = true
+        };
     }
 
     public HtmlPage Page => _view.Page;
@@ -147,11 +156,26 @@ public sealed class BrowserShell : Component
         _previousSynchronizationContext = SynchronizationContext.Current;
         SynchronizationContext.SetSynchronizationContext(_browserContext);
         _browser.Changed += OnBrowserChanged;
+        _mounted = true;
+        _framePump = new Timer(_ =>
+        {
+            try
+            {
+                _browserContext.Post(_ =>
+                {
+                    if (_mounted) _view.Page.PumpTasks();
+                }, null);
+            }
+            catch (ObjectDisposedException) { }
+        }, null, 16, 16);
         _ = RunNavigationAsync(() => _browser.LoadHtmlAsync(StartHtml));
     }
 
     protected override void OnUnmount()
     {
+        _mounted = false;
+        _framePump?.Dispose();
+        _framePump = null;
         _browser.Changed -= OnBrowserChanged;
         _browser.Dispose();
         if (ReferenceEquals(SynchronizationContext.Current, _browserContext))

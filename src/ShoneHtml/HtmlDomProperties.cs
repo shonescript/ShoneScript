@@ -88,6 +88,7 @@ internal sealed partial class HtmlScriptHost
         Accessor(_htmlElementPrototype, "dataset", e => JsValue.From(Properties(Element(e)).Dataset));
         Accessor(_elementPrototype, "style", e => JsValue.From(Properties(Element(e)).Style), (e, v) => SetStyle(Element(e), v.ToJsString()));
         Method(_elementPrototype, "matches", 1, (e, a) => JsValue.From(Element(e).Matches(Arg(a, 0).ToJsString())));
+        Method(_elementPrototype, "getBoundingClientRect", 0, (e, _) => JsValue.From(RectObject(_page.GetBoundingClientRect(Element(e)))));
         Method(_elementPrototype, "closest", 1, (e, a) => Wrap(Element(e).Closest(Arg(a, 0).ToJsString())));
         Method(_elementPrototype, "hasAttribute", 1, (e, a) => JsValue.From(Element(e).HasAttribute(Arg(a, 0).ToJsString())));
         Method(_elementPrototype, "querySelectorAll", 1, (e, a) =>
@@ -121,6 +122,8 @@ internal sealed partial class HtmlScriptHost
         Accessor(_documentPrototype, "head", e => Wrap(Document(e).Head));
         Accessor(_documentPrototype, "defaultView", _ => JsValue.From(_window));
         Accessor(_documentPrototype, "activeElement", e => Wrap(_page.FocusedElement ?? Document(e).Body));
+        Accessor(_documentPrototype, "scrollingElement", e => Wrap(Document(e).DocumentElement ?? Document(e).Body));
+        BindScrollProperties(_documentPrototype, _ => _page.GetLayoutMetrics(), (_, x, y) => SetPageScroll(x, y));
         Accessor(_documentPrototype, "readyState", _ => JsValue.From(_readyState));
         Accessor(_documentPrototype, "URL", _ => JsValue.From(_page.Address?.AbsoluteUri ?? "about:blank"));
         Accessor(_documentPrototype, "baseURI", _ => JsValue.From(_page.BaseAddress?.AbsoluteUri ?? "about:blank"));
@@ -133,6 +136,54 @@ internal sealed partial class HtmlScriptHost
         Method(_documentPrototype, "createElementNS", 2, (e, a) => Wrap(AccountNode(Document(e).CreateElement(Arg(a, 1).ToJsString(), Arg(a, 0).ToJsString()))));
         BindFormProperties();
         BindImage();
+        BindScrollProperties(_elementPrototype, e => ScrollElementMetrics(Element(e)), (e, x, y) => SetElementScroll(Element(e), x, y));
+    }
+
+    private JsObject RectObject(HtmlDomRect rect)
+    {
+        var result = NewObject();
+        foreach (var (name, value) in new[] { ("x", rect.X), ("y", rect.Y), ("top", rect.Top), ("right", rect.Right),
+            ("bottom", rect.Bottom), ("left", rect.Left), ("width", rect.Width), ("height", rect.Height) })
+            Accessor(result, name, _ => JsValue.From(value));
+        Method(result, "toJSON", 0, (_, _) => JsValue.From(RectObject(rect)));
+        return result;
+    }
+
+    private void BindScrollProperties(JsObject target, Func<JsValue, HtmlLayoutMetrics> metrics, Action<JsValue, double, double> set)
+    {
+        Accessor(target, "scrollLeft", e => JsValue.From(metrics(e).ScrollX), (e, value) =>
+        {
+            var current = metrics(e); set(e, value.ToNumber(), current.ScrollY);
+        });
+        Accessor(target, "scrollTop", e => JsValue.From(metrics(e).ScrollY), (e, value) =>
+        {
+            var current = metrics(e); set(e, current.ScrollX, value.ToNumber());
+        });
+        Accessor(target, "scrollWidth", e => JsValue.From(metrics(e).EffectiveContentWidth));
+        Accessor(target, "scrollHeight", e => JsValue.From(metrics(e).EffectiveContentHeight));
+        Accessor(target, "clientWidth", e => JsValue.From(metrics(e).Width));
+        Accessor(target, "clientHeight", e => JsValue.From(metrics(e).Height));
+    }
+
+    private HtmlLayoutMetrics ScrollElementMetrics(IElement element)
+    {
+        var metrics = _page.GetLayoutMetrics();
+        if (element.LocalName is "html" or "body") return metrics;
+        var rect = _page.GetBoundingClientRect(element);
+        return metrics with { Width = rect.Width, Height = rect.Height, ContentWidth = rect.Width, ContentHeight = rect.Height, ScrollX = 0, ScrollY = 0 };
+    }
+
+    private void SetPageScroll(double x, double y)
+    {
+        if (double.IsFinite(x) && double.IsFinite(y)) _page.Browser?.UpdateScroll(Math.Max(0, x), Math.Max(0, y));
+    }
+
+    private void SetElementScroll(IElement element, double x, double y)
+    {
+        // Nested scrolling is host-owned; the core keeps the assignment finite and inert.
+        _ = element;
+        _ = x;
+        _ = y;
     }
 
     private void BindFormProperties()

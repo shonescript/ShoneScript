@@ -15,6 +15,32 @@ public sealed class HtmlPageOptions
     public bool EnableScripts { get; init; } = true;
     public int MaximumLoopIterations { get; init; } = 1_000_000;
     public Action<HtmlScriptError>? OnScriptError { get; init; }
+
+    /// <summary>Optional host layout snapshot used by the minimal geometry APIs.</summary>
+    public Func<HtmlLayoutMetrics>? GetLayoutMetrics { get; init; }
+    /// <summary>Optional host rectangle lookup. Returning <see langword="null"/> uses the safe fallback geometry.</summary>
+    public Func<IElement, HtmlDomRect?>? GetBoundingClientRect { get; init; }
+    /// <summary>Optional host computed-style lookup. Values are CSS property names and serialized values.</summary>
+    public Func<IElement, IReadOnlyDictionary<string, string>?>? GetComputedStyle { get; init; }
+    /// <summary>Optional host frame scheduler. The callback receives one frame callback to invoke.</summary>
+    public Action<Action>? ScheduleFrame { get; init; }
+}
+
+/// <summary>Viewport and document scroll metrics supplied by an embedding host.</summary>
+public readonly record struct HtmlLayoutMetrics(double Width, double Height, double ContentWidth = 0, double ContentHeight = 0,
+    double ScrollX = 0, double ScrollY = 0)
+{
+    public double EffectiveContentWidth => ContentWidth > 0 ? ContentWidth : Math.Max(0, Width);
+    public double EffectiveContentHeight => ContentHeight > 0 ? ContentHeight : Math.Max(0, Height);
+}
+
+/// <summary>A DOM rectangle in CSS pixels.</summary>
+public readonly record struct HtmlDomRect(double X, double Y, double Width, double Height)
+{
+    public double Top => Y;
+    public double Right => X + Width;
+    public double Bottom => Y + Height;
+    public double Left => X;
 }
 
 /// <summary>A failure in an inline script, event listener, or Promise job.</summary>
@@ -36,6 +62,7 @@ public sealed partial class HtmlPage : IDisposable
     private Dictionary<IElement, int>? _previousRendererIds;
     private HtmlRendererSession? _renderer;
     private readonly HtmlPublicNetwork.Scope? _publicScope;
+    private readonly HtmlPageOptions? _pageOptions;
     private HtmlScriptHost? _scripts;
     private bool _dirty;
     private bool _disposed;
@@ -43,7 +70,8 @@ public sealed partial class HtmlPage : IDisposable
 
     private HtmlPage(IDocument document, HtmlBrowser? browser = null, Uri? address = null,
         HtmlPublicNetwork.Scope? publicScope = null, HtmlRendererDocument? rendererContext = null,
-        SynchronizationContext? context = null, CancellationToken rendererLifetime = default)
+        SynchronizationContext? context = null, CancellationToken rendererLifetime = default,
+        HtmlPageOptions? pageOptions = null)
     {
         _lifetime = rendererLifetime.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(rendererLifetime) : new();
         Document = document;
@@ -52,6 +80,7 @@ public sealed partial class HtmlPage : IDisposable
         Lifetime = _lifetime.Token;
         Context = context ?? browser?.Context ?? SynchronizationContext.Current;
         _publicScope = publicScope;
+        _pageOptions = pageOptions;
         RendererContext = rendererContext;
     }
 
@@ -70,6 +99,88 @@ public sealed partial class HtmlPage : IDisposable
     internal HtmlBrowser? Browser { get; }
     internal SynchronizationContext? Context { get; }
     internal CancellationToken Lifetime { get; }
+
+    /// <summary>Returns the current host viewport/layout snapshot.</summary>
+    public HtmlLayoutMetrics GetLayoutMetrics()
+    {
+        var metrics = Browser?.Options.GetLayoutMetrics?.Invoke() ?? _pageOptions?.GetLayoutMetrics?.Invoke();
+        if (metrics is not { } value)
+        {
+            var display = Browser?.Options.GetDisplayMetrics?.Invoke() ?? new HtmlDisplayMetrics(0, 0, 1);
+            value = new(Math.Max(0, display.Width), Math.Max(0, display.Height));
+        }
+        var width = FiniteNonNegative(value.Width);
+        var height = FiniteNonNegative(value.Height);
+        var contentWidth = FiniteNonNegative(value.ContentWidth);
+        var contentHeight = FiniteNonNegative(value.ContentHeight);
+        var scrollX = FiniteNonNegative(Browser?.ScrollOffsetX ?? value.ScrollX);
+        var scrollY = FiniteNonNegative(Browser?.ScrollOffset ?? value.ScrollY);
+        return new(width, height, contentWidth, contentHeight, scrollX, scrollY);
+    }
+
+    /// <summary>Returns a host rectangle, or conservative CSS-pixel fallback geometry.</summary>
+    public HtmlDomRect GetBoundingClientRect(IElement element)
+    {
+        ArgumentNullException.ThrowIfNull(element);
+        var host = Browser?.Options.GetBoundingClientRect?.Invoke(element) ?? _pageOptions?.GetBoundingClientRect?.Invoke(element);
+        if (host is { } rect && IsFinite(rect)) return rect;
+        var metrics = GetLayoutMetrics();
+        if (element.LocalName is "html" or "body")
+            return new(0, -metrics.ScrollY, metrics.Width, metrics.EffectiveContentHeight);
+        var style = GetComputedStyle(element);
+        var x = CssPixels(style, "left");
+        var y = CssPixels(style, "top") - metrics.ScrollY;
+        var width = CssPixels(style, "width");
+        var height = CssPixels(style, "height");
+        return new(x, y, width, height);
+    }
+
+    /// <summary>Returns host computed style values with a safe inline-style fallback.</summary>
+    public IReadOnlyDictionary<string, string> GetComputedStyle(IElement element)
+    {
+        ArgumentNullException.ThrowIfNull(element);
+        var host = Browser?.Options.GetComputedStyle?.Invoke(element) ?? _pageOptions?.GetComputedStyle?.Invoke(element);
+        if (host is not null) return new Dictionary<string, string>(host, StringComparer.OrdinalIgnoreCase);
+        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["display"] = element.HasAttribute("hidden") ? "none" : element.LocalName is "span" or "a" ? "inline" : "block",
+            ["position"] = "static",
+            ["visibility"] = "visible",
+            ["box-sizing"] = "content-box",
+            ["width"] = "auto",
+            ["height"] = "auto"
+        };
+        var css = element.GetAttribute("style") ?? "";
+        foreach (var declaration in css.Split(';', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var colon = declaration.IndexOf(':');
+            if (colon <= 0) continue;
+            var name = declaration[..colon].Trim();
+            var value = declaration[(colon + 1)..].Trim();
+            if (name.Length != 0 && value.Length != 0) values[name] = value;
+        }
+        var rect = GetBoundingClientRectFallback(element, values, GetLayoutMetrics());
+        if (values["width"] == "auto") values["width"] = Pixels(rect.Width);
+        if (values["height"] == "auto") values["height"] = Pixels(rect.Height);
+        return values;
+    }
+
+    internal Action<Action>? FrameScheduler => Browser?.Options.ScheduleFrame ?? _pageOptions?.ScheduleFrame;
+
+    private static HtmlDomRect GetBoundingClientRectFallback(IElement element, IReadOnlyDictionary<string, string> style, HtmlLayoutMetrics metrics)
+    {
+        if (element.LocalName is "html" or "body") return new(0, -metrics.ScrollY, metrics.Width, metrics.EffectiveContentHeight);
+        return new(CssPixels(style, "left"), CssPixels(style, "top") - metrics.ScrollY,
+            CssPixels(style, "width"), CssPixels(style, "height"));
+    }
+
+    private static double CssPixels(IReadOnlyDictionary<string, string> values, string name) =>
+        values.TryGetValue(name, out var text) && double.TryParse(text.TrimEnd().TrimEnd('p', 'x'), NumberStyles.Float,
+            CultureInfo.InvariantCulture, out var value) && double.IsFinite(value) ? Math.Max(0, value) : 0;
+    private static string Pixels(double value) => value.ToString("0.###", CultureInfo.InvariantCulture) + "px";
+    private static double FiniteNonNegative(double value) => double.IsFinite(value) ? Math.Max(0, value) : 0;
+    private static bool IsFinite(HtmlDomRect rect) => double.IsFinite(rect.X) && double.IsFinite(rect.Y) &&
+        double.IsFinite(rect.Width) && double.IsFinite(rect.Height) && rect.Width >= 0 && rect.Height >= 0;
     internal string ResourceStatus { get; private set; } = "";
     internal IElement? FocusedElement { get; private set; }
     /// <summary>Monotonically increasing version published after a DOM or resource change.</summary>
@@ -95,7 +206,7 @@ public sealed partial class HtmlPage : IDisposable
         ArgumentNullException.ThrowIfNull(html);
         options ??= new HtmlPageOptions();
         ArgumentOutOfRangeException.ThrowIfNegative(options.MaximumLoopIterations);
-        var page = new HtmlPage(new HtmlParser().ParseDocument(html));
+        var page = new HtmlPage(new HtmlParser().ParseDocument(html), pageOptions: options);
         if (options.EnableScripts)
         {
             var scripts = page.Document.QuerySelectorAll("script");
@@ -140,7 +251,7 @@ public sealed partial class HtmlPage : IDisposable
         token.ThrowIfCancellationRequested();
         ValidateTree(document, options, token);
         var page = new HtmlPage(document, browser, resource.Address, publicScope, renderer, context,
-            renderer is null ? default : token);
+            renderer is null ? default : token, options.ScriptOptions);
         try
         {
             if (directImage is not null)
@@ -358,7 +469,11 @@ public sealed partial class HtmlPage : IDisposable
         await _scripts.StartLoading();
     }
 
+    /// <summary>Pumps queued timers, promise jobs, and host callbacks on the page owner thread.</summary>
     public void PumpTasks() => _scripts?.PumpTasks();
+
+    /// <summary>Pumps one stable host frame/task turn. Hosts may call this after presenting a frame.</summary>
+    public void PumpFrame() => _scripts?.PumpFrame();
 
     internal void NotifyHistory(Uri previous, bool traversing)
     {

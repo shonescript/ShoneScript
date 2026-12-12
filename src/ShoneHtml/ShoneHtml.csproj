@@ -14,6 +14,7 @@
     <InternalsVisibleTo Include="ShoneHtml.Tests" />
     <InternalsVisibleTo Include="ShoneHtml.Worker" />
     <InternalsVisibleTo Include="ShoneHtml.MewUI" />
+    <InternalsVisibleTo Include="ShoneHtml.Layout" />
     <InternalsVisibleTo Include="ShoneHtml.AwAUI" />
     <InternalsVisibleTo Include="ShoneHtml.AwAUI.Tests" />
     <InternalsVisibleTo Include="ShoneBrowser" />

@@ -8,15 +8,15 @@ using AngleSharp.Html.Dom;
 
 namespace ShoneHtml;
 
-internal readonly record struct HtmlTextStyle(string? FontFamily, double FontSize, bool Bold, bool Italic, Color Color)
+public readonly record struct HtmlTextStyle(string? FontFamily, double FontSize, bool Bold, bool Italic, Color Color)
 {
     // ShoneHtml uses a dark canvas unless a document supplies its own CSS colors.
-    internal static readonly HtmlTextStyle Default = new(null, 16, false, false, Color.FromRgb(232, 232, 232));
+    public static readonly HtmlTextStyle Default = new(null, 16, false, false, Color.FromRgb(232, 232, 232));
 }
 
 internal enum HtmlDisplay { Inline, Block, InlineBlock, None, Flex, InlineFlex, Grid, InlineGrid }
 internal enum HtmlPosition { Static, Relative, Absolute, Fixed }
-internal enum HtmlOverflow { Visible, Hidden, Clip, Auto, Scroll }
+public enum HtmlOverflow { Visible, Hidden, Clip, Auto, Scroll }
 internal enum HtmlAlign { Normal, Start, Center, End, Stretch, SpaceBetween, SpaceAround, SpaceEvenly }
 internal readonly record struct CssTrack(CssLength? Length, double Fraction = 0, CssLength? Minimum = null);
 internal enum HtmlWhiteSpace { Normal, NoWrap, Pre, PreWrap }

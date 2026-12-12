@@ -1,3 +1,4 @@
+using AngleSharp.Dom;
 using ShoneJs.Runtime;
 
 namespace ShoneHtml;
@@ -43,6 +44,32 @@ internal sealed partial class HtmlScriptHost
         Accessor(screen, "width", _ => JsValue.From((double)Math.Max(0, Metrics().Width)));
         Accessor(screen, "height", _ => JsValue.From((double)Math.Max(0, Metrics().Height)));
         Accessor(_window, "screen", _ => JsValue.From(screen));
+        Accessor(_window, "innerWidth", _ => JsValue.From(_page.GetLayoutMetrics().Width));
+        Accessor(_window, "innerHeight", _ => JsValue.From(_page.GetLayoutMetrics().Height));
+        Accessor(_window, "outerWidth", _ => JsValue.From(_page.GetLayoutMetrics().Width));
+        Accessor(_window, "outerHeight", _ => JsValue.From(_page.GetLayoutMetrics().Height));
+        Accessor(_window, "scrollX", _ => JsValue.From(_page.GetLayoutMetrics().ScrollX));
+        Accessor(_window, "scrollY", _ => JsValue.From(_page.GetLayoutMetrics().ScrollY));
+        Accessor(_window, "pageXOffset", _ => JsValue.From(_page.GetLayoutMetrics().ScrollX));
+        Accessor(_window, "pageYOffset", _ => JsValue.From(_page.GetLayoutMetrics().ScrollY));
+        Method(_window, "scrollTo", 0, (_, args) =>
+        {
+            var current = _page.GetLayoutMetrics();
+            var x = args.Length > 0 && args[0].Data is JsObject scrollOptionsX ? Number(scrollOptionsX.Get("left"), current.ScrollX) :
+                args.Length > 0 ? args[0].ToNumber() : current.ScrollX;
+            var y = args.Length > 1 && args[1].Data is JsObject scrollOptionsY ? Number(scrollOptionsY.Get("top"), current.ScrollY) :
+                args.Length > 1 ? args[1].ToNumber() : current.ScrollY;
+            if (double.IsFinite(x) && double.IsFinite(y)) _page.Browser?.UpdateScroll(Math.Max(0, x), Math.Max(0, y));
+            return JsValue.Undefined;
+        });
+        Method(_window, "scrollBy", 0, (_, args) =>
+        {
+            var current = _page.GetLayoutMetrics();
+            var x = args.Length > 0 && args[0].Data is JsObject scrollOptionsX ? Number(scrollOptionsX.Get("left"), 0) : args.Length > 0 ? args[0].ToNumber() : 0;
+            var y = args.Length > 1 && args[1].Data is JsObject scrollOptionsY ? Number(scrollOptionsY.Get("top"), 0) : args.Length > 1 ? args[1].ToNumber() : 0;
+            if (double.IsFinite(x) && double.IsFinite(y)) _page.Browser?.UpdateScroll(Math.Max(0, current.ScrollX + x), Math.Max(0, current.ScrollY + y));
+            return JsValue.Undefined;
+        });
         Accessor(_window, "devicePixelRatio", _ =>
         {
             var scale = Metrics().DevicePixelRatio;
@@ -62,6 +89,37 @@ internal sealed partial class HtmlScriptHost
                 : HtmlStyles.SupportsCondition(subject));
         });
         _engine.SetGlobal("CSS", JsValue.From(css));
+        Global("getComputedStyle", 1, (_, args) =>
+        {
+            if (Arg(args, 0).Data is not NodeObject node || node.Node is not IElement element)
+                throw TypeError("Expected an element");
+            return JsValue.From(ComputedStyleObject(element));
+        });
+    }
+
+    private static double Number(JsValue value, double fallback) => double.IsFinite(value.ToNumber()) ? value.ToNumber() : fallback;
+
+    private JsObject ComputedStyleObject(IElement element)
+    {
+        var values = _page.GetComputedStyle(element);
+        var result = NewObject();
+        foreach (var pair in values)
+        {
+            var name = pair.Key.Trim().ToLowerInvariant();
+            if (name.Length == 0) continue;
+            Accessor(result, name, _ => JsValue.From(pair.Value));
+            var camel = string.Concat(name.Split('-').Select((part, index) => index == 0 ? part : part.Length == 0 ? "" : char.ToUpperInvariant(part[0]) + part[1..]));
+            if (camel != name) Accessor(result, camel, _ => JsValue.From(pair.Value));
+        }
+        Method(result, "getPropertyValue", 1, (_, args) => JsValue.From(values.TryGetValue(Arg(args, 0).ToJsString(), out var value) ? value : ""));
+        Method(result, "getPropertyPriority", 1, (_, _) => JsValue.From(""));
+        Method(result, "item", 1, (_, args) =>
+        {
+            var index = (int)Arg(args, 0).ToNumber();
+            return index >= 0 && index < values.Count ? JsValue.From(values.Keys.ElementAt(index)) : JsValue.From("");
+        });
+        Accessor(result, "length", _ => JsValue.From((double)values.Count));
+        return result;
     }
 
     private void Global(string name, int arity, Func<JsValue, JsValue[], JsValue> call) => _engine.SetGlobal(name, HostFunction(call, arity));

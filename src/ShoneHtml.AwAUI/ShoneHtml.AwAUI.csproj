@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../ShoneHtml/ShoneHtml.csproj" />
+    <ProjectReference Include="../ShoneHtml.Layout/ShoneHtml.Layout.csproj" />
     <PackageReference Include="AwAUI.UI" Version="0.2.4" />
     <PackageReference Include="AwAUI.Css" Version="0.2.4" />
     <PackageReference Include="AwAUI.Layout" Version="0.2.4" />

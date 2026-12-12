@@ -40,6 +40,14 @@ public sealed class HtmlBrowserOptions
     public HtmlPageOptions ScriptOptions { get; init; } = new();
     /// <summary>Optional host display metrics, read on the browser's synchronization context.</summary>
     public Func<HtmlDisplayMetrics>? GetDisplayMetrics { get; init; }
+    /// <summary>Optional host viewport/layout snapshot for DOM geometry and scrolling APIs.</summary>
+    public Func<HtmlLayoutMetrics>? GetLayoutMetrics { get; init; }
+    /// <summary>Optional host rectangle lookup for <c>getBoundingClientRect</c>.</summary>
+    public Func<AngleSharp.Dom.IElement, HtmlDomRect?>? GetBoundingClientRect { get; init; }
+    /// <summary>Optional host computed-style lookup for <c>getComputedStyle</c>.</summary>
+    public Func<AngleSharp.Dom.IElement, IReadOnlyDictionary<string, string>?>? GetComputedStyle { get; init; }
+    /// <summary>Optional host frame scheduler used by <c>requestAnimationFrame</c>.</summary>
+    public Action<Action>? ScheduleFrame { get; init; }
 }
 
 /// <summary>A single browsing context. Use its synchronization context when accessing a live page.</summary>

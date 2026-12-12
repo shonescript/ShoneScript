@@ -31,7 +31,39 @@ internal sealed partial class HtmlScriptHost
     private JsValue ScheduleFrame(JsValue[] args)
     {
         if (Arg(args, 0).Data is not JsFunction callback) throw TypeError("requestAnimationFrame callback must be a function");
+        if (_page.FrameScheduler is { } scheduler)
+            return ScheduleHostFrame(callback, scheduler);
         return ScheduleSpecial("requestAnimationFrame", callback, 16, (fn, now) => _engine.Invoke(fn, JsValue.From(_window), [JsValue.From(now)]));
+    }
+
+    private JsValue ScheduleHostFrame(JsFunction callback, Action<Action> scheduler)
+    {
+        int id;
+        lock (_timers)
+        {
+            if (_timersDisposed || _page.Lifetime.IsCancellationRequested) return JsValue.From(0d);
+            if (_timers.Count >= SchedulingLimit) throw BudgetError("Page scheduling limit exceeded");
+            id = ++_nextTimer;
+            _timers.Add(id, new Timer(_ => { }, null, Timeout.Infinite, Timeout.Infinite));
+        }
+        try
+        {
+            scheduler(() =>
+            {
+                if (!PostTask("requestAnimationFrame", () =>
+                {
+                    lock (_timers) if (!_timers.ContainsKey(id)) return;
+                    ClearTimer(id);
+                    _engine.Invoke(callback, JsValue.From(_window), [JsValue.From(SchedulingTime)]);
+                })) ClearTimer(id);
+            });
+        }
+        catch
+        {
+            ClearTimer(id);
+            throw;
+        }
+        return JsValue.From((double)id);
     }
 
     private JsValue ScheduleIdle(JsValue[] args)
