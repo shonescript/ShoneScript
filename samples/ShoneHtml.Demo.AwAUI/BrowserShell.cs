@@ -23,15 +23,15 @@ public sealed class BrowserShell : Component
       <meta charset="utf-8">
       <title>Shone3D 浏览器渲染测试</title>
       <style>
-        body { margin: 20px; font-family: 'Microsoft YaHei', sans-serif; color: #202830; }
+        body { margin: 20px; font-family: 'Microsoft YaHei', sans-serif; color: CanvasText; background-color: Canvas; }
         h1 { font-size: 24px; }
-        h2 { font-size: 18px; color: #245a88; }
-        .panel { margin: 12px 0; padding: 12px; border: 1px solid #8899aa; }
-        .hint { color: #526170; font-size: 14px; }
+        h2 { font-size: 18px; color: light-dark(#245a88, #7db7e8); }
+        .panel { margin: 12px 0; padding: 12px; border: 1px solid ButtonBorder; }
+        .hint { color: GrayText; font-size: 14px; }
         .sample { color: #174570; background-color: #e0efff; padding: 8px; }
         .active { color: #164528; background-color: #c8f2d4; }
-        pre { background-color: #f0f2f4; padding: 8px; }
-        img { border: 1px solid black; }
+        pre { background-color: light-dark(#f0f2f4, #1f2937); padding: 8px; }
+        img { border: 1px solid CanvasText; }
       </style>
     </head>
     <body>

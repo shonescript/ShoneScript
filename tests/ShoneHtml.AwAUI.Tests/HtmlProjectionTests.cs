@@ -44,6 +44,23 @@ public sealed class HtmlProjectionTests
     }
 
     [Fact]
+    public void AppliesHtmlListDefaultsToProjectedTagClasses()
+    {
+        using var page = HtmlPage.Parse("<ol id='list'><li id='one'>第一项</li><li id='two'>第二项</li></ol>");
+        var pipeline = new RenderPipeline(new TestTextEngine());
+        pipeline.SetViewport(new Size(240, 100), 1);
+        var root = new UIRoot { Pipeline = pipeline };
+        root.Mount(new HtmlDocumentComponent(page));
+
+        var list = Descendants(root.RootElement).Single(element => element.Id == "list").ComputedStyle!;
+        var item = Descendants(root.RootElement).Single(element => element.Id == "one").ComputedStyle!;
+        Assert.Equal(CssDisplay.Block, list.Display);
+        Assert.Equal("decimal", list.ListStyleType.CounterStyle);
+        Assert.Equal(CssDisplay.ListItem, item.Display);
+        root.Unmount();
+    }
+
+    [Fact]
     public void AppliesHtmlInlineTypographyToProjectedTagClasses()
     {
         using var page = HtmlPage.Parse("<div><strong id='bold'>B</strong><em id='italic'>I</em><u id='underline'>U</u></div>");

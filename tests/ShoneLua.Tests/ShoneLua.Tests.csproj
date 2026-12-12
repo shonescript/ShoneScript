@@ -1,4 +1,4 @@
-<!-- Copyright (c) 2026 Shone -->
+﻿<!-- Copyright (c) 2026 Shone -->
 <!-- SPDX-License-Identifier: MIT -->
 
 <Project Sdk="Microsoft.NET.Sdk">
@@ -14,6 +14,6 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
     <Using Include="Xunit" />
     <ProjectReference Include="../../src/ShoneLua/ShoneLua.csproj" />
-    <ProjectReference Include="../../src/ShoneCli/ShoneScript.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../../samples/ShoneScript.Cli/ShoneScript.Cli.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 </Project>
