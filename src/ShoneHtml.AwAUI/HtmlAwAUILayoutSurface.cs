@@ -52,6 +52,9 @@ public sealed class HtmlAwAUILayoutSurface : Component
     /// <summary>Optional host for native controls represented by layout control bounds.</summary>
     public Action<IElement, UiRect>? ControlHost { get; set; }
 
+    /// <summary>Stable registry that an embedding shell can connect to native input/select controls.</summary>
+    public HtmlAwAUIControlHost? NativeControlHost { get; set; }
+
     /// <summary>Raised when a control overlay needs to be attached or repositioned.</summary>
     public event Action<IElement, UiRect>? ControlOverlayRequested;
 
@@ -75,6 +78,7 @@ public sealed class HtmlAwAUILayoutSurface : Component
         _disposed = true;
         _page.Changed -= OnPageChanged;
         SurfaceRef.Current?.ClearStyleOverrides();
+        NativeControlHost?.Clear();
         foreach (var bitmap in _images.Values) bitmap.Dispose();
         _images.Clear();
         _layout.Clear();
@@ -143,6 +147,7 @@ public sealed class HtmlAwAUILayoutSurface : Component
                 {
                     var controlRect = ToUiRect(_frame.Place(item, controlBounds).Bounds);
                     ControlHost?.Invoke(item.Element, controlRect);
+                    NativeControlHost?.Place(item.Element, controlRect);
                     ControlOverlayRequested?.Invoke(item.Element, controlRect);
                     // Keep a visible, deterministic fallback when no native host is attached.
                     if (ControlHost is null && ControlOverlayRequested is null)

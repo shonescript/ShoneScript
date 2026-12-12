@@ -21,6 +21,16 @@ internal sealed partial class HtmlScriptHost
         BindEventAndMediaConstructors();
         BindMatchMedia();
         BindUrlObjectUrls();
+        BindConsole();
+    }
+
+    private void BindConsole()
+    {
+        var console = NewObject();
+        foreach (var name in new[] { "log", "info", "debug", "warn", "error", "dir", "table", "trace", "group", "groupCollapsed", "groupEnd", "clear", "count", "countReset", "time", "timeEnd", "timeLog", "assert" })
+            Method(console, name, 0, (_, _) => JsValue.Undefined);
+        Accessor(console, "memory", _ => JsValue.From(NewObject()));
+        _engine.SetGlobal("console", JsValue.From(console));
     }
 
     private void BindElementCapabilityMethods()

@@ -300,8 +300,10 @@ internal sealed partial class HtmlScriptHost : IDisposable
         {
             throw BudgetError(error.Message);
         }
-        catch (Exception error) when (error is JsSyntaxException or InvalidOperationException)
+        catch (Exception error) when (error is JsException or JsSyntaxException or InvalidOperationException)
         {
+            // Unsupported APIs in one third-party bundle are isolated to that task;
+            // later scripts, timers, and DOM updates continue through the page pump.
             _report?.Invoke(new HtmlScriptError(source, error));
         }
         ThrowIfRendererFailed();

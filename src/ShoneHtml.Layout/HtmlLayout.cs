@@ -12,7 +12,8 @@ namespace ShoneHtml.Layout;
 
 public readonly record struct HtmlDrawItem(Rect Bounds, IElement Element, Color? Background,
     Color BorderColor, double BorderWidth, string? Text, HtmlTextStyle TextStyle,
-    Rect? ImageBounds = null, Rect? ControlBounds = null, bool Fixed = false, HtmlScrollRegion? ScrollParent = null);
+    Rect? ImageBounds = null, Rect? ControlBounds = null, bool Fixed = false, HtmlScrollRegion? ScrollParent = null,
+    double Opacity = 1, double BorderRadius = 0);
 
 public sealed class HtmlScrollRegion(int index, IElement element, Rect port, HtmlOverflow x, HtmlOverflow y,
     HtmlScrollRegion? parent, bool fixedPosition)
@@ -1154,7 +1155,8 @@ public sealed class HtmlLayout
         private static int AddBox(Plane plane, IElement element, in HtmlStyle style, double border)
         {
             var index = plane.Items.Count;
-            plane.Items.Add(new(new(default, element, style.Background, style.BorderColor ?? style.Text.Color, border, null, style.Text)));
+            plane.Items.Add(new(new(default, element, style.Background, style.BorderColor ?? style.Text.Color, border, null, style.Text,
+                Opacity: style.Opacity, BorderRadius: style.BorderRadius is { Unit: CssUnit.Pixels } radius ? Math.Max(0, radius.Value) : 0)));
             return index;
         }
 

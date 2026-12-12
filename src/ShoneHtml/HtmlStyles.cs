@@ -69,6 +69,9 @@ internal record struct HtmlStyle(HtmlTextStyle Text)
     internal Color? Background;
     internal Color? BorderColor;
     internal CssLength BorderWidth = new(3);
+    internal CssLength? BorderRadius;
+    internal double Opacity = 1;
+    internal bool Visible = true;
     internal bool HasBorder;
 }
 
@@ -176,7 +179,21 @@ internal sealed class HtmlStyles
         style.OverflowY = ComputeOverflow(overflowY, overflowX);
         if (element.LocalName is "head" or "script" or "style" or "template" or "link" ||
             element is IHtmlInputElement { Type: "hidden" }) style.Display = HtmlDisplay.None;
+        if (style.Opacity < 1)
+        {
+            style.Background = style.Background is { } background ? background with { A = ScaleAlpha(background.A, style.Opacity) } : null;
+            style.BorderColor = style.BorderColor is { } border ? border with { A = ScaleAlpha(border.A, style.Opacity) } : null;
+            style.Text = style.Text with { Color = style.Text.Color with { A = ScaleAlpha(style.Text.Color.A, style.Opacity) } };
+        }
+        if (!style.Visible)
+        {
+            style.Background = null;
+            style.BorderColor = style.BorderColor is { } border ? border with { A = 0 } : null;
+            style.Text = style.Text with { Color = style.Text.Color with { A = 0 } };
+        }
         return style;
+
+        static byte ScaleAlpha(byte alpha, double opacity) => (byte)Math.Clamp(Math.Round(alpha * opacity), 0, 255);
 
         void AddMatches(string key)
         {
@@ -295,7 +312,13 @@ internal sealed class HtmlStyles
 
     private static HtmlStyle DefaultStyle(IElement element, HtmlStyle parent, bool dark)
     {
-        var style = new HtmlStyle(parent.Text) { WhiteSpace = parent.WhiteSpace, LineHeight = parent.LineHeight };
+        var style = new HtmlStyle(parent.Text)
+        {
+            WhiteSpace = parent.WhiteSpace,
+            LineHeight = parent.LineHeight,
+            Visible = parent.Visible,
+            Opacity = parent.Opacity
+        };
         if (element.LocalName is "html" or "body")
         {
             style.Background = dark ? Color.FromRgb(30, 30, 30) : Color.FromRgb(255, 255, 255);
@@ -562,6 +585,9 @@ internal sealed class HtmlStyles
             "width" or "height" => keyword == "auto" || TryLength(keyword, false, out _),
             "color" or "border-color" => keyword == "currentcolor" || TryColor(keyword, out _),
             "background-color" => TryColor(keyword, out _),
+            "opacity" => TryNumber(keyword, out var opacity) && opacity is >= 0 and <= 1,
+            "visibility" => keyword is "visible" or "hidden" or "collapse" or "inherit" or "initial" or "unset",
+            "border-radius" => TryLength(keyword, false, out _),
             "gap" or "row-gap" or "column-gap" => ValidGap(name, keyword.Split(HtmlSpace, StringSplitOptions.RemoveEmptyEntries), out _),
             "grid-template-columns" or "grid-template-rows" => TryTracks(keyword, out _),
             _ => false
@@ -728,6 +754,24 @@ internal sealed class HtmlStyles
                 if (inherit) style.Background = parent.Background;
                 else if (keyword is "none" or "initial" or "unset") style.Background = null;
                 else if (TryColor(value, out var background)) style.Background = background;
+                break;
+            case "opacity":
+                if (inherit) style.Opacity = parent.Opacity;
+                else if (initial || keyword == "unset") style.Opacity = 1;
+                else if (TryNumber(value, out var opacity)) style.Opacity = Math.Clamp(opacity, 0, 1);
+                break;
+            case "visibility":
+                style.Visible = keyword switch
+                {
+                    "hidden" or "collapse" => false,
+                    "inherit" => parent.Visible,
+                    "initial" or "unset" or "visible" => true,
+                    _ => style.Visible
+                };
+                break;
+            case "border-radius":
+                if (keyword is "initial" or "unset") style.BorderRadius = null;
+                else if (TryLength(value, false, out var radius)) style.BorderRadius = radius;
                 break;
             case "border":
                 if (TryBorder(value, out var borderWidth, out var visible, out var borderColor))

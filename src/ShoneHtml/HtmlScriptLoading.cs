@@ -199,13 +199,18 @@ internal sealed partial class HtmlScriptHost
     {
         var renderer = Renderer;
         var origin = renderer?.Origin ?? _page.Address;
-        if (origin is null || !HtmlResources.IsHttpAddress(address) || !HtmlResources.SameOrigin(origin, address) ||
+        var browser = _page.Browser;
+        var trustedCrossOrigin = renderer is null && browser is not null &&
+            (browser.Options.ScriptMode == HtmlBrowserScriptMode.TrustedInProcess ||
+             browser.Options.ScriptMode == HtmlBrowserScriptMode.Auto && browser.Options.EnableTrustedScripts);
+        if (origin is null || !HtmlResources.IsHttpAddress(address) ||
+            !trustedCrossOrigin && !HtmlResources.SameOrigin(origin, address) ||
             renderer is not null && address.AbsoluteUri.Length > 8192)
-            throw new HttpRequestException("Only same-origin HTTP(S) scripts are supported.");
+            throw new HttpRequestException("Only same-origin HTTP(S) scripts are supported unless TrustedInProcess is explicitly enabled.");
         var resource = renderer is not null
             ? await renderer.LoadAsync(new(HtmlPublicRequestKind.Script, address.AbsoluteUri, "GET", null, null), _page.Lifetime).ConfigureAwait(false)
-            : _page.Browser is { } browser
-                ? await browser.Resources.LoadAsync(address, _page.Lifetime, allowRedirect: (_, next) => HtmlResources.SameOrigin(origin, next)).ConfigureAwait(false)
+            : browser is not null
+                ? await browser.Resources.LoadAsync(address, _page.Lifetime, allowRedirect: (_, next) => trustedCrossOrigin || HtmlResources.SameOrigin(origin, next)).ConfigureAwait(false)
                 : throw new HttpRequestException("Script loading requires a browser document.");
         if (renderer is not null && !HtmlResources.SameOrigin(origin, resource.Address))
             throw new HttpRequestException("Script redirect must stay within the document origin.");
