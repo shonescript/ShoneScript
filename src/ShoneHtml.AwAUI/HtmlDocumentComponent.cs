@@ -21,6 +21,7 @@ public sealed class HtmlDocumentComponent : Component
     public HtmlDocumentComponent(HtmlPage page)
     {
         _page = page ?? throw new ArgumentNullException(nameof(page));
+        Key = page;
     }
 
     public HtmlPage Page => _page;
