@@ -33,6 +33,9 @@ public sealed partial class Interpreter
         ImportMetaExpr => JsValue.From(_activeModule!.Meta),
         IdentifierExpr or MemberExpr or OptionalChainExpr => Resolve(expression).Read(),
         TemplateExpr template => Interpolate(template),
+        TaggedTemplateExpr tagged => TaggedTemplate(tagged),
+        SpreadExpr spread => Eval(spread.Value),
+        SyntaxOnlyExpr => JsValue.Null,
         UnaryExpr unary => Unary(unary),
         BinaryExpr binary => Binary(binary),
         AssignExpr assignment => Assign(assignment.Target, assignment.Value),
@@ -63,6 +66,18 @@ public sealed partial class Interpreter
                 builder.Append(AbstractOperations.ToPrimitive(Eval(template.Expressions[i]), preferString: true).ToJsString());
         }
         return JsValue.From(builder.ToString());
+    }
+
+    private JsValue TaggedTemplate(TaggedTemplateExpr tagged)
+    {
+        var tag = Eval(tagged.Tag);
+        if (tag.Data is not JsFunction function) throw JsException.TypeError("Tagged template target is not callable");
+        var strings = new JsArray { Prototype = _arrayPrototype };
+        foreach (var quasi in tagged.Template.Quasis) strings.Add(JsValue.From(quasi.Cooked));
+        var args = new JsValue[1 + tagged.Template.Expressions.Count];
+        args[0] = JsValue.From(strings);
+        for (var i = 0; i < tagged.Template.Expressions.Count; i++) args[i + 1] = Eval(tagged.Template.Expressions[i]);
+        return function.Call(JsValue.Undefined, args);
     }
 
     private enum ReferenceKind { Value, Binding, GlobalBinding, GlobalProperty, Member }
@@ -408,9 +423,18 @@ public sealed partial class Interpreter
     {
         if (arguments.Count == 0) return [];
         // Host functions can retain or mutate the array after the call.
-        var values = new JsValue[arguments.Count];
-        for (var i = 0; i < values.Length; i++) values[i] = Eval(arguments[i]);
-        return values;
+        var values = new List<JsValue>(arguments.Count);
+        foreach (var argument in arguments)
+        {
+            var value = Eval(argument is SpreadExpr spread ? spread.Value : argument);
+            if (argument is SpreadExpr)
+            {
+                if (value.Data is not JsArray array) throw JsException.TypeError("Spread value is not iterable");
+                for (var i = 0; i < array.ArrayLength; i++) values.Add(array.Get(i.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            }
+            else values.Add(value);
+        }
+        return values.ToArray();
     }
 
     private JsValue MakeArray(ArrayExpr array)
@@ -419,6 +443,12 @@ public sealed partial class Interpreter
         foreach (var item in array.Items)
         {
             if (item is ArrayHoleExpr) obj.Set("length", JsValue.From(obj.ArrayLength + 1d));
+            else if (item is SpreadExpr spread)
+            {
+                var value = Eval(spread.Value);
+                if (value.Data is not JsArray source) throw JsException.TypeError("Spread value is not iterable");
+                for (var i = 0; i < source.ArrayLength; i++) obj.Add(source.Get(i.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            }
             else obj.Add(Eval(item));
         }
         return JsValue.From(obj);

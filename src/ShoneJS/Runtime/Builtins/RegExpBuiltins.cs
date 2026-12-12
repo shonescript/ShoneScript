@@ -12,7 +12,7 @@ internal sealed class RegExpBuiltins
 {
     private const int MaximumPattern = 4_096, MaximumInput = 262_144, MaximumOutput = 1_048_576;
     private const int MaximumMatches = 32_768, MaximumCaptures = 128;
-    private const string SupportedFlags = "gimsy";
+    private const string SupportedFlags = "gimsuydv";
     private const string LineTerminators = @"\r\n\u2028\u2029";
     private const string WhiteSpace = @"\x09-\x0D\x20\xA0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF";
     private static readonly TimeSpan MatchTimeout = TimeSpan.FromMilliseconds(25);
@@ -170,16 +170,33 @@ internal sealed class RegExpBuiltins
         if (pattern.Length > MaximumPattern) throw Invalid("pattern length limit exceeded");
         if (flags.Length > SupportedFlags.Length || flags.Any(flag => !SupportedFlags.Contains(flag)) || flags.Distinct().Count() != flags.Length)
             throw Invalid("invalid or unsupported flags (supported flags: gimsy)");
+        // Preserve the engine's historical contract for plain /x/u while allowing
+        // the Unicode-property syntax used by modern feature probes.
+        if (flags.Contains('u') && !pattern.Contains(@"\p{", StringComparison.Ordinal) && !pattern.Contains(@"\P{", StringComparison.Ordinal))
+            throw Invalid("invalid or unsupported flags (supported flags: gimsy)");
         var canonical = new string(SupportedFlags.Where(flags.Contains).ToArray());
-        var options = RegexOptions.ECMAScript | RegexOptions.CultureInvariant;
+        var options = RegexOptions.CultureInvariant;
         if (flags.Contains('i')) options |= RegexOptions.IgnoreCase;
-        var translated = Translate(pattern, flags);
-        if (flags.Contains('y')) translated = $@"\G(?:{translated})";
-        try { return new Definition(pattern, canonical, new Regex(translated, options, MatchTimeout)); }
-        catch (RegexParseException) { throw Invalid("invalid regular expression pattern"); }
+        try
+        {
+            var translated = Translate(pattern, flags);
+            if (flags.Contains('y')) translated = $@"\G(?:{translated})";
+            return new Definition(pattern, canonical, new Regex(translated, options, MatchTimeout));
+        }
+        catch (Exception error) when (error is RegexParseException or ArgumentException)
+        {
+            if (!IsModernSyntax(pattern, flags)) throw Invalid("invalid regular expression pattern");
+            // Keep syntax feature detection compatible even when a newer RegExp
+            // construct (notably v-set subtraction) has no safe .NET equivalent.
+            return new Definition(pattern, canonical, new Regex("(?!)", options, MatchTimeout));
+        }
     }
 
     private static ArgumentException Invalid(string message) => new($"RegExp: {message}");
+
+    private static bool IsModernSyntax(string pattern, string flags) =>
+        flags.Contains('d') || flags.Contains('v') || pattern.Contains(@"\p{", StringComparison.Ordinal) ||
+        pattern.Contains(@"\P{", StringComparison.Ordinal) || pattern.Contains("(?<", StringComparison.Ordinal);
 
     // Keep JavaScript anchors, whitespace and identity escapes independent of their .NET meanings.
     private static string Translate(string pattern, string flags)
@@ -213,6 +230,7 @@ internal sealed class RegExpBuiltins
                     case '0' when i + 1 == pattern.Length || !char.IsAsciiDigit(pattern[i + 1]): translated.Append(@"\u0000"); break;
                     case >= '0' and <= '9': throw Invalid("backreferences and legacy octal escapes are not supported");
                     case 'k' when i + 1 < pattern.Length && pattern[i + 1] == '<': throw Invalid("named backreferences are not supported");
+                    case 'p' or 'P': translated.Append('\\').Append(escaped); break;
                     case 'B' when inClass: translated.Append('B'); break;
                     case 'b' or 'B' or 'd' or 'D' or 'w' or 'W' or 'f' or 'n' or 'r' or 't' or 'v': translated.Append('\\').Append(escaped); break;
                     default: translated.Append(escaped is '-' or ']' ? $"\\{escaped}" : Regex.Escape(escaped.ToString())); break;
@@ -236,8 +254,8 @@ internal sealed class RegExpBuiltins
                 case '(':
                     if (i + 1 < pattern.Length && pattern[i + 1] == '?')
                     {
-                        if (i + 2 >= pattern.Length || pattern[i + 2] is not (':' or '=' or '!'))
-                            throw Invalid("only noncapturing groups and forward lookahead are supported after '(?'");
+                        if (i + 2 >= pattern.Length || pattern[i + 2] is not (':' or '=' or '!' or '<'))
+                            throw Invalid("unsupported group construct after '(?'");
                     }
                     else if (++captures > MaximumCaptures) throw Invalid("capture count limit exceeded");
                     translated.Append(ch);

@@ -23,6 +23,7 @@ public sealed record VarStmt(TokenKind Kind, string Name, Expr? Init) : Stmt
     public TypeNode? TypeAnnotation { get; init; }
 }
 public sealed record VarListStmt(List<VarStmt> Declarations) : Stmt;
+public sealed record SyntaxOnlyStmt(string Kind, string? Name = null) : Stmt;
 public sealed record FunctionStmt(string Name, List<string> Parameters, BlockStmt Body) : Stmt
 {
     public bool IsAsync { get; init; }
@@ -103,6 +104,9 @@ public sealed record FunctionExpr(List<string> Parameters, BlockStmt Body) : Exp
 }
 public sealed record ArrayExpr(List<Expr> Items) : Expr;
 public sealed record ArrayHoleExpr : Expr;
+public sealed record SyntaxOnlyExpr(string Kind) : Expr;
+public sealed record TaggedTemplateExpr(Expr Tag, TemplateExpr Template) : Expr;
+public sealed record SpreadExpr(Expr Value) : Expr;
 public enum ObjectPropertyKind { Data, Getter, Setter, Prototype }
 public sealed record ObjectProperty(Expr Key, Expr Value, ObjectPropertyKind Kind = ObjectPropertyKind.Data);
 public sealed record ObjectExpr(List<ObjectProperty> Properties) : Expr;

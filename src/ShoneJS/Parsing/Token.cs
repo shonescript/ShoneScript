@@ -15,7 +15,8 @@ public enum TokenKind
     Break, Continue, PlusEqual, MinusEqual, StarEqual, SlashEqual, PercentEqual, BigInt,
     OptionalChain, NullishCoalescing, NullishAssign, BitwiseAnd, BitwiseOr, BitwiseXor,
     BitwiseAndEqual, BitwiseOrEqual, BitwiseXorEqual, ShiftLeft, ShiftRight, ShiftUnsignedRight,
-    ShiftLeftEqual, ShiftRightEqual, ShiftUnsignedRightEqual, Power, PowerEqual, Do, AndAndEqual, OrOrEqual, Arrow, RegExp
+    ShiftLeftEqual, ShiftRightEqual, ShiftUnsignedRightEqual, Power, PowerEqual, Do, AndAndEqual, OrOrEqual, Arrow, RegExp,
+    Ellipsis, Hash, Class
 }
 
 public readonly record struct SourcePosition(int Offset, int Line, int Column);

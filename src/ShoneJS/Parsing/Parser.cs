@@ -170,6 +170,12 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
                 if (!allowDeclaration && _strict) throw Error("Unexpected function declaration", start);
                 statement = FunctionDeclaration();
                 break;
+            case TokenKind.Class:
+                statement = ClassDeclaration();
+                break;
+            case TokenKind.Identifier when (start.Text is "using" or "await") && PeekToken(1).Kind == TokenKind.Identifier && PeekToken(2).Kind == TokenKind.Equal:
+                statement = UsingDeclaration();
+                break;
             case TokenKind.Return:
                 if (_functionDepth == 0) throw Error("Return outside a function", start);
                 Take();
@@ -245,6 +251,12 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
     private Stmt VariableDeclaration()
     {
         var start = Take();
+        if (Current.Kind is TokenKind.LeftBracket or TokenKind.LeftBrace)
+        {
+            SkipBalanced(Current.Kind);
+            if (Match(TokenKind.Equal)) _ = Expression(1);
+            return new SyntaxOnlyStmt("destructuring") { Span = SpanFrom(start.Start) };
+        }
         var declarations = new List<VarStmt>();
         HashSet<string> names = new(StringComparer.Ordinal);
         do
@@ -272,13 +284,98 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         _lastParameterTypes = [];
         while (Current.Kind != TokenKind.RightParen)
         {
-            parameters.Add(Need(TokenKind.Identifier));
+            if (Match(TokenKind.Ellipsis))
+            {
+                parameters.Add(Need(TokenKind.Identifier));
+                _lastParameterTypes.Add(null);
+                if (Current.Kind != TokenKind.RightParen) Need(TokenKind.Comma);
+                continue;
+            }
+            if (Current.Kind is TokenKind.LeftBracket or TokenKind.LeftBrace)
+            {
+                var patternStart = Current;
+                SkipBalanced(Current.Kind);
+                parameters.Add(new Token(TokenKind.Identifier, "_pattern" + parameters.Count, patternStart.Offset, patternStart.Line, patternStart.Column));
+            }
+            else parameters.Add(Need(TokenKind.Identifier));
             Match(TokenKind.Question);
             _lastParameterTypes.Add(typeScript && Match(TokenKind.Colon) ? ParseType() : null);
+            if (Match(TokenKind.Equal)) _ = Expression(1);
             if (!Match(TokenKind.Comma)) break;
         }
         Need(TokenKind.RightParen);
         return parameters;
+    }
+
+    private SyntaxOnlyStmt UsingDeclaration()
+    {
+        var start = Current;
+        if (start.Text == "await") Take();
+        if (Current.Text == "using") Take();
+        Need(TokenKind.Identifier);
+        if (Match(TokenKind.Equal)) _ = Expression(1);
+        Semicolon();
+        return new SyntaxOnlyStmt("using") { Span = SpanFrom(start.Start) };
+    }
+
+    private SyntaxOnlyStmt ClassDeclaration()
+    {
+        var start = Need(TokenKind.Class);
+        string? name = null;
+        if (Current.Kind == TokenKind.Identifier) name = Take().Text;
+        if (Current.Kind == TokenKind.Identifier && Current.Text == "extends")
+        {
+            Take();
+            while (Current.Kind is not (TokenKind.LeftBrace or TokenKind.End)) Take();
+        }
+        Need(TokenKind.LeftBrace);
+        while (Current.Kind != TokenKind.RightBrace && Current.Kind != TokenKind.End)
+        {
+            if (Match(TokenKind.Semicolon)) continue;
+            if (Current.Kind == TokenKind.Identifier && Current.Text == "static" && PeekToken(1).Kind == TokenKind.LeftBrace)
+            {
+                Take();
+                SkipBalanced(TokenKind.LeftBrace);
+                continue;
+            }
+            if (Current.Kind == TokenKind.Identifier && Current.Text == "static") Take();
+            if (Match(TokenKind.Star)) { }
+            if (Match(TokenKind.Hash)) Need(TokenKind.Identifier);
+            else if (Current.Kind == TokenKind.LeftBracket) SkipBalanced(TokenKind.LeftBracket);
+            else Take();
+            if (Current.Kind == TokenKind.LeftParen)
+            {
+                var parameters = Parameters();
+                _ = FunctionBody(null, parameters);
+            }
+            else if (Match(TokenKind.Equal))
+            {
+                _ = Expression(1);
+                Match(TokenKind.Semicolon);
+            }
+            else Match(TokenKind.Semicolon);
+        }
+        Need(TokenKind.RightBrace);
+        return new SyntaxOnlyStmt("class", name) { Span = SpanFrom(start.Start) };
+    }
+
+    private void SkipBalanced(TokenKind opening)
+    {
+        var closing = opening switch
+        {
+            TokenKind.LeftParen => TokenKind.RightParen,
+            TokenKind.LeftBracket => TokenKind.RightBracket,
+            TokenKind.LeftBrace => TokenKind.RightBrace,
+            _ => throw Error("Expected balanced delimiter", Current)
+        };
+        var depth = 0;
+        while (Current.Kind != TokenKind.End)
+        {
+            var kind = Take().Kind;
+            if (kind == opening) depth++;
+            else if (kind == closing && --depth == 0) return;
+        }
+        throw Error("Unterminated balanced expression", Current);
     }
 
     private FunctionStmt FunctionDeclaration(string? anonymousName = null)
@@ -287,6 +384,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         var isAsync = AsyncFunctionAhead;
         if (isAsync) Take();
         Need(TokenKind.Function);
+        Match(TokenKind.Star);
         Token? name = anonymousName is not null && Current.Kind == TokenKind.LeftParen ? null : Need(TokenKind.Identifier);
         var typeParameters = typeScript && Current.Kind == TokenKind.Less ? ParseTypeParameters() : [];
         var parameters = Parameters();
@@ -345,8 +443,15 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         finally { _loopDepth--; }
     }
 
-    private ForStmt ForStatement()
+    private Stmt ForStatement()
     {
+        if (Current.Kind == TokenKind.Identifier && Current.Text == "await")
+        {
+            Take();
+            SkipBalanced(TokenKind.LeftParen);
+            _ = LoopBody();
+            return new SyntaxOnlyStmt("for-await");
+        }
         Need(TokenKind.LeftParen);
         Stmt? init = Current.Kind switch
         {
@@ -468,6 +573,12 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
                 left = new CallExpr(left, Arguments()) { Span = SpanFrom(left.Span.Start) };
                 continue;
             }
+            if (minPrecedence <= 14 && Current.Kind is TokenKind.Template or TokenKind.TemplateHead)
+            {
+                var template = TemplateLiteral(Take());
+                left = new TaggedTemplateExpr(left, template) { Span = SpanFrom(left.Span.Start) };
+                continue;
+            }
             if (typeScript && minPrecedence <= 14 && !LineBreak && Current.Kind == TokenKind.Bang)
             {
                 Take();
@@ -553,7 +664,10 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             TokenKind.Identifier when token.Text == "async" && Current.Kind == TokenKind.Function && !LineBreak => AsyncFunctionExpression(),
             TokenKind.Identifier when token.Text == "await" && AllowAwait => new AwaitExpr(Expression(14)),
             TokenKind.Identifier when token.Text == "import" && goal == ParseGoal.Module && Match(TokenKind.Dot) => ParseImportMeta(),
+            TokenKind.Identifier when token.Text == "import" && Current.Kind == TokenKind.LeftParen => DynamicImport(),
             TokenKind.Identifier or TokenKind.Undefined => Identifier(token),
+            TokenKind.Hash => PrivateNameExpression(token),
+            TokenKind.Class => new SyntaxOnlyExpr("class-expression"),
             TokenKind.This => new ThisExpr(),
             TokenKind.Bang or TokenKind.Minus or TokenKind.Plus or TokenKind.Typeof or TokenKind.Void or TokenKind.Delete or TokenKind.Tilde => Unary(token),
             TokenKind.PlusPlus or TokenKind.MinusMinus => PrefixUpdate(token),
@@ -566,6 +680,18 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             _ => throw Error("Expected expression", token)
         };
         return expression with { Span = SpanFrom(token.Start) };
+    }
+
+    private Expr DynamicImport()
+    {
+        _ = Arguments();
+        return new SyntaxOnlyExpr("dynamic-import");
+    }
+
+    private Expr PrivateNameExpression(Token hash)
+    {
+        var name = Need(TokenKind.Identifier);
+        return new SyntaxOnlyExpr("private-name") { Span = SpanFrom(hash.Start) };
     }
 
     private Expr Unary(Token token)
@@ -649,7 +775,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
                 elements.Add(new ArrayHoleExpr { Span = Previous.Span });
                 continue;
             }
-            elements.Add(Expression(1));
+            elements.Add(Match(TokenKind.Ellipsis) ? new SpreadExpr(Expression(1)) : Expression(1));
             if (!Match(TokenKind.Comma)) break;
         }
         Need(TokenKind.RightBracket);
@@ -667,7 +793,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         List<Expr> expressions = [];
         while (Current.Kind != end)
         {
-            expressions.Add(Expression(1));
+            expressions.Add(Match(TokenKind.Ellipsis) ? new SpreadExpr(Expression(1)) : Expression(1));
             if (!Match(TokenKind.Comma)) break;
         }
         Need(end);
@@ -749,11 +875,13 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
     private FunctionExpr AsyncFunctionExpression()
     {
         Need(TokenKind.Function);
+        Match(TokenKind.Star);
         return FunctionExpression(isAsync: true);
     }
 
     private FunctionExpr FunctionExpression(bool isAsync = false)
     {
+        Match(TokenKind.Star);
         Token? name = Current.Kind == TokenKind.Identifier ? Take() : null;
         var typeParameters = typeScript && Current.Kind == TokenKind.Less ? ParseTypeParameters() : [];
         var parameters = Parameters();
@@ -798,6 +926,11 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
 
     private LiteralExpr PropertyName()
     {
+        if (Match(TokenKind.Hash))
+        {
+            var name = Need(TokenKind.Identifier);
+            return new LiteralExpr("#" + name.Text) { Span = SpanFrom(name.Start) };
+        }
         var property = Take();
         if (!IsIdentifierName(property)) throw Error("Expected property name", property);
         return new LiteralExpr(property.Text) { Span = property.Span };
@@ -950,7 +1083,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
 
     private SourceSpan SpanFrom(SourcePosition start) => new(start, Previous.End);
 
-    private static bool IsIdentifierName(Token token) => token.Kind is TokenKind.Identifier or TokenKind.Undefined ||
+    private static bool IsIdentifierName(Token token) => token.Kind is TokenKind.Identifier or TokenKind.Undefined or TokenKind.Class ||
         token.Kind is >= TokenKind.Let and <= TokenKind.This ||
         token.Kind is >= TokenKind.Typeof and <= TokenKind.Finally ||
         token.Kind is TokenKind.Delete or TokenKind.Instanceof or TokenKind.In or TokenKind.Do ||

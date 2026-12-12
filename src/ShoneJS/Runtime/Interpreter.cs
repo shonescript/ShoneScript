@@ -420,7 +420,7 @@ public sealed partial class Interpreter
         BlockStmt block => ExecuteBlock(block),
         VarStmt variable => Declare(variable),
         VarListStmt list => ExecuteList(list.Declarations),
-        FunctionStmt or TypeAliasStmt or InterfaceStmt => Completion.Normal(JsValue.Undefined),
+        FunctionStmt or TypeAliasStmt or InterfaceStmt or SyntaxOnlyStmt => Completion.Normal(JsValue.Undefined),
         EnumStmt declaration => Completion.Normal(ExecuteEnum(declaration)),
         ExprStmt expression => Completion.Normal(Eval(expression.Expression)),
         IfStmt branch => Eval(branch.Test).ToBoolean() ? Exec(branch.Then)

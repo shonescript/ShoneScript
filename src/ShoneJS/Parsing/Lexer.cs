@@ -32,7 +32,7 @@ public sealed class Lexer(string source, CancellationToken cancellationToken = d
         ["catch"] = TokenKind.Catch, ["finally"] = TokenKind.Finally, ["instanceof"] = TokenKind.Instanceof,
         ["in"] = TokenKind.In, ["for"] = TokenKind.For, ["switch"] = TokenKind.Switch,
         ["case"] = TokenKind.Case, ["default"] = TokenKind.Default, ["break"] = TokenKind.Break,
-        ["continue"] = TokenKind.Continue, ["do"] = TokenKind.Do
+        ["continue"] = TokenKind.Continue, ["do"] = TokenKind.Do, ["class"] = TokenKind.Class
     };
 
     // The engine gives each lexer a single parser. Public lexers keep token history for Scan().
@@ -163,12 +163,14 @@ public sealed class Lexer(string source, CancellationToken cancellationToken = d
                 '(' => TokenKind.LeftParen, ')' => TokenKind.RightParen,
                 '{' => TokenKind.LeftBrace, '}' => TokenKind.RightBrace,
                 '[' => TokenKind.LeftBracket, ']' => TokenKind.RightBracket,
-                ';' => TokenKind.Semicolon, ',' => TokenKind.Comma, '.' => TokenKind.Dot,
+                ';' => TokenKind.Semicolon, ',' => TokenKind.Comma,
+                '.' when Match('.') && Match('.') => TokenKind.Ellipsis, '.' => TokenKind.Dot,
                 ':' => TokenKind.Colon, '~' => TokenKind.Tilde,
                 '?' when Peek() == '.' && !char.IsAsciiDigit(Peek(1)) => AdvanceOptionalChain(),
                 '?' => Match('?') ? Match('=') ? TokenKind.NullishAssign : TokenKind.NullishCoalescing : TokenKind.Question,
                 '+' => Match('+') ? TokenKind.PlusPlus : Match('=') ? TokenKind.PlusEqual : TokenKind.Plus,
                 '-' => Match('-') ? TokenKind.MinusMinus : Match('=') ? TokenKind.MinusEqual : TokenKind.Minus,
+                '#' => TokenKind.Hash,
                 '*' => Match('*') ? Match('=') ? TokenKind.PowerEqual : TokenKind.Power : Match('=') ? TokenKind.StarEqual : TokenKind.Star,
                 '/' => Match('=') ? TokenKind.SlashEqual : TokenKind.Slash,
                 '%' => Match('=') ? TokenKind.PercentEqual : TokenKind.Percent,
