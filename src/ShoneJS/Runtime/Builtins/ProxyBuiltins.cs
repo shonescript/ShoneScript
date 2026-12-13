@@ -38,6 +38,8 @@ public static class ProxyBuiltins
         setGlobal("Proxy", JsValue.From(constructor));
     }
 
+    internal static bool IsProxy(JsObject value) => value is ProxyObject;
+
     internal static bool IsArray(JsObject? value)
     {
         while (value is ProxyObject proxy)

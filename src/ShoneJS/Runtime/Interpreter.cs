@@ -35,13 +35,13 @@ public sealed partial class Interpreter
 
     private enum CompletionKind { Normal, Return, Break, Continue }
 
-    private readonly record struct Completion(CompletionKind Kind, JsValue Value)
+    private readonly record struct Completion(CompletionKind Kind, JsValue Value, string? Label = null)
     {
         public bool IsAbrupt => Kind != CompletionKind.Normal;
         public static Completion Normal(JsValue value) => new(CompletionKind.Normal, value);
         public static Completion Return(JsValue value) => new(CompletionKind.Return, value);
-        public static Completion Break => new(CompletionKind.Break, JsValue.Undefined);
-        public static Completion Continue => new(CompletionKind.Continue, JsValue.Undefined);
+        public static Completion Break(string? label) => new(CompletionKind.Break, JsValue.Undefined, label);
+        public static Completion Continue(string? label) => new(CompletionKind.Continue, JsValue.Undefined, label);
     }
 
     private static JsValue ScriptCompletionValue(Completion completion) => completion.Kind switch
@@ -331,6 +331,8 @@ public sealed partial class Interpreter
                 VarStmt { Kind: TokenKind.Var } variable => [variable],
                 VarListStmt list => list.Declarations.Where(variable => variable.Kind == TokenKind.Var),
                 BlockStmt block => HoistedVariables(block.Body),
+                LabelledStmt labelled => HoistedVariables([labelled.Body]),
+                WithStmt with => HoistedVariables([with.Body]),
                 WhileStmt loop => HoistedVariables([loop.Body]),
                 DoWhileStmt loop => HoistedVariables([loop.Body]),
                 ForStmt loop => HoistedVariables(loop.Init is null ? [loop.Body] : [loop.Init, loop.Body]),
@@ -348,6 +350,7 @@ public sealed partial class Interpreter
         var lexical = ImmediateVariables(statements).Where(variable => variable.Kind != TokenKind.Var).ToArray();
         var functionDeclarations = statements.OfType<FunctionStmt>().ToArray();
         var enums = statements.OfType<EnumStmt>().ToArray();
+        var classes = statements.OfType<ClassStmt>().ToArray();
         var varNames = HoistedVariables(statements).Select(variable => variable.Name).ToHashSet(StringComparer.Ordinal);
         var lexicalNames = new HashSet<string>(StringComparer.Ordinal);
         foreach (var variable in lexical)
@@ -356,6 +359,11 @@ public sealed partial class Interpreter
                 throw new JsSyntaxException($"Identifier '{variable.Name}' has already been declared", variable.Span.Start.Line, variable.Span.Start.Column);
         }
         foreach (var declaration in enums)
+        {
+            if (!lexicalNames.Add(declaration.Name) || scope.HasOwn(declaration.Name) || varNames.Contains(declaration.Name) || parameterScope?.HasOwn(declaration.Name) == true)
+                throw new JsSyntaxException($"Identifier '{declaration.Name}' has already been declared", declaration.Span.Start.Line, declaration.Span.Start.Column);
+        }
+        foreach (var declaration in classes)
         {
             if (!lexicalNames.Add(declaration.Name) || scope.HasOwn(declaration.Name) || varNames.Contains(declaration.Name) || parameterScope?.HasOwn(declaration.Name) == true)
                 throw new JsSyntaxException($"Identifier '{declaration.Name}' has already been declared", declaration.Span.Start.Line, declaration.Span.Start.Column);
@@ -373,15 +381,18 @@ public sealed partial class Interpreter
 
         foreach (var variable in lexical) scope.Create(variable.Name, variable.Kind == TokenKind.Let, lexical: true);
         foreach (var declaration in enums) scope.Create(declaration.Name, mutable: true, lexical: true);
+        foreach (var declaration in classes) scope.Create(declaration.Name, mutable: false, lexical: true);
         if (functionScope)
             foreach (var name in varNames)
-                if (!_varEnv.HasOwn(name)) DeclareVar(_varEnv, name, JsValue.Undefined);
+                if (parameterScope?.HasOwn(name) != true && !_varEnv.HasOwn(name)) DeclareVar(_varEnv, name, JsValue.Undefined);
 
         foreach (var function in functionDeclarations)
         {
             var value = MakeFunction(function.Parameters, function.Body, scope, isAsync: function.IsAsync,
-                restParameterIndex: function.RestParameterIndex, firstDefaultParameterIndex: function.FirstDefaultParameterIndex);
-            var target = functionScope ? _varEnv : scope;
+                restParameterIndex: function.RestParameterIndex, firstDefaultParameterIndex: function.FirstDefaultParameterIndex,
+                parameterDefaults: function.ParameterDefaults, parameterPatterns: function.ParameterPatterns, isGenerator: function.IsGenerator);
+            var target = functionScope && parameterScope?.HasOwn(function.Name) == true ? parameterScope
+                : functionScope ? _varEnv : scope;
             if (target.HasOwn(function.Name)) WriteBinding(target, function.Name, value);
             else if (functionScope) DeclareVar(target, function.Name, value);
             else
@@ -419,10 +430,12 @@ public sealed partial class Interpreter
     private Completion ExecCore(Stmt statement) => statement switch
     {
         BlockStmt block => ExecuteBlock(block),
+        WithStmt with => ExecuteWith(with),
         VarStmt variable => Declare(variable),
         VarListStmt list => ExecuteList(list.Declarations),
         FunctionStmt or TypeAliasStmt or InterfaceStmt or SyntaxOnlyStmt => Completion.Normal(JsValue.Undefined),
         EnumStmt declaration => Completion.Normal(ExecuteEnum(declaration)),
+        ClassStmt declaration => ExecuteClassDeclaration(declaration),
         ExprStmt expression => Completion.Normal(Eval(expression.Expression)),
         IfStmt branch => Eval(branch.Test).ToBoolean() ? Exec(branch.Then)
             : branch.Else is null ? Completion.Normal(JsValue.Undefined) : Exec(branch.Else),
@@ -430,13 +443,54 @@ public sealed partial class Interpreter
         DoWhileStmt loop => While(loop.Test, loop.Body, runFirst: true),
         ForStmt loop => For(loop),
         SwitchStmt selection => Switch(selection),
+        LabelledStmt labelled => ExecuteLabelled(labelled),
         TryStmt attempt => Try(attempt),
-        BreakStmt => Completion.Break,
-        ContinueStmt => Completion.Continue,
+        BreakStmt broken => Completion.Break(broken.Label),
+        ContinueStmt continued => Completion.Continue(continued.Label),
         ReturnStmt returned => Completion.Return(returned.Value is null ? JsValue.Undefined : Eval(returned.Value)),
         ThrowStmt thrown => throw new JsException(Eval(thrown.Value)),
         _ => throw new NotSupportedException($"Unsupported statement {statement.GetType().Name}")
     };
+
+    private Completion ExecuteLabelled(LabelledStmt labelled)
+    {
+        var labels = new List<string>();
+        Stmt target = labelled;
+        while (target is LabelledStmt nested)
+        {
+            labels.Add(nested.Label);
+            target = nested.Body;
+        }
+        var completion = target switch
+        {
+            WhileStmt loop => While(loop.Test, loop.Body, labels: labels),
+            DoWhileStmt loop => While(loop.Test, loop.Body, runFirst: true, labels: labels),
+            ForStmt loop => For(loop, labels),
+            SwitchStmt selection => Switch(selection, labels),
+            _ => Exec(target)
+        };
+        return completion.Kind == CompletionKind.Break && completion.Label is not null && labels.Contains(completion.Label)
+            ? Completion.Normal(JsValue.Undefined) : completion;
+    }
+
+    private Completion ExecuteWith(WithStmt statement)
+    {
+        if (_strict) throw new JsException(JsValue.From(new JsError("SyntaxError", "with is not allowed in strict mode")));
+        var value = Eval(statement.Object);
+        var target = ToWithObject(value);
+        var previous = _env;
+        _env = new EnvironmentRecord(previous, target);
+        try { return Exec(statement.Body); }
+        finally { _env = previous; }
+    }
+
+    private JsObject ToWithObject(JsValue value)
+    {
+        var target = _primitives.ToObject(value, _objectPrototype);
+        if (Builtins.ProxyBuiltins.IsProxy(target))
+            throw JsException.TypeError("with environments do not support Proxy objects");
+        return target;
+    }
 
     private Completion ExecuteBlock(BlockStmt block)
     {
@@ -450,8 +504,24 @@ public sealed partial class Interpreter
         finally { _env = previous; }
     }
 
-    private Completion Declare(VarStmt variable) =>
-        InitializeVariable(variable, variable.Init is null ? JsValue.Undefined : Eval(variable.Init));
+    private Completion ExecuteClassDeclaration(ClassStmt declaration)
+    {
+        var value = Eval(declaration.Definition);
+        _env.Initialize(declaration.Name, value);
+        return Completion.Normal(JsValue.Undefined);
+    }
+
+    private Completion Declare(VarStmt variable)
+    {
+        EnsureSupportedBindingPattern(variable.Pattern);
+        return InitializeVariable(variable, variable.Init is null ? JsValue.Undefined : Eval(variable.Init));
+    }
+
+    private static void EnsureSupportedBindingPattern(BindingPattern? pattern)
+    {
+        if (pattern is not null and not IdentifierBindingPattern)
+            throw JsException.TypeError("Destructuring bindings are not supported by this runtime");
+    }
 
     private Completion InitializeVariable(VarStmt variable, JsValue value)
     {
@@ -467,7 +537,7 @@ public sealed partial class Interpreter
         _remainingIterations--;
     }
 
-    private Completion While(Expr test, Stmt body, bool runFirst = false)
+    private Completion While(Expr test, Stmt body, bool runFirst = false, IReadOnlyCollection<string>? labels = null)
     {
         var result = Completion.Normal(JsValue.Undefined);
         while (runFirst || Eval(test).ToBoolean())
@@ -475,14 +545,15 @@ public sealed partial class Interpreter
             runFirst = false;
             ConsumeIteration();
             var completion = Exec(body);
-            if (completion.Kind == CompletionKind.Break) break;
-            if (completion.Kind == CompletionKind.Return) return completion;
-            if (!completion.IsAbrupt) result = completion;
+            if (completion.Kind == CompletionKind.Break && (completion.Label is null || labels?.Contains(completion.Label) == true)) break;
+            if (completion.Kind == CompletionKind.Continue && (completion.Label is null || labels?.Contains(completion.Label) == true)) continue;
+            if (completion.IsAbrupt) return completion;
+            result = completion;
         }
         return result;
     }
 
-    private Completion For(ForStmt loop)
+    private Completion For(ForStmt loop, IReadOnlyCollection<string>? labels = null)
     {
         var previous = _env;
         try
@@ -498,9 +569,15 @@ public sealed partial class Interpreter
             {
                 ConsumeIteration();
                 var completion = Exec(loop.Body);
-                if (completion.Kind == CompletionKind.Break) break;
-                if (completion.Kind == CompletionKind.Return) return completion;
-                if (!completion.IsAbrupt) result = completion;
+                if (completion.Kind == CompletionKind.Break && (completion.Label is null || labels?.Contains(completion.Label) == true)) break;
+                if (completion.Kind == CompletionKind.Continue && (completion.Label is null || labels?.Contains(completion.Label) == true))
+                {
+                    AdvanceForScope(lexical, previous);
+                    if (loop.Update is not null) Eval(loop.Update);
+                    continue;
+                }
+                if (completion.IsAbrupt) return completion;
+                result = completion;
                 AdvanceForScope(lexical, previous);
                 if (loop.Update is not null) Eval(loop.Update);
             }
@@ -532,7 +609,7 @@ public sealed partial class Interpreter
         }
     }
 
-    private Completion Switch(SwitchStmt selection)
+    private Completion Switch(SwitchStmt selection, IReadOnlyCollection<string>? labels = null)
     {
         var value = Eval(selection.Discriminant);
         var previous = _env;
@@ -554,7 +631,7 @@ public sealed partial class Interpreter
             for (var i = match; i < selection.Cases.Count; i++)
             {
                 var completion = ExecuteList(selection.Cases[i].Body);
-                if (completion.Kind == CompletionKind.Break) break;
+                if (completion.Kind == CompletionKind.Break && (completion.Label is null || labels?.Contains(completion.Label) == true)) break;
                 if (completion.IsAbrupt) return completion;
                 result = completion;
             }
@@ -613,29 +690,39 @@ public sealed partial class Interpreter
 
     private JsValue MakeFunction(List<string> parameters, BlockStmt? body, EnvironmentRecord closure, string? name = null,
         bool isMethod = false, JsValue? lexicalThis = null, Expr? expressionBody = null, bool isAsync = false,
-        int? restParameterIndex = null, int? firstDefaultParameterIndex = null)
+        int? restParameterIndex = null, int? firstDefaultParameterIndex = null, IReadOnlyList<Expr?>? parameterDefaults = null,
+        bool hasArgumentsBinding = true, IReadOnlyList<BindingPattern?>? parameterPatterns = null, bool isGenerator = false,
+        bool isClassMethod = false)
     {
         if (name is not null) closure = new EnvironmentRecord(closure);
-        var strict = _strict || body?.IsStrict == true;
-        var constructible = !isAsync && !isMethod && lexicalThis is null;
+        var strict = isClassMethod || _strict || body?.IsStrict == true;
+        var constructible = !isAsync && !isGenerator && !isMethod && lexicalThis is null;
+        var hasParameterExpressions = restParameterIndex.HasValue || parameterDefaults?.Any(initializer => initializer is not null) == true;
         var module = _activeModule;
         var function = new JsFunction((receiver, arguments) => RunGuarded(() =>
         {
+            if (isGenerator) throw JsException.TypeError("Generator execution is not supported by this runtime");
             ConsumeStep();
             if (_callDepth >= 512) throw new InvalidOperationException("Call depth limit exceeded");
             _callDepth++;
             var previous = CaptureContext();
-            _varEnv = new EnvironmentRecord(closure);
-            _env = new EnvironmentRecord(_varEnv);
+            var parameterEnvironment = new EnvironmentRecord(closure);
+            _varEnv = hasParameterExpressions ? new EnvironmentRecord(parameterEnvironment) : parameterEnvironment;
+            _env = parameterEnvironment;
             _strict = strict;
             _activeModule = module;
             _this = lexicalThis ?? (!strict && AbstractOperations.IsNullish(receiver) ? JsValue.From(_globalObject) : receiver);
             try
             {
-                if (isAsync) return StartAsync(() => InvokeAsyncFunction(parameters, arguments, body, expressionBody, restParameterIndex));
-                BindParameters(parameters, arguments, restParameterIndex);
+                if (parameterPatterns is not null)
+                    foreach (var pattern in parameterPatterns) EnsureSupportedBindingPattern(pattern);
+                if (isAsync) return StartAsync(() => InvokeAsyncFunction(parameters, arguments, body, expressionBody, restParameterIndex, parameterDefaults,
+                    hasArgumentsBinding && hasParameterExpressions));
+                var parameterScope = _env;
+                BindParameters(parameters, arguments, restParameterIndex, parameterDefaults,
+                    hasArgumentsBinding && hasParameterExpressions);
                 if (expressionBody is not null) return Eval(expressionBody);
-                PrepareScope(body!.Body, _env, functionScope: true, parameterScope: _varEnv);
+                PrepareScope(body!.Body, _env, functionScope: true, parameterScope: parameterScope);
                 return FunctionCompletionValue(ExecuteList(body.Body));
             }
             finally
@@ -663,12 +750,27 @@ public sealed partial class Interpreter
         return functionValue;
     }
 
-    private void BindParameters(List<string> parameters, JsValue[] arguments, int? restParameterIndex)
+    private void BindParameters(List<string> parameters, JsValue[] arguments, int? restParameterIndex,
+        IReadOnlyList<Expr?>? defaults = null, bool hasArgumentsBinding = true)
     {
+        var parameterEnvironment = _env;
+        foreach (var parameter in parameters)
+            if (!parameterEnvironment.HasOwn(parameter)) parameterEnvironment.Create(parameter, mutable: true, lexical: false);
+        if (hasArgumentsBinding && !parameters.Contains("arguments", StringComparer.Ordinal))
+        {
+            var argumentsObject = new JsObject { Prototype = _objectPrototype };
+            for (var index = 0; index < arguments.Length; index++)
+                argumentsObject.DefineOwnProperty(index.ToString(System.Globalization.CultureInfo.InvariantCulture), PropertyDescriptor.Data(arguments[index]));
+            argumentsObject.DefineOwnProperty("length", PropertyDescriptor.Data(JsValue.From((double)arguments.Length)));
+            parameterEnvironment.Create("arguments", mutable: true, lexical: false);
+            parameterEnvironment.Initialize("arguments", JsValue.From(argumentsObject));
+        }
         for (var i = 0; i < parameters.Count; i++)
         {
             ConsumeStep();
             var value = i < arguments.Length ? arguments[i] : JsValue.Undefined;
+            if (value.Type == JsType.Undefined && defaults is not null && i < defaults.Count && defaults[i] is { } initializer)
+                value = Eval(initializer);
             if (i == restParameterIndex)
             {
                 var rest = new JsArray { Prototype = _arrayPrototype };
@@ -679,8 +781,8 @@ public sealed partial class Interpreter
                 }
                 value = JsValue.From(rest);
             }
-            if (_varEnv.HasOwn(parameters[i])) _varEnv.Set(parameters[i], value);
-            else _varEnv.Declare(parameters[i], value);
+            parameterEnvironment.Initialize(parameters[i], value);
         }
+        _env = new EnvironmentRecord(_varEnv);
     }
 }

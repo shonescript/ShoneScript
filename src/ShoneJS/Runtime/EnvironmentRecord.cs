@@ -4,7 +4,7 @@
 namespace ShoneJs.Runtime;
 
 /// <summary>A lexical scope whose bindings may remain uninitialized until declaration execution.</summary>
-public sealed class EnvironmentRecord(EnvironmentRecord? parent = null)
+public sealed class EnvironmentRecord(EnvironmentRecord? parent = null, JsObject? withBindingObject = null)
 {
     internal sealed class Binding(bool mutable, bool lexical)
     {
@@ -47,6 +47,7 @@ public sealed class EnvironmentRecord(EnvironmentRecord? parent = null)
 
     private Dictionary<string, Binding>? _bindings;
     public EnvironmentRecord? Parent { get; } = parent;
+    internal JsObject? WithBindingObject { get; } = withBindingObject;
     internal bool HasOwn(string name) => _bindings?.ContainsKey(name) == true;
     internal bool HasLexical(string name) => _bindings?.TryGetValue(name, out var binding) == true && binding.Lexical;
 
@@ -69,7 +70,10 @@ public sealed class EnvironmentRecord(EnvironmentRecord? parent = null)
     internal Binding? ResolveBinding(string name, out EnvironmentRecord? environment)
     {
         for (environment = this; environment is not null; environment = environment.Parent)
+        {
             if (environment._bindings?.TryGetValue(name, out var binding) == true) return binding;
+            if (environment.WithBindingObject?.HasProperty(name) == true) return null;
+        }
         return null;
     }
 

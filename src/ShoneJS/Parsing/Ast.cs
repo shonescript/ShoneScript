@@ -18,35 +18,50 @@ public sealed record BlockStmt(List<Stmt> Body) : Stmt
 internal sealed record AwaitExpr(Expr Operand) : Expr;
 internal sealed record ImportMetaExpr : Expr;
 
+public abstract record BindingPattern;
+public sealed record IdentifierBindingPattern(string Name) : BindingPattern;
+public sealed record ArrayBindingPattern(IReadOnlyList<BindingPattern?> Elements, BindingPattern? Rest = null) : BindingPattern;
+public sealed record ObjectBindingProperty(Expr Key, BindingPattern Value, bool Computed = false);
+public sealed record ObjectBindingPattern(IReadOnlyList<ObjectBindingProperty> Properties, BindingPattern? Rest = null) : BindingPattern;
+public sealed record DefaultBindingPattern(BindingPattern Target, Expr Default) : BindingPattern;
+
 public sealed record VarStmt(TokenKind Kind, string Name, Expr? Init) : Stmt
 {
     public TypeNode? TypeAnnotation { get; init; }
+    public BindingPattern? Pattern { get; init; }
 }
 public sealed record VarListStmt(List<VarStmt> Declarations) : Stmt;
 public sealed record SyntaxOnlyStmt(string Kind, string? Name = null) : Stmt;
+public sealed record ClassStmt(string Name, ClassExpr Definition) : Stmt;
 public sealed record FunctionStmt(string Name, List<string> Parameters, BlockStmt Body) : Stmt
 {
     public bool IsAsync { get; init; }
+    public bool IsGenerator { get; init; }
     public int? RestParameterIndex { get; init; }
     public int? FirstDefaultParameterIndex { get; init; }
+    public IReadOnlyList<Expr?> ParameterDefaults { get; init; } = [];
+    public IReadOnlyList<BindingPattern?> ParameterPatterns { get; init; } = [];
     public IReadOnlyList<TypeNode?> ParameterTypes { get; init; } = [];
     public IReadOnlyList<TypeParameter> TypeParameters { get; init; } = [];
     public TypeNode? ReturnType { get; init; }
 }
 public sealed record ExprStmt(Expr Expression) : Stmt;
 public sealed record IfStmt(Expr Test, Stmt Then, Stmt? Else) : Stmt;
+public sealed record WithStmt(Expr Object, Stmt Body) : Stmt;
 public sealed record WhileStmt(Expr Test, Stmt Body) : Stmt;
 public sealed record DoWhileStmt(Expr Test, Stmt Body) : Stmt;
 public sealed record ForStmt(Stmt? Init, Expr? Test, Expr? Update, Stmt Body) : Stmt;
 public sealed record SwitchStmt(Expr Discriminant, List<SwitchCase> Cases) : Stmt;
+public sealed record LabelledStmt(string Label, Stmt Body) : Stmt;
 public sealed record SwitchCase(Expr? Test, List<Stmt> Body)
 {
     public SourceSpan Span { get; init; }
 }
-public sealed record BreakStmt : Stmt;
-public sealed record ContinueStmt : Stmt;
+public sealed record BreakStmt(string? Label = null) : Stmt;
+public sealed record ContinueStmt(string? Label = null) : Stmt;
 public sealed record ReturnStmt(Expr? Value) : Stmt;
 public sealed record ThrowStmt(Expr Value) : Stmt;
+public sealed record YieldExpr(Expr? Value, bool IsDelegating = false) : Expr;
 public sealed record TryStmt(BlockStmt Body, string? CatchName, BlockStmt? CatchBody, BlockStmt? FinallyBody) : Stmt;
 
 // Expressions retain source spans and parenthesization because both diagnostics and a few
@@ -71,9 +86,13 @@ public sealed record TemplateExpr(IReadOnlyList<TemplateElement> Quasis, IReadOn
 }
 public sealed record IdentifierExpr(string Name) : Expr;
 public sealed record ThisExpr : Expr;
+public sealed record SuperExpr : Expr;
+public sealed record SuperCallExpr(IReadOnlyList<Expr> Arguments) : Expr;
+public sealed record SuperMemberExpr(Expr Key) : Expr;
 public sealed record UnaryExpr(TokenKind Op, Expr Value) : Expr;
 public sealed record BinaryExpr(Expr Left, TokenKind Op, Expr Right) : Expr;
 public sealed record AssignExpr(Expr Target, Expr Value) : Expr;
+public sealed record DestructuringAssignExpr(Expr Pattern, Expr Value) : Expr;
 public sealed record CompoundAssignExpr(Expr Target, TokenKind Op, Expr Value) : Expr;
 public sealed record UpdateExpr(Expr Target, TokenKind Op, bool Prefix) : Expr;
 public sealed record MemberExpr(Expr Target, Expr Key) : Expr;
@@ -88,19 +107,29 @@ public abstract record OptionalChainSegment(bool Optional);
 public sealed record ChainMember(Expr Key, bool Optional) : OptionalChainSegment(Optional);
 public sealed record ChainCall(List<Expr> Arguments, bool Optional) : OptionalChainSegment(Optional);
 public sealed record NewExpr(Expr Target, List<Expr> Arguments) : Expr;
-public sealed record ArrowParameter(string Name, TypeNode? Type = null);
+public sealed record ArrowParameter(string Name, TypeNode? Type = null, Expr? Default = null)
+{
+    public BindingPattern? Pattern { get; init; }
+}
 public sealed record ArrowFunctionExpr(IReadOnlyList<ArrowParameter> Parameters, Expr? ExpressionBody, BlockStmt? BlockBody) : Expr
 {
     public bool IsAsync { get; init; }
     public int? RestParameterIndex { get; init; }
+    public int? FirstDefaultParameterIndex { get; init; }
     public IReadOnlyList<TypeParameter> TypeParameters { get; init; } = [];
     public TypeNode? ReturnType { get; init; }
 }
+public sealed record ClassExpr(string? Name, Expr? SuperClass, IReadOnlyList<ClassElement> Elements) : Expr;
+public sealed record ClassElement(Expr Key, FunctionExpr? Method, Expr? Initializer, bool IsStatic, bool IsConstructor,
+    ObjectPropertyKind AccessorKind = ObjectPropertyKind.Data);
 public sealed record FunctionExpr(List<string> Parameters, BlockStmt Body) : Expr
 {
     public bool IsAsync { get; init; }
+    public bool IsGenerator { get; init; }
     public int? RestParameterIndex { get; init; }
     public int? FirstDefaultParameterIndex { get; init; }
+    public IReadOnlyList<Expr?> ParameterDefaults { get; init; } = [];
+    public IReadOnlyList<BindingPattern?> ParameterPatterns { get; init; } = [];
     public string? Name { get; init; }
     public bool IsMethod { get; init; }
     public IReadOnlyList<TypeNode?> ParameterTypes { get; init; } = [];
@@ -112,7 +141,7 @@ public sealed record ArrayHoleExpr : Expr;
 public sealed record SyntaxOnlyExpr(string Kind) : Expr;
 public sealed record TaggedTemplateExpr(Expr Tag, TemplateExpr Template) : Expr;
 public sealed record SpreadExpr(Expr Value) : Expr;
-public enum ObjectPropertyKind { Data, Getter, Setter, Prototype }
+public enum ObjectPropertyKind { Data, Getter, Setter, Prototype, Spread }
 public sealed record ObjectProperty(Expr Key, Expr Value, ObjectPropertyKind Kind = ObjectPropertyKind.Data);
 public sealed record ObjectExpr(List<ObjectProperty> Properties) : Expr;
 public sealed record ConditionalExpr(Expr Test, Expr Then, Expr Else) : Expr;

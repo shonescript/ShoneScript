@@ -309,8 +309,10 @@ public sealed class JsFunction : JsObject
 
     public int Arity { get; }
     internal Func<JsValue[], JsValue>? NativeConstruct { get; init; }
+    internal Func<JsValue[], JsFunction, JsValue>? ScriptConstruct { get; init; }
+    internal Func<JsValue, JsValue[], JsValue>? ScriptInitialize { get; init; }
     internal JsObject? DefaultConstructionPrototype { get; init; }
-    internal bool IsConstructor => NativeConstruct is not null || DefaultConstructionPrototype is not null;
+    internal bool IsConstructor => NativeConstruct is not null || ScriptConstruct is not null || DefaultConstructionPrototype is not null;
 
     public JsValue Call(params JsValue[] args) => Call(JsValue.Undefined, args);
 
@@ -327,6 +329,7 @@ public sealed class JsFunction : JsObject
             if (ReferenceEquals(newTarget, this)) return construct(args);
             throw new NotSupportedException("Alternate newTarget for native constructors is not implemented");
         }
+        if (ScriptConstruct is { } scriptConstruct) return scriptConstruct(args, newTarget);
         var prototype = newTarget.Get("prototype").Data as JsObject ?? newTarget.DefaultConstructionPrototype ?? DefaultConstructionPrototype;
         var receiver = JsValue.From(new JsObject { Prototype = prototype });
         var result = Call(receiver, args);

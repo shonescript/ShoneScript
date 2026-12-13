@@ -30,6 +30,10 @@ public sealed partial class Interpreter
         RegExpLiteralExpr { Definition: { } definition } => _regularExpressions.CreateLiteral(definition),
         RegExpLiteralExpr regex => _regularExpressions.CreateLiteral(regex.Pattern, regex.Flags),
         ThisExpr => _this,
+        SuperExpr => throw JsException.ReferenceError("super is not available here"),
+        SuperCallExpr => throw JsException.TypeError("Derived constructor super() execution is not supported by this runtime"),
+        SuperMemberExpr member => Resolve(member).Read(),
+        ClassExpr @class => MakeClass(@class),
         ImportMetaExpr => JsValue.From(_activeModule!.Meta),
         IdentifierExpr or MemberExpr or OptionalChainExpr => Resolve(expression).Read(),
         TemplateExpr template => Interpolate(template),
@@ -39,20 +43,25 @@ public sealed partial class Interpreter
         UnaryExpr unary => Unary(unary),
         BinaryExpr binary => Binary(binary),
         AssignExpr assignment => Assign(assignment.Target, assignment.Value),
+        DestructuringAssignExpr assignment => AssignDestructuring(assignment.Pattern, Eval(assignment.Value)),
         CompoundAssignExpr assignment => Assign(assignment.Target, assignment.Value, assignment.Op),
         UpdateExpr update => Update(update),
         CallExpr call => Call(call.Target, call.Arguments),
         NewExpr call => Construct(call),
         FunctionExpr function => MakeFunction(function.Parameters, function.Body, _env, function.Name, function.IsMethod,
-            isAsync: function.IsAsync, restParameterIndex: function.RestParameterIndex,
-            firstDefaultParameterIndex: function.FirstDefaultParameterIndex),
+            isAsync: function.IsAsync, isGenerator: function.IsGenerator, restParameterIndex: function.RestParameterIndex,
+            firstDefaultParameterIndex: function.FirstDefaultParameterIndex, parameterDefaults: function.ParameterDefaults,
+            parameterPatterns: function.ParameterPatterns),
         ArrowFunctionExpr arrow => MakeFunction(arrow.Parameters.Select(parameter => parameter.Name).ToList(), arrow.BlockBody,
             _env, lexicalThis: _this, expressionBody: arrow.ExpressionBody, isAsync: arrow.IsAsync,
-            restParameterIndex: arrow.RestParameterIndex),
+            restParameterIndex: arrow.RestParameterIndex, firstDefaultParameterIndex: arrow.FirstDefaultParameterIndex,
+            parameterDefaults: arrow.Parameters.Select(parameter => parameter.Default).ToArray(), hasArgumentsBinding: false,
+            parameterPatterns: arrow.Parameters.Select(parameter => parameter.Pattern ?? new IdentifierBindingPattern(parameter.Name)).ToArray()),
         ArrayExpr array => MakeArray(array),
         ObjectExpr obj => MakeObject(obj),
         ConditionalExpr condition => Eval(condition.Test).ToBoolean() ? Eval(condition.Then) : Eval(condition.Else),
         SequenceExpr sequence => sequence.Expressions.Aggregate(JsValue.Undefined, (_, item) => Eval(item)),
+        YieldExpr => throw JsException.TypeError("Generator execution is not supported by this runtime"),
         TypeAssertionExpr assertion => Eval(assertion.Expression),
         SatisfiesExpr satisfies => Eval(satisfies.Expression),
         NonNullExpr assertion => Eval(assertion.Expression),
@@ -64,6 +73,156 @@ public sealed partial class Interpreter
         "dynamic-import" => throw JsException.TypeError("Dynamic import is not supported"),
         _ => JsValue.Null
     };
+
+    private Reference ResolveSuperMember(SuperMemberExpr member)
+    {
+        var binding = _env.ResolveBinding("__shone_super_base", out _);
+        if (binding is null) throw JsException.ReferenceError("super is not available here");
+        var baseObject = binding.Read("super").ObjectValue ?? throw JsException.TypeError("Cannot read super property");
+        var key = Builtins.ObjectBuiltins.ToPropertyKey(Eval(member.Key));
+        return new Reference(ReferenceKind.SuperMember, this, key, value: JsValue.From(baseObject), superReceiver: _this);
+    }
+
+    private JsValue MakeClass(ClassExpr definition)
+    {
+        var superValue = definition.SuperClass is null ? JsValue.Undefined : Eval(definition.SuperClass);
+        JsFunction? superConstructor = null;
+        if (definition.SuperClass is not null && superValue.Type != JsType.Null)
+        {
+            superConstructor = superValue.Data as JsFunction;
+            if (superConstructor is null || !superConstructor.IsConstructor)
+                throw JsException.TypeError("Class extends value is not a constructor or null");
+        }
+
+        JsObject? superPrototype = definition.SuperClass is null ? _objectPrototype : null;
+        if (superConstructor is not null)
+        {
+            var prototypeValue = superConstructor.Get("prototype");
+            if (prototypeValue.Type != JsType.Null && prototypeValue.Data is not JsObject)
+                throw JsException.TypeError("Superclass prototype must be an object or null");
+            superPrototype = prototypeValue.Data as JsObject;
+        }
+        var classScope = new EnvironmentRecord(_env);
+        if (definition.Name is not null) classScope.Create(definition.Name, mutable: false, lexical: true);
+        var instancePrototype = new JsObject { Prototype = superPrototype };
+        var instanceFieldScope = new EnvironmentRecord(classScope);
+        var staticFieldScope = new EnvironmentRecord(classScope);
+        var instanceSuperBase = definition.SuperClass is null ? JsValue.From(_objectPrototype)
+            : superPrototype is null ? JsValue.Null : JsValue.From(superPrototype);
+        var staticSuperBase = definition.SuperClass is null ? JsValue.From(_objectPrototype)
+            : superConstructor is null ? JsValue.Null : JsValue.From(superConstructor);
+        instanceFieldScope.Declare("__shone_super_base", instanceSuperBase);
+        staticFieldScope.Declare("__shone_super_base", staticSuperBase);
+        JsFunction? constructor = null;
+        List<(string Key, JsValue Method)> staticMethods = [];
+        List<(string Key, PropertyDescriptor Descriptor)> staticAccessors = [];
+        var elementKeys = new Dictionary<ClassElement, string>(ReferenceEqualityComparer.Instance);
+        foreach (var element in definition.Elements)
+        {
+            ConsumeStep();
+            var key = Builtins.ObjectBuiltins.ToPropertyKey(Eval(element.Key));
+            elementKeys[element] = key;
+            if (element.Method is { } method)
+            {
+                if (element.IsConstructor) { constructor = MakeFunction(method.Parameters, method.Body, classScope, isMethod: true,
+                    restParameterIndex: method.RestParameterIndex, firstDefaultParameterIndex: method.FirstDefaultParameterIndex, isGenerator: method.IsGenerator,
+                    parameterDefaults: method.ParameterDefaults, parameterPatterns: method.ParameterPatterns, isClassMethod: true).Data as JsFunction; continue; }
+                var methodScope = new EnvironmentRecord(classScope);
+                var superBase = element.IsStatic
+                    ? definition.SuperClass is null ? JsValue.From(_objectPrototype) : superConstructor is null ? JsValue.Null : JsValue.From(superConstructor)
+                    : definition.SuperClass is null ? JsValue.From(_objectPrototype) : superPrototype is null ? JsValue.Null : JsValue.From(superPrototype);
+                methodScope.Declare("__shone_super_base", superBase);
+                var value = MakeFunction(method.Parameters, method.Body, methodScope, name: key, isMethod: true,
+                    isAsync: method.IsAsync, isGenerator: method.IsGenerator, restParameterIndex: method.RestParameterIndex, firstDefaultParameterIndex: method.FirstDefaultParameterIndex,
+                    parameterDefaults: method.ParameterDefaults, parameterPatterns: method.ParameterPatterns, isClassMethod: true);
+                if (element.AccessorKind is ObjectPropertyKind.Getter or ObjectPropertyKind.Setter)
+                {
+                    var accessor = element.AccessorKind == ObjectPropertyKind.Getter
+                        ? new PropertyDescriptor { Get = value, Enumerable = false, Configurable = true }
+                        : new PropertyDescriptor { Set = value, Enumerable = false, Configurable = true };
+                    if (element.IsStatic) staticAccessors.Add((key, accessor));
+                    else instancePrototype.DefineOwnProperty(key, accessor);
+                }
+                else if (element.IsStatic) staticMethods.Add((key, value));
+                else instancePrototype.DefineOwnProperty(key, PropertyDescriptor.Data(value, writable: true, enumerable: false, configurable: true));
+            }
+        }
+
+        JsValue classValue = JsValue.Undefined;
+        var classFunction = new JsFunction(_ => throw JsException.TypeError("Class constructor cannot be invoked without 'new'"), constructor?.Arity ?? 0)
+        {
+            ScriptConstruct = (arguments, newTarget) =>
+            {
+                var prototype = newTarget.Get("prototype").Data as JsObject ?? instancePrototype;
+                var receiver = JsValue.From(new JsObject { Prototype = prototype });
+                var result = Initialize(receiver, arguments);
+                return result.Data is JsObject ? result : receiver;
+            },
+            ScriptInitialize = Initialize
+        };
+        classFunction.DefineOwnProperty("prototype", PropertyDescriptor.Data(JsValue.From(instancePrototype), writable: false));
+        classFunction.DefineOwnProperty("name", PropertyDescriptor.Data(JsValue.From(definition.Name ?? string.Empty), configurable: true));
+        classFunction.Prototype = superConstructor ?? _objectPrototype;
+        instancePrototype.DefineOwnProperty("constructor", PropertyDescriptor.Data(JsValue.From(classFunction), writable: true, configurable: true));
+        foreach (var (key, method) in staticMethods)
+            classFunction.DefineOwnProperty(key, PropertyDescriptor.Data(method, writable: true, enumerable: false, configurable: true));
+        foreach (var (key, accessor) in staticAccessors)
+            classFunction.DefineOwnProperty(key, accessor);
+        classValue = JsValue.From(classFunction);
+        if (definition.Name is not null) classScope.Initialize(definition.Name, classValue);
+
+        JsValue Initialize(JsValue receiver, JsValue[] arguments)
+        {
+            if (definition.SuperClass is not null && superConstructor is null)
+                throw JsException.TypeError("Superclass is not a constructor");
+            if (superConstructor?.ScriptInitialize is { } baseInitialize)
+            {
+                var baseResult = baseInitialize(receiver, arguments);
+                if (baseResult.ObjectValue is not null) receiver = baseResult;
+            }
+            else if (superConstructor is not null)
+            {
+                if (superConstructor.NativeConstruct is not null)
+                    throw JsException.TypeError("Extending native constructors is not supported");
+                var baseResult = superConstructor.Call(receiver, arguments);
+                if (baseResult.ObjectValue is not null) receiver = baseResult;
+            }
+            var previousThis = _this;
+            var previousEnv = _env;
+            _this = receiver;
+            _env = instanceFieldScope;
+            try
+            {
+                foreach (var field in definition.Elements.Where(element => element.Method is null && !element.IsStatic))
+                {
+                    ConsumeStep();
+                    var key = elementKeys[field];
+                    var value = field.Initializer is null ? JsValue.Undefined : Eval(field.Initializer);
+                    if (receiver.ObjectValue is { } instance)
+                        instance.DefineOwnProperty(key, PropertyDescriptor.Data(value, writable: true, enumerable: true, configurable: true));
+                }
+                return constructor?.Call(receiver, arguments) ?? JsValue.Undefined;
+            }
+            finally { _this = previousThis; _env = previousEnv; }
+        }
+
+        var savedThis = _this;
+        var savedEnv = _env;
+        _this = classValue;
+        _env = staticFieldScope;
+        try
+        {
+            foreach (var field in definition.Elements.Where(element => element.Method is null && element.IsStatic))
+            {
+                ConsumeStep();
+                var key = elementKeys[field];
+                var value = field.Initializer is null ? JsValue.Undefined : Eval(field.Initializer);
+                classFunction.DefineOwnProperty(key, PropertyDescriptor.Data(value, writable: true, enumerable: true, configurable: true));
+            }
+        }
+        finally { _this = savedThis; _env = savedEnv; }
+        return classValue;
+    }
 
     private JsValue Interpolate(TemplateExpr template)
     {
@@ -89,18 +248,20 @@ public sealed partial class Interpreter
         return function.Call(JsValue.Undefined, args);
     }
 
-    private enum ReferenceKind { Value, Binding, GlobalBinding, GlobalProperty, Member }
+    private enum ReferenceKind { Value, Binding, GlobalBinding, GlobalProperty, WithBinding, Member, SuperMember }
 
     private readonly struct Reference(ReferenceKind kind, Interpreter? interpreter = null, string? key = null,
-        EnvironmentRecord.Binding? binding = null, JsValue value = default)
+        EnvironmentRecord.Binding? binding = null, JsValue value = default, JsValue superReceiver = default)
     {
-        public JsValue Receiver => kind == ReferenceKind.Member ? value : JsValue.Undefined;
+        public JsValue Receiver => kind switch { ReferenceKind.WithBinding => value, ReferenceKind.Member => value, ReferenceKind.SuperMember => superReceiver, _ => JsValue.Undefined };
 
         public JsValue Read() => kind switch
         {
             ReferenceKind.Value => value,
             ReferenceKind.Binding => binding!.Read(key!),
             ReferenceKind.GlobalBinding or ReferenceKind.GlobalProperty => interpreter!.GetGlobal(key!),
+            ReferenceKind.WithBinding => value.ObjectValue!.Get(key!, value),
+            ReferenceKind.SuperMember => value.ObjectValue!.Get(key!, superReceiver),
             _ => value.ObjectValue is { } obj ? obj.Get(key!, value) : interpreter!._primitives.GetProperty(value, key!)
         };
 
@@ -119,9 +280,16 @@ public sealed partial class Interpreter
                         throw JsException.ReferenceError($"'{key}' is not defined");
                     interpreter._globalObject.Set(key!, result);
                     break;
+                case ReferenceKind.WithBinding:
+                    value.ObjectValue!.Set(key!, result, value);
+                    break;
                 case ReferenceKind.Member:
                     if ((value.ObjectValue is not { } obj || !obj.Set(key!, result, value)) && interpreter!._strict)
                         throw JsException.TypeError($"Cannot assign to property '{key}'");
+                    break;
+                case ReferenceKind.SuperMember:
+                    if ((value.ObjectValue is not { } superBase || !superBase.Set(key!, result, superReceiver)) && interpreter!._strict)
+                        throw JsException.TypeError($"Cannot assign to super property '{key}'");
                     break;
                 default:
                     throw new InvalidOperationException("Invalid assignment target");
@@ -132,7 +300,9 @@ public sealed partial class Interpreter
         {
             ReferenceKind.Value => true,
             ReferenceKind.GlobalProperty => interpreter!._globalObject.Delete(key!),
+            ReferenceKind.WithBinding => value.ObjectValue?.Delete(key!) ?? true,
             ReferenceKind.Member => value.ObjectValue?.Delete(key!) ?? true,
+            ReferenceKind.SuperMember => throw JsException.ReferenceError("Unsupported reference to 'super'"),
             _ => false
         };
     }
@@ -144,11 +314,14 @@ public sealed partial class Interpreter
         {
             var name = identifier.Name;
             var binding = _env.ResolveBinding(name, out var environment);
+            if (binding is null && environment?.WithBindingObject is { } withObject)
+                return new Reference(ReferenceKind.WithBinding, this, name, value: JsValue.From(withObject));
             if (binding is null) return new Reference(ReferenceKind.GlobalProperty, this, name);
             if (environment == _global && !binding.Lexical) return new Reference(ReferenceKind.GlobalBinding, this, name);
             return new Reference(ReferenceKind.Binding, key: name, binding: binding);
         }
         if (expression is MemberExpr member) return MemberReference(Eval(member.Target), member.Key);
+        if (expression is SuperMemberExpr superMember) return ResolveSuperMember(superMember);
         if (expression is OptionalChainExpr chain) return ResolveChain(chain);
         throw new InvalidOperationException("Invalid assignment target");
     }
@@ -165,7 +338,7 @@ public sealed partial class Interpreter
         return new Reference(ReferenceKind.Member, this, key, value: receiver);
     }
 
-    private static bool IsReference(Expr expression) => UnwrapTypeExpression(expression) is IdentifierExpr or MemberExpr or OptionalChainExpr;
+    private static bool IsReference(Expr expression) => UnwrapTypeExpression(expression) is IdentifierExpr or MemberExpr or SuperMemberExpr or OptionalChainExpr;
 
     private static Expr UnwrapTypeExpression(Expr expression)
     {
@@ -199,6 +372,54 @@ public sealed partial class Interpreter
     }
 
     private static Reference ValueReference(JsValue value) => new(ReferenceKind.Value, value: value);
+
+    private JsValue AssignDestructuring(Expr pattern, JsValue value)
+    {
+        switch (pattern)
+        {
+            case ArrayExpr arrayPattern:
+                if (value.Data is not JsArray arrayValue)
+                    throw JsException.TypeError("Array destructuring assignment requires an array value");
+                for (var index = 0; index < arrayPattern.Items.Count; index++)
+                {
+                    var target = arrayPattern.Items[index];
+                    if (target is ArrayHoleExpr) continue;
+                    if (target is SpreadExpr)
+                        throw JsException.TypeError("Rest destructuring assignment is not supported by this runtime");
+                    var item = index < arrayValue.ArrayLength
+                        ? arrayValue.Get(index.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                        : JsValue.Undefined;
+                    AssignDestructuringTarget(target, item);
+                }
+                return value;
+            case ObjectExpr objectPattern:
+                if (AbstractOperations.IsNullish(value))
+                    throw JsException.TypeError("Cannot destructure null or undefined");
+                var source = _primitives.ToObject(value, _objectPrototype);
+                foreach (var property in objectPattern.Properties)
+                {
+                    if (property.Kind == ObjectPropertyKind.Spread)
+                        throw JsException.TypeError("Object rest assignment is not supported by this runtime");
+                    if (property.Kind != ObjectPropertyKind.Data)
+                        throw JsException.TypeError("Invalid object destructuring assignment target");
+                    var key = Builtins.ObjectBuiltins.ToPropertyKey(Eval(property.Key));
+                    AssignDestructuringTarget(property.Value, source.Get(key));
+                }
+                return value;
+            default:
+                throw JsException.TypeError("Invalid destructuring assignment target");
+        }
+    }
+
+    private void AssignDestructuringTarget(Expr target, JsValue value)
+    {
+        if (target is ArrayExpr or ObjectExpr)
+        {
+            AssignDestructuring(target, value);
+            return;
+        }
+        Resolve(target).Write(value);
+    }
 
     private JsValue Assign(Expr target, Expr expression, TokenKind? op = null)
     {
@@ -245,7 +466,7 @@ public sealed partial class Interpreter
 
     private JsValue Unary(UnaryExpr unary)
     {
-        if (unary.Op == TokenKind.Typeof && UnwrapTypeExpression(unary.Value) is IdentifierExpr id && _env.ResolveBinding(id.Name, out _) is null && !_globalObject.HasProperty(id.Name))
+        if (unary.Op == TokenKind.Typeof && UnwrapTypeExpression(unary.Value) is IdentifierExpr id && _env.ResolveBinding(id.Name, out var environment) is null && environment?.WithBindingObject is null && !_globalObject.HasProperty(id.Name))
             return JsValue.From("undefined");
         if (unary.Op == TokenKind.Delete)
         {
@@ -468,8 +689,18 @@ public sealed partial class Interpreter
         var obj = new JsObject { Prototype = _objectPrototype };
         foreach (var property in expression.Properties)
         {
+            var value = Eval(property.Value);
+            if (property.Kind == ObjectPropertyKind.Spread)
+            {
+                if (AbstractOperations.IsNullish(value)) continue;
+                var source = _primitives.ToObject(value, _objectPrototype);
+                foreach (var sourceKey in source.OwnPropertyKeys())
+                    if (source.GetOwnProperty(sourceKey)?.Enumerable == true)
+                        obj.DefineOwnProperty(sourceKey, PropertyDescriptor.Data(source.Get(sourceKey), writable: true, enumerable: true, configurable: true));
+                continue;
+            }
             var key = Builtins.ObjectBuiltins.ToPropertyKey(Eval(property.Key));
-            DefineLiteralProperty(obj, key, Eval(property.Value), property.Kind);
+            DefineLiteralProperty(obj, key, value, property.Kind);
         }
         return JsValue.From(obj);
     }

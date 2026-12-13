@@ -1,0 +1,151 @@
+// Copyright (c) 2026 Shone
+// SPDX-License-Identifier: MIT
+
+using ShoneJs;
+using ShoneJs.Parsing;
+using ShoneJs.Runtime;
+using System.Diagnostics;
+
+namespace ShoneJs.Tests;
+
+public class ClassTests
+{
+    [Theory]
+    [InlineData("class Counter { value = 2; constructor(start) { this.value = start; } inc() { return ++this.value; } } let c = new Counter(4); c.inc() + c.value", 10d)]
+    [InlineData("class Box { static count = 3; static twice(x) { return x * 2; } } Box.count + Box.twice(4)", 11d)]
+    [InlineData("let C = class Inner { static self = Inner; value = 7; get() { return this.value; } }; new C().get() + (C.self === C ? 1 : 0)", 8d)]
+    [InlineData("class Base { value = 5; read() { return this.value; } } class Derived extends Base { extra = 2; readBoth() { return super.read() + this.extra; } } let d = new Derived(); d.readBoth() + (d instanceof Base ? 1 : 0)", 8d)]
+    [InlineData("class Base { value = 1; } class Derived extends Base { update(v) { super.value = v; return this.value; } } new Derived().update(9)", 9d)]
+    [InlineData("let keyCalls = 0; let key = () => { keyCalls++; return 'x'; }; class C { [key()] = 3; } let a = new C(); let b = new C(); a.x + b.x + keyCalls", 7d)]
+    public void EvaluatesClassSemantics(string source, double expected) =>
+        Assert.Equal(expected, new JsEngine().Evaluate(source).ToNumber());
+
+    [Theory]
+    [InlineData("let x; class C { static { x = 1; } }", "Static initialization blocks are not supported")]
+    [InlineData("class C { #value = 1; }", "Private class elements are not supported")]
+    public void RejectsUnsupportedClassFeaturesExplicitly(string source, string message)
+    {
+        var error = Assert.Throws<JsSyntaxException>(() => new JsEngine().ParseScript(source));
+        Assert.Contains(message, error.Message);
+    }
+
+    [Fact]
+    public void DerivedConstructorSuperCallParsesAndFailsExplicitlyUntilRuntimeSupportExists()
+    {
+        var error = Assert.Throws<JsException>(() => new JsEngine().Evaluate("class Base {} class Derived extends Base { constructor() { super(); } } new Derived()"));
+        Assert.Equal("TypeError", error.ErrorName);
+        Assert.Contains("super() execution is not supported", error.Message);
+    }
+
+    [Fact]
+    public void ClassGetterAndSetterUseAccessorDescriptors()
+    {
+        var engine = new JsEngine();
+        Assert.Equal(7d, engine.Evaluate("class C { get value() { return this._value; } set value(v) { this._value = v; } } let c = new C(); c.value = 7; c.value").ToNumber());
+    }
+
+    [Fact]
+    public void DerivedClassExtendingNullCannotBeConstructed()
+    {
+        var error = Assert.Throws<JsException>(() => new JsEngine().Evaluate("new (class extends null {})()"));
+        Assert.Equal("TypeError", error.ErrorName);
+    }
+
+    [Fact]
+    public void DeleteSuperThrowsWithoutDeletingReceiverOrPrototypeProperties()
+    {
+        var engine = new JsEngine();
+        engine.Evaluate("class Base { own = 2; } Base.prototype.inherited = 3; class Derived extends Base { remove() { return delete super.inherited; } } let instance = new Derived();");
+        var error = Assert.Throws<JsException>(() => engine.Evaluate("instance.remove()"));
+        Assert.Equal("ReferenceError", error.ErrorName);
+        Assert.True(engine.Evaluate("instance.own === 2 && Base.prototype.inherited === 3").ToBoolean());
+    }
+
+    [Fact]
+    public void ClassConstructorHasNameAndLengthFromItsParameters()
+    {
+        var nameAndLength = new JsEngine().Evaluate("class Widget { constructor(first, second = 1) {} } Widget.name + ':' + Widget.length");
+        Assert.Equal("Widget:1", nameAndLength.ToJsString());
+    }
+
+    [Fact]
+    public void ClassFieldInitializersResolveSuperAgainstTheirHomeObject()
+    {
+        var result = new JsEngine().Evaluate("class Base {} Base.prototype.value = 6; Base.staticValue = 9; class Derived extends Base { value = super.value; static parentValue = super.staticValue; } new Derived().value + Derived.parentValue");
+        Assert.Equal(15d, result.ToNumber());
+    }
+
+    [Fact]
+    public void StaticMethodsAreInstalledBeforeStaticFieldsRunInSourceOrder()
+    {
+        var result = new JsEngine().Evaluate("let trace = ''; class C { static first = (trace += 'a', this.later()); static later() { trace += 'm'; return 1; } static second = (trace += 'b', 2); } trace");
+        Assert.Equal("amb", result.ToJsString());
+    }
+
+    [Fact]
+    public void AsyncClassMethodsUseTheAsyncFunctionRuntime()
+    {
+        var engine = new JsEngine();
+        engine.Evaluate("class A { async run() { return 4; } } new A().run().then(value => globalThis.classResult = value);");
+        engine.DrainJobs();
+        Assert.Equal(4d, engine.Evaluate("classResult").ToNumber());
+    }
+
+    [Fact]
+    public void ClassMethodsStayStrictInsideSloppyScriptsAndMatchV8()
+    {
+        const string source = "class C { constructor() { classConstructorLeak = 1; } receiver() { return this === undefined; } leak() { classMethodLeak = 1; } } " +
+            "let detached = C.prototype.receiver; let receiverIsUndefined = detached(); " +
+            "let constructorError; try { new C(); } catch (error) { constructorError = error.name; } " +
+            "let assignmentError; try { C.prototype.leak(); } catch (error) { assignmentError = error.name; } " +
+            "let objectMethod = ({ receiver() { return this === globalThis; } }).receiver; " +
+            "String(receiverIsUndefined) + '|' + constructorError + '|' + assignmentError + '|' + objectMethod()";
+        var actual = new JsEngine().Evaluate(source).ToJsString();
+        Assert.Equal("true|ReferenceError|ReferenceError|true", actual);
+        var node = RunNode($"console.log(eval({System.Text.Json.JsonSerializer.Serialize(source)}));");
+        if (node is not null) Assert.Equal(actual, node);
+    }
+
+    [Fact]
+    public void AsyncClassMethodsRejectImplicitGlobalAssignmentsAndMatchV8()
+    {
+        var engine = new JsEngine();
+        engine.Evaluate("class C { async leak() { classAsyncLeak = 1; } } " +
+            "new C().leak().catch(error => globalThis.classAsyncError = error.name);");
+        engine.DrainJobs();
+        var actual = engine.Evaluate("classAsyncError").ToJsString();
+        Assert.Equal("ReferenceError", actual);
+        var node = RunNode("(async () => { class C { async leak() { classAsyncLeak = 1; } } " +
+            "try { await new C().leak(); } catch (error) { console.log(error.name); } })() ");
+        if (node is not null) Assert.Equal(actual, node);
+    }
+
+    private static string? RunNode(string source)
+    {
+        var start = new ProcessStartInfo("node", ["--input-type=commonjs", "-e", source])
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false
+        };
+        try
+        {
+            using var process = Process.Start(start);
+            if (process is null) return null;
+            var output = process.StandardOutput.ReadToEnd().Trim();
+            process.WaitForExit();
+            return process.ExitCode == 0 ? output : throw new InvalidOperationException($"Node/V8 oracle failed: {process.StandardError.ReadToEnd().Trim()}");
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            return null;
+        }
+    }
+
+    [Fact]
+    public void ClassDeclarationIsInTheTemporalDeadZoneUntilEvaluated()
+    {
+        var error = Assert.Throws<JsException>(() => new JsEngine().Evaluate("C; class C {}"));
+        Assert.Equal("ReferenceError", error.ErrorName);
+    }
+}

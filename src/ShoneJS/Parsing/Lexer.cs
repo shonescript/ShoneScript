@@ -32,7 +32,8 @@ public sealed class Lexer(string source, CancellationToken cancellationToken = d
         ["catch"] = TokenKind.Catch, ["finally"] = TokenKind.Finally, ["instanceof"] = TokenKind.Instanceof,
         ["in"] = TokenKind.In, ["for"] = TokenKind.For, ["switch"] = TokenKind.Switch,
         ["case"] = TokenKind.Case, ["default"] = TokenKind.Default, ["break"] = TokenKind.Break,
-        ["continue"] = TokenKind.Continue, ["do"] = TokenKind.Do, ["class"] = TokenKind.Class
+        ["continue"] = TokenKind.Continue, ["do"] = TokenKind.Do, ["class"] = TokenKind.Class,
+        ["with"] = TokenKind.With
     };
 
     // The engine gives each lexer a single parser. Public lexers keep token history for Scan().
@@ -115,10 +116,28 @@ public sealed class Lexer(string source, CancellationToken cancellationToken = d
             var afterControl = _scanAfterControl;
             _scanAfterControl = false;
             var ch = Advance();
-            if (IsIdentifierStart(ch))
+            if (IsIdentifierStart(ch) || ch == '\\' && Peek() == 'u')
             {
-                while (IsIdentifierPart(Peek())) Advance();
-                var text = source[start.Offset.._offset];
+                var decoded = new StringBuilder();
+                var firstCharacter = ch == '\\' ? ScanIdentifierEscape(start) : ch;
+                if (!IsIdentifierStart(firstCharacter)) throw Error("Invalid identifier escape", start);
+                decoded.Append(firstCharacter);
+                while (true)
+                {
+                    var next = Peek();
+                    if (IsIdentifierPart(next)) { decoded.Append(Advance()); continue; }
+                    if (next == '\\' && Peek(1) == 'u')
+                    {
+                        var escapeStart = Position;
+                        Advance();
+                        var escaped = ScanIdentifierEscape(escapeStart);
+                        if (!IsIdentifierPart(escaped)) throw Error("Invalid identifier escape", escapeStart);
+                        decoded.Append(escaped);
+                        continue;
+                    }
+                    break;
+                }
+                var text = decoded.ToString();
                 Add(Keywords.GetValueOrDefault(text, TokenKind.Identifier), start, text);
                 return;
             }
@@ -408,6 +427,25 @@ public sealed class Lexer(string source, CancellationToken cancellationToken = d
             'n' => '\n', 'r' => '\r', 't' => '\t', 'b' => '\b', 'f' => '\f', 'v' => '\v', _ => escaped
         });
         return false;
+    }
+
+    private char ScanIdentifierEscape(SourcePosition start)
+    {
+        if (!Match('u')) throw Error("Invalid identifier escape", start);
+        var point = 0;
+        if (!Match('{')) point = ScanHex(4, start);
+        else
+        {
+            var digits = 0;
+            while (IsDigit(Peek(), 16))
+            {
+                point = point * 16 + HexValue(Advance());
+                if (point > char.MaxValue) throw Error("Non-BMP identifier escapes are not supported", start);
+                digits++;
+            }
+            if (digits == 0 || !Match('}')) throw Error("Invalid identifier escape", start);
+        }
+        return (char)point;
     }
 
     private int ScanHex(int count, SourcePosition start)

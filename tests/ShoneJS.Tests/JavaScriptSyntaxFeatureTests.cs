@@ -1,4 +1,5 @@
 using ShoneJs;
+using ShoneJs.Parsing;
 
 namespace ShoneJs.Tests;
 
@@ -13,10 +14,6 @@ public sealed class JavaScriptSyntaxFeatureTests
         ["class", "class A{}"],
         ["generator", "function* g(){}"],
         ["for await", "async function f(){ for await (var x of []){} }"],
-        ["private field", "class A{ #x=1; get(){ return this.#x } }"],
-        ["private method", "class A{ #m(){} }"],
-        ["static block", "class A{ static { } }"],
-        ["private in", "class A{ #x; static t(o){ return #x in o } }"],
         ["class field", "class A{ x=1 }"],
         ["dynamic import", "function f(){ return import('x'); }"],
         ["named capture", "function f(){ return /(?<a>1)/; }"],
@@ -35,4 +32,11 @@ public sealed class JavaScriptSyntaxFeatureTests
         var parsed = new JsEngine().ParseScript(source);
         Assert.NotNull(parsed);
     }
+
+    [Theory]
+    [InlineData("class A{ #x=1; }")]
+    [InlineData("class A{ #m(){} }")]
+    [InlineData("class A{ static { } }")]
+    public void RejectsUnimplementedClassSyntax(string source) =>
+        Assert.Throws<JsSyntaxException>(() => new JsEngine().ParseScript(source));
 }

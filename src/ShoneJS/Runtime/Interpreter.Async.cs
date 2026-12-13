@@ -108,11 +108,12 @@ public sealed partial class Interpreter
     }
 
     private async JsOperation<JsValue> InvokeAsyncFunction(List<string> parameters, JsValue[] args, BlockStmt? body, Expr? expression,
-        int? restParameterIndex)
+        int? restParameterIndex, IReadOnlyList<Expr?>? parameterDefaults, bool hasArgumentsBinding)
     {
-        BindParameters(parameters, args, restParameterIndex);
+        var parameterScope = _env;
+        BindParameters(parameters, args, restParameterIndex, parameterDefaults, hasArgumentsBinding);
         if (expression is not null) return await EvalAsync(expression);
-        PrepareScope(body!.Body, _env, functionScope: true, parameterScope: _varEnv);
+        PrepareScope(body!.Body, _env, functionScope: true, parameterScope: parameterScope);
         return FunctionCompletionValue(await ExecListAsync(body.Body));
     }
 
@@ -140,7 +141,17 @@ public sealed partial class Interpreter
                 try { PrepareScope(block.Body, _env); return await ExecListAsync(block.Body); }
                 finally { _env = previous; }
             }
+            case WithStmt with:
+            {
+                if (_strict) throw new JsException(JsValue.From(new JsError("SyntaxError", "with is not allowed in strict mode")));
+                var target = ToWithObject(await EvalAsync(with.Object));
+                var previous = _env;
+                _env = new EnvironmentRecord(previous, target);
+                try { return await ExecAsync(with.Body); }
+                finally { _env = previous; }
+            }
             case VarStmt variable:
+                EnsureSupportedBindingPattern(variable.Pattern);
                 return InitializeVariable(variable, variable.Init is null ? JsValue.Undefined : await EvalAsync(variable.Init));
             case VarListStmt list: return await ExecListAsync(list.Declarations);
             case ExprStmt expression: return Completion.Normal(await EvalAsync(expression.Expression));
@@ -154,12 +165,34 @@ public sealed partial class Interpreter
             case DoWhileStmt loop: return await LoopAsync(loop.Test, loop.Body, true);
             case ForStmt loop: return await ForAsync(loop);
             case SwitchStmt selection: return await SwitchAsync(selection);
+            case LabelledStmt labelled: return await ExecuteLabelledAsync(labelled);
             case TryStmt attempt: return await TryAsync(attempt);
             default: return ExecCore(statement);
         }
     }
 
-    private async JsOperation<Completion> LoopAsync(Expr test, Stmt body, bool runFirst)
+    private async JsOperation<Completion> ExecuteLabelledAsync(LabelledStmt labelled)
+    {
+        var labels = new List<string>();
+        Stmt target = labelled;
+        while (target is LabelledStmt nested)
+        {
+            labels.Add(nested.Label);
+            target = nested.Body;
+        }
+        var completion = target switch
+        {
+            WhileStmt loop => await LoopAsync(loop.Test, loop.Body, false, labels),
+            DoWhileStmt loop => await LoopAsync(loop.Test, loop.Body, true, labels),
+            ForStmt loop => await ForAsync(loop, labels),
+            SwitchStmt selection => await SwitchAsync(selection, labels),
+            _ => await ExecAsync(target)
+        };
+        return completion.Kind == CompletionKind.Break && completion.Label is not null && labels.Contains(completion.Label)
+            ? Completion.Normal(JsValue.Undefined) : completion;
+    }
+
+    private async JsOperation<Completion> LoopAsync(Expr test, Stmt body, bool runFirst, IReadOnlyCollection<string>? labels = null)
     {
         var result = Completion.Normal(JsValue.Undefined);
         while (runFirst || (await EvalAsync(test)).ToBoolean())
@@ -167,14 +200,15 @@ public sealed partial class Interpreter
             runFirst = false;
             ConsumeIteration();
             var completion = await ExecAsync(body);
-            if (completion.Kind == CompletionKind.Break) break;
-            if (completion.Kind == CompletionKind.Return) return completion;
-            if (!completion.IsAbrupt) result = completion;
+            if (completion.Kind == CompletionKind.Break && (completion.Label is null || labels?.Contains(completion.Label) == true)) break;
+            if (completion.Kind == CompletionKind.Continue && (completion.Label is null || labels?.Contains(completion.Label) == true)) continue;
+            if (completion.IsAbrupt) return completion;
+            result = completion;
         }
         return result;
     }
 
-    private async JsOperation<Completion> ForAsync(ForStmt loop)
+    private async JsOperation<Completion> ForAsync(ForStmt loop, IReadOnlyCollection<string>? labels = null)
     {
         var previous = _env;
         try
@@ -190,9 +224,15 @@ public sealed partial class Interpreter
             {
                 ConsumeIteration();
                 var completion = await ExecAsync(loop.Body);
-                if (completion.Kind == CompletionKind.Break) break;
-                if (completion.Kind == CompletionKind.Return) return completion;
-                if (!completion.IsAbrupt) result = completion;
+                if (completion.Kind == CompletionKind.Break && (completion.Label is null || labels?.Contains(completion.Label) == true)) break;
+                if (completion.Kind == CompletionKind.Continue && (completion.Label is null || labels?.Contains(completion.Label) == true))
+                {
+                    AdvanceForScope(lexical, previous);
+                    if (loop.Update is not null) await EvalAsync(loop.Update);
+                    continue;
+                }
+                if (completion.IsAbrupt) return completion;
+                result = completion;
                 AdvanceForScope(lexical, previous);
                 if (loop.Update is not null) await EvalAsync(loop.Update);
             }
@@ -201,7 +241,7 @@ public sealed partial class Interpreter
         finally { _env = previous; }
     }
 
-    private async JsOperation<Completion> SwitchAsync(SwitchStmt selection)
+    private async JsOperation<Completion> SwitchAsync(SwitchStmt selection, IReadOnlyCollection<string>? labels = null)
     {
         var value = await EvalAsync(selection.Discriminant);
         var previous = _env;
@@ -223,7 +263,7 @@ public sealed partial class Interpreter
             for (var i = match; i < selection.Cases.Count; i++)
             {
                 var completion = await ExecListAsync(selection.Cases[i].Body);
-                if (completion.Kind == CompletionKind.Break) break;
+                if (completion.Kind == CompletionKind.Break && (completion.Label is null || labels?.Contains(completion.Label) == true)) break;
                 if (completion.IsAbrupt) return completion;
                 result = completion;
             }

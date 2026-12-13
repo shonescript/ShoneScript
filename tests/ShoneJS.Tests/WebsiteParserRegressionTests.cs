@@ -45,9 +45,8 @@ public sealed class WebsiteParserRegressionTests
     [Theory]
     [InlineData("let x=class X{};")]
     [InlineData("let x=class{};")]
-    public void ClassExpressionsReportTheirUnsupportedSemantics(string source) =>
-        Assert.Contains("Class expressions are not supported",
-            Assert.Throws<JsSyntaxException>(() => new Parser(new Lexer(source)).Parse()).Message);
+    public void ParsesClassExpressions(string source) =>
+        Assert.Single(new Parser(new Lexer(source)).Parse());
 
     [Theory]
     [InlineData("import('x');")]
@@ -66,6 +65,12 @@ public sealed class WebsiteParserRegressionTests
         var statement = Assert.Single(new Parser(new Lexer("new (import('./dep.js'));"), goal).Parse());
         Assert.IsType<NewExpr>(Assert.IsType<ExprStmt>(statement).Expression);
     }
+
+    [Theory]
+    [InlineData("const \\u0275prov = {\\u0275inj: null}; \\u0275prov.\\u0275inj")]
+    [InlineData("const a = { ...options }; a.value")]
+    public void ParsesEscapedIdentifiersAndWebsiteObjectSpread(string source) =>
+        Assert.NotEmpty(new Parser(new Lexer(source), ParseGoal.Module).Parse());
 
     [Fact]
     public void ClassStrictnessDoesNotEscapeToTheContainingScript()

@@ -20,13 +20,17 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
     private int _index;
     private int _rewindStart = -1;
     private int _functionDepth, _loopDepth, _switchDepth, _parseDepth;
+    private readonly List<(string Name, bool IsIterationTarget)> _labels = [];
     private bool _asyncFunction;
+    private bool _generatorFunction;
     private bool _allowIn = true;
     private bool AllowAwait => _asyncFunction || goal == ParseGoal.Module && _functionDepth == 0;
     private int _pendingTypeClosers;
     private List<TypeNode?> _lastParameterTypes = [];
     private int? _lastRestParameterIndex;
     private int? _lastFirstDefaultParameterIndex;
+    private List<Expr?> _lastParameterDefaults = [];
+    private List<BindingPattern?> _lastParameterPatterns = [];
     private bool _strict = forceStrict || goal == ParseGoal.Module;
 
     public bool IsStrict => _strict;
@@ -200,6 +204,12 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
                 var then = Statement(allowDeclaration: false);
                 statement = new IfStmt(test, then, Match(TokenKind.Else) ? Statement(allowDeclaration: false) : null);
                 break;
+            case TokenKind.With:
+                if (_strict) throw Error("with is not allowed in strict mode", start);
+                Take();
+                var withObject = ParenthesizedExpression();
+                statement = new WithStmt(withObject, Statement(allowDeclaration: false));
+                break;
             case TokenKind.While:
                 Take();
                 var condition = ParenthesizedExpression();
@@ -221,20 +231,33 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
                 statement = SwitchStatement();
                 break;
             case TokenKind.Break:
-                if (_loopDepth == 0 && _switchDepth == 0) throw Error("Break outside a loop or switch", start);
                 Take();
+                var breakLabel = !LineBreak && Current.Kind == TokenKind.Identifier ? Take().Text : null;
+                if (breakLabel is null && _loopDepth == 0 && _switchDepth == 0)
+                    throw Error("Break outside a loop or switch", start);
+                if (breakLabel is not null && !_labels.Any(label => label.Name == breakLabel))
+                    throw Error($"Undefined label '{breakLabel}'", start);
                 Semicolon();
-                statement = new BreakStmt();
+                statement = new BreakStmt(breakLabel);
                 break;
             case TokenKind.Continue:
-                if (_loopDepth == 0) throw Error("Continue outside a loop", start);
                 Take();
+                var continueLabel = !LineBreak && Current.Kind == TokenKind.Identifier ? Take().Text : null;
+                if (continueLabel is null && _loopDepth == 0)
+                    throw Error("Continue outside a loop", start);
+                if (continueLabel is not null && !_labels.Any(label => label.Name == continueLabel))
+                    throw Error($"Undefined label '{continueLabel}'", start);
+                if (continueLabel is not null && !_labels.Last(label => label.Name == continueLabel).IsIterationTarget)
+                    throw Error($"Continue target '{continueLabel}' is not an iteration statement", start);
                 Semicolon();
-                statement = new ContinueStmt();
+                statement = new ContinueStmt(continueLabel);
                 break;
             case TokenKind.Try:
                 Take();
                 statement = TryStatement();
+                break;
+            case TokenKind.Identifier when PeekToken(1).Kind == TokenKind.Colon:
+                statement = LabelledStatement();
                 break;
             default:
                 statement = new ExprStmt(Expression());
@@ -255,71 +278,164 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
     private Stmt VariableDeclaration(bool allowMissingConstInitializer = false)
     {
         var start = Take();
-        if (Current.Kind is TokenKind.LeftBracket or TokenKind.LeftBrace)
-        {
-            SkipBalanced(Current.Kind);
-            if (Match(TokenKind.Equal)) _ = Expression(1);
-            return new SyntaxOnlyStmt("destructuring") { Span = SpanFrom(start.Start) };
-        }
         var declarations = new List<VarStmt>();
         HashSet<string> names = new(StringComparer.Ordinal);
         do
         {
-            var name = Need(TokenKind.Identifier);
-            ValidateBinding(name);
-            if (start.Kind != TokenKind.Var && !names.Add(name.Text))
-                throw Error("Duplicate lexical declaration", name);
-            var annotation = typeScript && Match(TokenKind.Colon) ? ParseType() : null;
+            var bindingStart = Current;
+            BindingPattern? pattern = null;
+            string name;
+            if (Current.Kind is TokenKind.LeftBracket or TokenKind.LeftBrace)
+            {
+                pattern = BindingPatternSyntax();
+                name = PatternNames(pattern).FirstOrDefault() ?? "";
+            }
+            else
+            {
+                var token = Need(TokenKind.Identifier);
+                ValidateBinding(token);
+                name = token.Text;
+                pattern = new IdentifierBindingPattern(name);
+            }
+            foreach (var boundName in PatternNames(pattern))
+            {
+                if (start.Kind != TokenKind.Var && !names.Add(boundName))
+                    throw Error("Duplicate lexical declaration", bindingStart);
+            }
+            var annotation = typeScript && pattern is IdentifierBindingPattern && Match(TokenKind.Colon) ? ParseType() : null;
             var init = Match(TokenKind.Equal) ? Expression(1) : null;
             if (start.Kind == TokenKind.Const && init is null && !allowMissingConstInitializer)
                 throw Error("const declaration requires an initializer", Current);
-            declarations.Add(new VarStmt(start.Kind, name.Text, init)
+            if (pattern is not IdentifierBindingPattern && init is null && !allowMissingConstInitializer)
+                throw Error("Destructuring declaration requires an initializer", Current);
+            declarations.Add(new VarStmt(start.Kind, name, init)
             {
                 TypeAnnotation = annotation,
-                Span = SpanFrom(declarations.Count == 0 ? start.Start : name.Start)
+                Pattern = pattern,
+                Span = SpanFrom(declarations.Count == 0 ? start.Start : bindingStart.Start)
             });
         } while (Match(TokenKind.Comma));
         return declarations.Count == 1 ? declarations[0] : new VarListStmt(declarations) { Span = SpanFrom(start.Start) };
     }
+
+    private BindingPattern BindingPatternSyntax()
+    {
+        if (Match(TokenKind.LeftBracket))
+        {
+            List<BindingPattern?> elements = [];
+            BindingPattern? rest = null;
+            while (Current.Kind != TokenKind.RightBracket)
+            {
+                if (Match(TokenKind.Comma)) { elements.Add(null); continue; }
+                if (Match(TokenKind.Ellipsis))
+                {
+                    rest = BindingElementSyntax();
+                    if (Current.Kind != TokenKind.RightBracket)
+                        throw Error("Rest element must be last", Current);
+                    break;
+                }
+                elements.Add(BindingElementSyntax());
+                if (!Match(TokenKind.Comma)) break;
+            }
+            Need(TokenKind.RightBracket);
+            return new ArrayBindingPattern(elements, rest);
+        }
+        Need(TokenKind.LeftBrace);
+        List<ObjectBindingProperty> properties = [];
+        BindingPattern? objectRest = null;
+        while (Current.Kind != TokenKind.RightBrace)
+        {
+            if (Match(TokenKind.Ellipsis))
+            {
+                objectRest = BindingElementSyntax();
+                if (Current.Kind != TokenKind.RightBrace) throw Error("Rest property must be last", Current);
+                break;
+            }
+            Expr key;
+            bool computed = Match(TokenKind.LeftBracket);
+            if (computed) { key = Expression(1); Need(TokenKind.RightBracket); }
+            else if (Current.Kind == TokenKind.String) key = StringLiteral(Take());
+            else if (Current.Kind == TokenKind.Number) key = new LiteralExpr(Number(Take()));
+            else if (IsIdentifierName(Current)) key = new IdentifierExpr(Take().Text);
+            else throw Error("Expected object binding property", Current);
+            BindingPattern value;
+            if (Match(TokenKind.Colon)) value = BindingElementSyntax();
+            else if (key is IdentifierExpr identifier)
+            {
+                var shorthand = new IdentifierBindingPattern(identifier.Name);
+                value = Match(TokenKind.Equal) ? new DefaultBindingPattern(shorthand, ExpressionWithIn(1)) : shorthand;
+            }
+            else throw Error("Binding property requires a target", Current);
+            properties.Add(new ObjectBindingProperty(key, value, computed));
+            if (!Match(TokenKind.Comma)) break;
+        }
+        Need(TokenKind.RightBrace);
+        return new ObjectBindingPattern(properties, objectRest);
+    }
+
+    private BindingPattern BindingElementSyntax()
+    {
+        BindingPattern pattern;
+        if (Current.Kind is TokenKind.LeftBracket or TokenKind.LeftBrace) pattern = BindingPatternSyntax();
+        else pattern = new IdentifierBindingPattern(Need(TokenKind.Identifier).Text);
+        return Match(TokenKind.Equal) ? new DefaultBindingPattern(pattern, ExpressionWithIn(1)) : pattern;
+    }
+
+    private static IEnumerable<string> PatternNames(BindingPattern? pattern) => pattern switch
+    {
+        IdentifierBindingPattern identifier => [identifier.Name],
+        DefaultBindingPattern fallback => PatternNames(fallback.Target),
+        ArrayBindingPattern array => array.Elements.SelectMany(PatternNames).Concat(PatternNames(array.Rest)),
+        ObjectBindingPattern obj => obj.Properties.SelectMany(property => PatternNames(property.Value)).Concat(PatternNames(obj.Rest)),
+        _ => []
+    };
 
     private List<Token> Parameters()
     {
         Need(TokenKind.LeftParen);
         var parameters = new List<Token>();
         List<TypeNode?> parameterTypes = [];
+        List<Expr?> parameterDefaults = [];
+        List<BindingPattern?> parameterPatterns = [];
         int? restParameterIndex = null;
         int? firstDefaultParameterIndex = null;
         while (Current.Kind != TokenKind.RightParen)
         {
-            if (Match(TokenKind.Ellipsis))
-            {
-                restParameterIndex = parameters.Count;
-                parameters.Add(Need(TokenKind.Identifier));
-                parameterTypes.Add(typeScript && Match(TokenKind.Colon) ? ParseType() : null);
-                if (Current.Kind != TokenKind.RightParen)
-                    throw Error("Rest parameter must be last and cannot have an initializer or trailing comma", Current);
-                break;
-            }
-            if (Current.Kind is TokenKind.LeftBracket or TokenKind.LeftBrace)
-            {
-                var patternStart = Current;
-                SkipBalanced(Current.Kind);
-                parameters.Add(new Token(TokenKind.Identifier, "_pattern" + parameters.Count, patternStart.Offset, patternStart.Line, patternStart.Column));
-            }
-            else parameters.Add(Need(TokenKind.Identifier));
+            bool isRest = Match(TokenKind.Ellipsis);
+            if (isRest) restParameterIndex = parameters.Count;
+            var patternStart = Current;
+            BindingPattern pattern;
+            if (Current.Kind is TokenKind.LeftBracket or TokenKind.LeftBrace) pattern = BindingPatternSyntax();
+            else pattern = new IdentifierBindingPattern(Need(TokenKind.Identifier).Text);
+            foreach (var boundName in PatternNames(pattern)) ValidateBinding(new Token(TokenKind.Identifier, boundName, patternStart.Offset, patternStart.Line, patternStart.Column));
+            var parameterName = pattern is IdentifierBindingPattern parameterIdentifier
+                ? parameterIdentifier.Name : "__parameter" + parameters.Count;
+            parameters.Add(new Token(TokenKind.Identifier, parameterName, patternStart.Offset, patternStart.Line, patternStart.Column));
+            parameterPatterns.Add(pattern);
             Match(TokenKind.Question);
-            parameterTypes.Add(typeScript && Match(TokenKind.Colon) ? ParseType() : null);
-            if (Match(TokenKind.Equal))
+            parameterTypes.Add(typeScript && pattern is IdentifierBindingPattern && Match(TokenKind.Colon) ? ParseType() : null);
+            Expr? defaultValue = null;
+            if (!isRest && Match(TokenKind.Equal))
             {
                 firstDefaultParameterIndex ??= parameters.Count - 1;
-                _ = ExpressionWithIn(1);
+                defaultValue = ExpressionWithIn(1);
             }
+            parameterDefaults.Add(defaultValue);
+            if (isRest && Current.Kind != TokenKind.RightParen)
+                throw Error("Rest parameter must be last and cannot have an initializer or trailing comma", Current);
             if (!Match(TokenKind.Comma)) break;
         }
         Need(TokenKind.RightParen);
+        var boundParameterNames = parameterPatterns.SelectMany(PatternNames).ToArray();
+        if ((restParameterIndex.HasValue || parameterDefaults.Any(value => value is not null) ||
+             parameterPatterns.Any(pattern => pattern is not IdentifierBindingPattern)) &&
+            boundParameterNames.Distinct(StringComparer.Ordinal).Count() != boundParameterNames.Length)
+            throw Error("Duplicate parameter in non-simple parameter list", parameters.Count > 0 ? parameters[0] : Current);
         _lastParameterTypes = parameterTypes;
         _lastRestParameterIndex = restParameterIndex;
         _lastFirstDefaultParameterIndex = firstDefaultParameterIndex;
+        _lastParameterDefaults = parameterDefaults;
+        _lastParameterPatterns = parameterPatterns;
         return parameters;
     }
 
@@ -334,59 +450,127 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         return new SyntaxOnlyStmt("using") { Span = SpanFrom(start.Start) };
     }
 
-    private SyntaxOnlyStmt ClassDeclaration()
+    private Expr ClassExpression(Token start)
     {
         var outerStrict = _strict;
         _strict = true;
-        try { return ClassBody(); }
+        try
+        {
+            string? name = null;
+            if (Current.Kind == TokenKind.Identifier && Current.Text != "extends")
+            {
+                var binding = Take();
+                ValidateBinding(binding);
+                name = binding.Text;
+            }
+            return ParseClass(name, start);
+        }
         finally { _strict = outerStrict; }
     }
 
-    private SyntaxOnlyStmt ClassBody()
+    private ClassStmt ClassDeclaration()
     {
         var start = Need(TokenKind.Class);
-        string? name = null;
-        if (Current.Kind == TokenKind.Identifier && Current.Text != "extends")
+        var outerStrict = _strict;
+        _strict = true;
+        try
         {
-            var binding = Take();
+            var binding = Need(TokenKind.Identifier);
             ValidateBinding(binding);
-            name = binding.Text;
+            var definition = ParseClass(binding.Text, start);
+            return new ClassStmt(binding.Text, definition) { Span = SpanFrom(start.Start) };
         }
-        if (name is null) throw Error("Class declaration requires a name", Current);
-        if (Current.Kind == TokenKind.Identifier && Current.Text == "extends")
+        finally { _strict = outerStrict; }
+    }
+
+    private ClassExpr ParseClass(string? name, Token start)
+    {
+        var outerStrict = _strict;
+        _strict = true;
+        try
         {
-            Take();
-            while (Current.Kind is not (TokenKind.LeftBrace or TokenKind.End)) Take();
-        }
-        Need(TokenKind.LeftBrace);
-        while (Current.Kind != TokenKind.RightBrace && Current.Kind != TokenKind.End)
-        {
-            if (Match(TokenKind.Semicolon)) continue;
-            if (Current.Kind == TokenKind.Identifier && Current.Text == "static" && PeekToken(1).Kind == TokenKind.LeftBrace)
+            Expr? superClass = null;
+            if (Current.Kind == TokenKind.Identifier && Current.Text == "extends")
             {
                 Take();
-                SkipBalanced(TokenKind.LeftBrace);
-                continue;
+                superClass = Expression(14);
             }
-            if (Current.Kind == TokenKind.Identifier && Current.Text == "static") Take();
-            if (Match(TokenKind.Star)) { }
-            if (Match(TokenKind.Hash)) Need(TokenKind.Identifier);
-            else if (Current.Kind == TokenKind.LeftBracket) SkipBalanced(TokenKind.LeftBracket);
-            else Take();
-            if (Current.Kind == TokenKind.LeftParen)
+            Need(TokenKind.LeftBrace);
+            List<ClassElement> elements = [];
+            var constructorSeen = false;
+            while (Current.Kind != TokenKind.RightBrace && Current.Kind != TokenKind.End)
             {
-                var parameters = Parameters();
-                _ = FunctionBody(null, parameters, restParameterIndex: _lastRestParameterIndex);
+                if (Match(TokenKind.Semicolon)) continue;
+                if (Current.Kind == TokenKind.Hash) throw Error("Private class elements are not supported", Current);
+                if (Current.Kind == TokenKind.Identifier && Current.Text == "static" && PeekToken(1).Kind == TokenKind.LeftBrace)
+                    throw Error("Static initialization blocks are not supported", Current);
+                var isStatic = Current.Kind == TokenKind.Identifier && Current.Text == "static" &&
+                    PeekToken(1).Kind != TokenKind.LeftParen && PeekToken(1).Kind != TokenKind.Equal && PeekToken(1).Kind != TokenKind.Semicolon && PeekToken(1).Kind != TokenKind.RightBrace && PeekToken(1).Kind != TokenKind.LeftBrace;
+                if (isStatic) Take();
+                if (Current.Kind == TokenKind.Identifier && Current.Text == "static" && PeekToken(1).Kind == TokenKind.LeftBrace)
+                    throw Error("Static initialization blocks are not supported", Current);
+                var accessorKind = ObjectPropertyKind.Data;
+                if (Current.Kind == TokenKind.Identifier && Current.Text is "get" or "set" &&
+                    (IsIdentifierName(PeekToken(1)) || PeekToken(1).Kind is TokenKind.String or TokenKind.Number or TokenKind.LeftBracket))
+                {
+                    accessorKind = Current.Text == "get" ? ObjectPropertyKind.Getter : ObjectPropertyKind.Setter;
+                    Take();
+                }
+                var isAsync = Current.Kind == TokenKind.Identifier && Current.Text == "async" &&
+                    IsIdentifierName(PeekToken(1)) && !PeekToken(1).HasLineTerminatorBefore;
+                if (isAsync) Take();
+                var isGenerator = Match(TokenKind.Star);
+                Expr key;
+                var computed = Match(TokenKind.LeftBracket);
+                if (computed)
+                {
+                    key = ExpressionWithIn();
+                    Need(TokenKind.RightBracket);
+                }
+                else
+                {
+                    var token = Take();
+                    key = token.Kind switch
+                    {
+                        TokenKind.String => StringLiteral(token),
+                        TokenKind.Number => new LiteralExpr(Number(token)),
+                        _ when IsIdentifierName(token) => new LiteralExpr(token.Text),
+                        _ => throw Error("Expected class member name", token)
+                    };
+                }
+                if (Current.Kind is TokenKind.LeftParen or TokenKind.Less)
+                {
+                    if (Current.Kind == TokenKind.Less) throw Error("Generic class methods are not supported", Current);
+                    var methodName = key is LiteralExpr { Value: string text } ? text : null;
+                    var isConstructor = accessorKind == ObjectPropertyKind.Data && !isStatic && !computed && methodName == "constructor";
+                    if (isConstructor && constructorSeen) throw Error("Duplicate class constructor", Current);
+                    constructorSeen |= isConstructor;
+                    var parameters = Parameters();
+                    var defaults = _lastParameterDefaults.ToArray();
+                    var rest = _lastRestParameterIndex;
+                    var firstDefault = _lastFirstDefaultParameterIndex;
+                    var body = FunctionBody(null, parameters, isAsync, isGenerator, rest, firstDefault.HasValue);
+                    var method = new FunctionExpr(parameters.Select(parameter => parameter.Text).ToList(), body)
+                    {
+                        IsMethod = true, IsAsync = isAsync, IsGenerator = isGenerator, RestParameterIndex = rest, FirstDefaultParameterIndex = firstDefault,
+                        ParameterDefaults = defaults, ParameterPatterns = _lastParameterPatterns.ToArray(), Name = methodName
+                    };
+                    if (accessorKind == ObjectPropertyKind.Getter && parameters.Count != 0 ||
+                        accessorKind == ObjectPropertyKind.Setter && parameters.Count != 1)
+                        throw Error("Invalid class accessor parameter count", Current);
+                    elements.Add(new ClassElement(key, method, null, isStatic, isConstructor, accessorKind));
+                }
+                else
+                {
+                    Expr? initializer = Match(TokenKind.Equal) ? ExpressionWithIn(1) : null;
+                    elements.Add(new ClassElement(key, null, initializer, isStatic, false));
+                    Match(TokenKind.Semicolon);
+                }
             }
-            else if (Match(TokenKind.Equal))
-            {
-                _ = Expression(1);
-                Match(TokenKind.Semicolon);
-            }
-            else Match(TokenKind.Semicolon);
+            Need(TokenKind.RightBrace);
+            return new ClassExpr(name, superClass, elements) { Span = SpanFrom(start.Start) };
         }
-        Need(TokenKind.RightBrace);
-        return new SyntaxOnlyStmt("class", name) { Span = SpanFrom(start.Start) };
+        finally { _strict = outerStrict; }
     }
 
     private void SkipBalanced(TokenKind opening)
@@ -414,19 +598,23 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         var isAsync = AsyncFunctionAhead;
         if (isAsync) Take();
         Need(TokenKind.Function);
-        Match(TokenKind.Star);
+        var isGenerator = Match(TokenKind.Star);
         Token? name = anonymousName is not null && Current.Kind == TokenKind.LeftParen ? null : Need(TokenKind.Identifier);
         var typeParameters = typeScript && Current.Kind == TokenKind.Less ? ParseTypeParameters() : [];
         var parameters = Parameters();
         var parameterTypes = _lastParameterTypes.ToArray();
+        var parameterDefaults = _lastParameterDefaults.ToArray();
         var restParameterIndex = _lastRestParameterIndex;
         var firstDefaultParameterIndex = _lastFirstDefaultParameterIndex;
         var returnType = typeScript && Match(TokenKind.Colon) ? ParseType() : null;
-        return new FunctionStmt(name?.Text ?? anonymousName!, parameters.Select(token => token.Text).ToList(), FunctionBody(name, parameters, isAsync, restParameterIndex))
+        return new FunctionStmt(name?.Text ?? anonymousName!, parameters.Select(token => token.Text).ToList(), FunctionBody(name, parameters, isAsync, isGenerator, restParameterIndex, firstDefaultParameterIndex.HasValue))
         {
             IsAsync = isAsync,
+            IsGenerator = isGenerator,
             RestParameterIndex = restParameterIndex,
             FirstDefaultParameterIndex = firstDefaultParameterIndex,
+            ParameterDefaults = parameterDefaults,
+            ParameterPatterns = _lastParameterPatterns.ToArray(),
             ParameterTypes = parameterTypes,
             TypeParameters = typeParameters,
             ReturnType = returnType,
@@ -434,20 +622,24 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         };
     }
 
-    private BlockStmt FunctionBody(Token? name, List<Token> parameters, bool isAsync = false, int? restParameterIndex = null)
+    private BlockStmt FunctionBody(Token? name, List<Token> parameters, bool isAsync = false, bool isGenerator = false, int? restParameterIndex = null, bool hasDefaultParameters = false)
     {
         var outerAsync = _asyncFunction;
+        var outerGenerator = _generatorFunction;
         _asyncFunction = isAsync;
+        _generatorFunction = isGenerator;
         var outerAllowIn = _allowIn;
         _allowIn = true;
         var outerStrict = _strict;
         var outerLoopDepth = _loopDepth;
         var outerSwitchDepth = _switchDepth;
+        var outerLabels = _labels.ToArray();
+        _labels.Clear();
         _loopDepth = _switchDepth = 0;
         _functionDepth++;
         try
         {
-            var body = Block(directives: true, rejectStrictDirective: restParameterIndex.HasValue);
+            var body = Block(directives: true, rejectStrictDirective: restParameterIndex.HasValue || hasDefaultParameters);
             if (name.HasValue) ValidateBinding(name.Value);
             var lexicalNames = DirectDeclarations(body.Body)
                 .Where(declaration => declaration.Kind != TokenKind.Var)
@@ -458,7 +650,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             {
                 ValidateBinding(parameter);
                 if (lexicalNames.Contains(parameter.Text)) throw Error("Parameter conflicts with a lexical declaration", parameter);
-                if ((_strict || restParameterIndex.HasValue) && !names.Add(parameter.Text))
+                if ((_strict || restParameterIndex.HasValue || hasDefaultParameters) && !names.Add(parameter.Text))
                     throw Error("Duplicate parameter in strict or non-simple parameter list", parameter);
             }
             return body;
@@ -467,9 +659,12 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         {
             _strict = outerStrict;
             _asyncFunction = outerAsync;
+            _generatorFunction = outerGenerator;
             _allowIn = outerAllowIn;
             _loopDepth = outerLoopDepth;
             _switchDepth = outerSwitchDepth;
+            _labels.Clear();
+            _labels.AddRange(outerLabels);
             _functionDepth--;
         }
     }
@@ -479,6 +674,29 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         _loopDepth++;
         try { return Statement(allowDeclaration: false); }
         finally { _loopDepth--; }
+    }
+
+    private Stmt LabelledStatement()
+    {
+        var labels = new List<Token>();
+        while (Current.Kind == TokenKind.Identifier && PeekToken(1).Kind == TokenKind.Colon)
+        {
+            var label = Take();
+            Take();
+            if (_labels.Any(active => active.Name == label.Text) || labels.Any(active => active.Text == label.Text))
+                throw Error($"Duplicate label '{label.Text}'", label);
+            labels.Add(label);
+        }
+        var target = Current.Kind is TokenKind.For or TokenKind.While or TokenKind.Do;
+        foreach (var label in labels) _labels.Add((label.Text, target));
+        try
+        {
+            var body = Statement(allowDeclaration: false);
+            for (var i = labels.Count - 1; i >= 0; i--)
+                body = new LabelledStmt(labels[i].Text, body) { Span = new(labels[i].Start, body.Span.End) };
+            return body;
+        }
+        finally { _labels.RemoveRange(_labels.Count - labels.Count, labels.Count); }
     }
 
     private Stmt ForStatement()
@@ -638,7 +856,9 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             }
             if (minPrecedence <= 14 && Current.Kind == TokenKind.LeftParen)
             {
-                left = new CallExpr(left, Arguments()) { Span = SpanFrom(left.Span.Start) };
+                left = left is SuperExpr
+                    ? new SuperCallExpr(Arguments()) { Span = SpanFrom(left.Span.Start) }
+                    : new CallExpr(left, Arguments()) { Span = SpanFrom(left.Span.Start) };
                 continue;
             }
             if (minPrecedence <= 14 && Current.Kind is TokenKind.Template or TokenKind.TemplateHead)
@@ -692,9 +912,14 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             var start = left.Span.Start;
             if (precedence == 1)
             {
-                ValidateTarget(left, op);
                 var right = Expression(1);
-                left = op.Kind == TokenKind.Equal ? new AssignExpr(left, right) : new CompoundAssignExpr(left, UnderlyingOperator(op.Kind), right);
+                if (op.Kind == TokenKind.Equal && left is (ArrayExpr or ObjectExpr))
+                    left = new DestructuringAssignExpr(left, right);
+                else
+                {
+                    ValidateTarget(left, op);
+                    left = op.Kind == TokenKind.Equal ? new AssignExpr(left, right) : new CompoundAssignExpr(left, UnderlyingOperator(op.Kind), right);
+                }
             }
             else if (op.Kind == TokenKind.Comma)
             {
@@ -732,11 +957,13 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             TokenKind.Null => new LiteralExpr(null),
             TokenKind.Identifier when token.Text == "async" && Current.Kind == TokenKind.Function && !LineBreak => AsyncFunctionExpression(),
             TokenKind.Identifier when token.Text == "await" && AllowAwait => new AwaitExpr(Expression(14)),
+            TokenKind.Identifier when token.Text == "yield" && _generatorFunction => ParseYieldExpression(token),
             TokenKind.Identifier when token.Text == "import" && goal == ParseGoal.Module && Match(TokenKind.Dot) => ParseImportMeta(),
             TokenKind.Identifier when token.Text == "import" && Current.Kind == TokenKind.LeftParen => DynamicImport(),
+            TokenKind.Identifier when token.Text == "super" => new SuperExpr(),
             TokenKind.Identifier or TokenKind.Undefined => Identifier(token),
             TokenKind.Hash => PrivateNameExpression(token),
-            TokenKind.Class => throw Error("Class expressions are not supported", token),
+            TokenKind.Class => ClassExpression(token),
             TokenKind.This => new ThisExpr(),
             TokenKind.Bang or TokenKind.Minus or TokenKind.Plus or TokenKind.Typeof or TokenKind.Void or TokenKind.Delete or TokenKind.Tilde => Unary(token),
             TokenKind.PlusPlus or TokenKind.MinusMinus => PrefixUpdate(token),
@@ -749,6 +976,15 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             _ => throw Error("Expected expression", token)
         };
         return expression with { Span = SpanFrom(token.Start) };
+    }
+
+    private YieldExpr ParseYieldExpression(Token token)
+    {
+        var delegating = Match(TokenKind.Star);
+        Expr? value = null;
+        if (!LineBreak && Current.Kind is not (TokenKind.Semicolon or TokenKind.RightBrace or TokenKind.End or TokenKind.RightParen or TokenKind.RightBracket or TokenKind.Comma))
+            value = Expression(1);
+        return new YieldExpr(value, delegating) { Span = SpanFrom(token.Start) };
     }
 
     private Expr DynamicImport()
@@ -887,6 +1123,13 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         while (Current.Kind != TokenKind.RightBrace)
         {
             var start = Current;
+            if (Match(TokenKind.Ellipsis))
+            {
+                var spread = ExpressionWithIn(1);
+                properties.Add(new ObjectProperty(new LiteralExpr(string.Empty), spread, ObjectPropertyKind.Spread));
+                if (!Match(TokenKind.Comma)) break;
+                continue;
+            }
             var kind = ObjectPropertyKind.Data;
             var isAsyncMethod = false;
             if (start.Kind == TokenKind.Identifier &&
@@ -897,6 +1140,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
                 isAsyncMethod = start.Text == "async" && !PeekToken(1).HasLineTerminatorBefore;
                 if (isAsyncMethod || kind != ObjectPropertyKind.Data) Take();
             }
+            var isGeneratorMethod = Match(TokenKind.Star);
             var key = Take();
             var computed = key.Kind == TokenKind.LeftBracket;
             Expr name;
@@ -926,6 +1170,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
                 var typeParameters = typeScript && Current.Kind == TokenKind.Less ? ParseTypeParameters() : [];
                 var parameters = Parameters();
                 var parameterTypes = _lastParameterTypes.ToArray();
+                var parameterDefaults = _lastParameterDefaults.ToArray();
                 var restParameterIndex = _lastRestParameterIndex;
                 var firstDefaultParameterIndex = _lastFirstDefaultParameterIndex;
                 var returnType = typeScript && Match(TokenKind.Colon) ? ParseType() : null;
@@ -933,15 +1178,18 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
                     throw Error("Invalid accessor parameter count", start);
                 if (kind == ObjectPropertyKind.Setter && restParameterIndex.HasValue)
                     throw Error("Setter cannot have a rest parameter", start);
-                var body = FunctionBody(null, parameters, isAsyncMethod, restParameterIndex);
+                var body = FunctionBody(null, parameters, isAsyncMethod, isGeneratorMethod, restParameterIndex, firstDefaultParameterIndex.HasValue);
                 if (parameters.Select(parameter => parameter.Text).Distinct(StringComparer.Ordinal).Count() != parameters.Count)
                     throw Error("Duplicate method parameters", key);
                 value = new FunctionExpr(parameters.Select(parameter => parameter.Text).ToList(), body)
                 {
                     IsMethod = true,
                     IsAsync = isAsyncMethod,
+                    IsGenerator = isGeneratorMethod,
                     RestParameterIndex = restParameterIndex,
                     FirstDefaultParameterIndex = firstDefaultParameterIndex,
+                    ParameterDefaults = parameterDefaults,
+                    ParameterPatterns = _lastParameterPatterns.ToArray(),
                     ParameterTypes = parameterTypes,
                     TypeParameters = typeParameters,
                     ReturnType = returnType,
@@ -967,19 +1215,23 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
 
     private FunctionExpr FunctionExpression(bool isAsync = false)
     {
-        Match(TokenKind.Star);
+        var isGenerator = Match(TokenKind.Star);
         Token? name = Current.Kind == TokenKind.Identifier ? Take() : null;
         var typeParameters = typeScript && Current.Kind == TokenKind.Less ? ParseTypeParameters() : [];
         var parameters = Parameters();
         var parameterTypes = _lastParameterTypes.ToArray();
+        var parameterDefaults = _lastParameterDefaults.ToArray();
         var restParameterIndex = _lastRestParameterIndex;
         var firstDefaultParameterIndex = _lastFirstDefaultParameterIndex;
         var returnType = typeScript && Match(TokenKind.Colon) ? ParseType() : null;
-        return new FunctionExpr(parameters.Select(token => token.Text).ToList(), FunctionBody(name, parameters, isAsync, restParameterIndex))
+        return new FunctionExpr(parameters.Select(token => token.Text).ToList(), FunctionBody(name, parameters, isAsync, isGenerator, restParameterIndex, firstDefaultParameterIndex.HasValue))
         {
             IsAsync = isAsync,
+            IsGenerator = isGenerator,
             RestParameterIndex = restParameterIndex,
             FirstDefaultParameterIndex = firstDefaultParameterIndex,
+            ParameterDefaults = parameterDefaults,
+            ParameterPatterns = _lastParameterPatterns.ToArray(),
             Name = name?.Text,
             ParameterTypes = parameterTypes,
             TypeParameters = typeParameters,
@@ -1042,7 +1294,8 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             member = target;
             return false;
         }
-        member = new MemberExpr(target, key) { Span = SpanFrom(target.Span.Start) };
+        member = target is SuperExpr ? new SuperMemberExpr(key) { Span = SpanFrom(target.Span.Start) }
+            : new MemberExpr(target, key) { Span = SpanFrom(target.Span.Start) };
         return true;
     }
 
@@ -1084,7 +1337,8 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
     }
 
     private bool IsReserved(string identifier) => identifier is "enum" or "class" or "extends" or "super" or
-        "import" or "export" or "do" or "with" or "debugger" || (goal == ParseGoal.Module || _asyncFunction) && identifier == "await" ||
+        "import" or "export" or "do" or "with" or "debugger" || _generatorFunction && identifier == "yield" ||
+        (goal == ParseGoal.Module || _asyncFunction) && identifier == "await" ||
         _strict && identifier is "implements" or "interface" or "package" or "private" or "protected" or "public" or "static" or "yield" &&
         !(typeScript && identifier is "implements" or "interface" or "private" or "protected" or "public" or "static");
 
@@ -1107,6 +1361,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
     private static IEnumerable<Stmt> NestedStatements(Stmt statement) => statement switch
     {
         BlockStmt block => block.Body,
+        WithStmt with => [with.Body],
         IfStmt { Else: not null } conditional => [conditional.Then, conditional.Else],
         IfStmt conditional => [conditional.Then],
         WhileStmt loop => [loop.Body],
@@ -1168,7 +1423,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
 
     private void ValidateTarget(Expr target, Token op)
     {
-        if (target is not (IdentifierExpr or MemberExpr) ||
+        if (target is not (IdentifierExpr or MemberExpr or SuperMemberExpr) ||
             _strict && target is IdentifierExpr { Name: "eval" or "arguments" })
             throw Error("Invalid assignment or update target", op);
     }
@@ -1179,7 +1434,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         token.Kind is >= TokenKind.Let and <= TokenKind.This ||
         token.Kind is >= TokenKind.Typeof and <= TokenKind.Finally ||
         token.Kind is TokenKind.Delete or TokenKind.Instanceof or TokenKind.In or TokenKind.Do ||
-        token.Kind is >= TokenKind.For and <= TokenKind.Continue;
+        token.Kind is >= TokenKind.For and <= TokenKind.Continue || token.Kind == TokenKind.With;
 
     private static int Precedence(TokenKind kind) => kind switch
     {

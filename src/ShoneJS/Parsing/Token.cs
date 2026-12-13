@@ -12,7 +12,7 @@ public enum TokenKind
     LessEqual, Greater, GreaterEqual, AndAnd, OrOr,
     TemplateHead, TemplateMiddle, TemplateTail, Typeof, Void, New, Try, Catch, Finally,
     PlusPlus, MinusMinus, Delete, Instanceof, In, Tilde, For, Switch, Case, Default,
-    Break, Continue, PlusEqual, MinusEqual, StarEqual, SlashEqual, PercentEqual, BigInt,
+    Break, Continue, PlusEqual, MinusEqual, StarEqual, SlashEqual, PercentEqual, BigInt, With,
     OptionalChain, NullishCoalescing, NullishAssign, BitwiseAnd, BitwiseOr, BitwiseXor,
     BitwiseAndEqual, BitwiseOrEqual, BitwiseXorEqual, ShiftLeft, ShiftRight, ShiftUnsignedRight,
     ShiftLeftEqual, ShiftRightEqual, ShiftUnsignedRightEqual, Power, PowerEqual, Do, AndAndEqual, OrOrEqual, Arrow, RegExp,

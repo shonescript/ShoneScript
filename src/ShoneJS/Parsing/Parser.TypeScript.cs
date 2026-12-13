@@ -109,6 +109,7 @@ public sealed partial class Parser
         var savedPending = _pendingTypeClosers;
         List<ArrowParameter> parameters = [];
         int? restParameterIndex = null;
+        int? firstDefaultParameterIndex = null;
         List<Token> names = [];
         List<TypeParameter> typeParameters = [];
         TypeNode? returnType = null;
@@ -131,11 +132,23 @@ public sealed partial class Parser
                 {
                     var isRest = Match(TokenKind.Ellipsis);
                     if (isRest) restParameterIndex = parameters.Count;
-                    var parameter = Need(TokenKind.Identifier);
-                    names.Add(parameter);
-                    if (typeScript && !isRest) Match(TokenKind.Question);
-                    var type = typeScript && Match(TokenKind.Colon) ? ParseType() : null;
-                    parameters.Add(new ArrowParameter(parameter.Text, type));
+                    var parameterStart = Current;
+                    BindingPattern pattern = Current.Kind is TokenKind.LeftBracket or TokenKind.LeftBrace
+                        ? BindingPatternSyntax()
+                        : new IdentifierBindingPattern(Need(TokenKind.Identifier).Text);
+                    foreach (var boundName in PatternNames(pattern))
+                        names.Add(new Token(TokenKind.Identifier, boundName, parameterStart.Offset, parameterStart.Line, parameterStart.Column));
+                    if (typeScript && !isRest && pattern is IdentifierBindingPattern) Match(TokenKind.Question);
+                    var type = typeScript && pattern is IdentifierBindingPattern && Match(TokenKind.Colon) ? ParseType() : null;
+                    Expr? defaultValue = null;
+                    if (!isRest && Match(TokenKind.Equal))
+                    {
+                        firstDefaultParameterIndex ??= parameters.Count;
+                        defaultValue = ExpressionWithIn(1);
+                    }
+                    var parameterName = pattern is IdentifierBindingPattern identifierPattern
+                        ? identifierPattern.Name : "__parameter" + parameters.Count;
+                    parameters.Add(new ArrowParameter(parameterName, type, defaultValue) { Pattern = pattern });
                     if (isRest)
                     {
                         if (Current.Kind != TokenKind.RightParen)
@@ -157,7 +170,7 @@ public sealed partial class Parser
             return false;
         }
         finally { EndSpeculation(previousRewind); }
-        arrow = ParseArrowBody(parameters, names, returnType, start.Start, isAsync, restParameterIndex) with { TypeParameters = typeParameters };
+        arrow = ParseArrowBody(parameters, names, returnType, start.Start, isAsync, restParameterIndex) with { TypeParameters = typeParameters, FirstDefaultParameterIndex = firstDefaultParameterIndex };
         return true;
     }
 
@@ -173,7 +186,8 @@ public sealed partial class Parser
         }
         if (Current.Kind == TokenKind.LeftBrace)
         {
-            var body = FunctionBody(null, names, isAsync, restParameterIndex);
+            var body = FunctionBody(null, names, isAsync, false, restParameterIndex,
+                hasDefaultParameters: parameters.Any(parameter => parameter.Default is not null));
             return new ArrowFunctionExpr(parameters, null, body)
             {
                 IsAsync = isAsync,

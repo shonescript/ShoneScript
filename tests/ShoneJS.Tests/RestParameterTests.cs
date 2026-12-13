@@ -110,7 +110,6 @@ public sealed class RestParameterTests
     [InlineData("function f(...a){'other';'use strict';}")]
     [InlineData("const f=async(...a)=>{'use strict';};")]
     [InlineData("const o={get value(...a){}};")]
-    [InlineData("function f(...[a]){}")]
     public void RejectsInvalidOrUnsupportedRestParameters(string source) =>
         Assert.Throws<JsSyntaxException>(() => new JsEngine().ParseScript(source));
 

@@ -76,6 +76,23 @@ internal sealed class PrimitiveBuiltins
         }
     }
 
+    internal JsObject ToObject(JsValue value, JsObject objectPrototype)
+    {
+        if (value.Data is JsObject obj) return obj;
+        if (AbstractOperations.IsNullish(value)) throw JsException.TypeError("Cannot convert null or undefined to object");
+        if (value.Type == JsType.Number) return new NumberObject(value.ToNumber(), _numberPrototype);
+        var prototype = value.Type == JsType.String ? _stringPrototype : objectPrototype;
+        var boxed = new JsObject { Prototype = prototype };
+        if (value.Data is string text)
+        {
+            boxed.DefineOwnProperty("length", PropertyDescriptor.Data(JsValue.From((double)text.Length), writable: false));
+            for (var i = 0; i < text.Length; i++)
+                boxed.DefineOwnProperty(i.ToString(CultureInfo.InvariantCulture),
+                    PropertyDescriptor.Data(JsValue.From(text[i].ToString()), writable: false, enumerable: true));
+        }
+        return boxed;
+    }
+
     internal JsValue GetProperty(JsValue receiver, string key)
     {
         if (receiver.Type == JsType.Number) return _numberPrototype.Get(key, receiver);
