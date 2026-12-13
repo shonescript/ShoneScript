@@ -108,6 +108,7 @@ public sealed partial class Parser
         var saved = _index;
         var savedPending = _pendingTypeClosers;
         List<ArrowParameter> parameters = [];
+        int? restParameterIndex = null;
         List<Token> names = [];
         List<TypeParameter> typeParameters = [];
         TypeNode? returnType = null;
@@ -128,11 +129,19 @@ public sealed partial class Parser
                 Need(TokenKind.LeftParen);
                 while (Current.Kind != TokenKind.RightParen)
                 {
+                    var isRest = Match(TokenKind.Ellipsis);
+                    if (isRest) restParameterIndex = parameters.Count;
                     var parameter = Need(TokenKind.Identifier);
                     names.Add(parameter);
-                    if (typeScript) Match(TokenKind.Question);
+                    if (typeScript && !isRest) Match(TokenKind.Question);
                     var type = typeScript && Match(TokenKind.Colon) ? ParseType() : null;
                     parameters.Add(new ArrowParameter(parameter.Text, type));
+                    if (isRest)
+                    {
+                        if (Current.Kind != TokenKind.RightParen)
+                            throw Error("Rest parameter must be last and cannot have an initializer or trailing comma", Current);
+                        break;
+                    }
                     if (!Match(TokenKind.Comma)) break;
                 }
                 Need(TokenKind.RightParen);
@@ -148,12 +157,12 @@ public sealed partial class Parser
             return false;
         }
         finally { EndSpeculation(previousRewind); }
-        arrow = ParseArrowBody(parameters, names, returnType, start.Start, isAsync) with { TypeParameters = typeParameters };
+        arrow = ParseArrowBody(parameters, names, returnType, start.Start, isAsync, restParameterIndex) with { TypeParameters = typeParameters };
         return true;
     }
 
     private ArrowFunctionExpr ParseArrowBody(IReadOnlyList<ArrowParameter> parameters, List<Token> names,
-        TypeNode? returnType, SourcePosition start, bool isAsync)
+        TypeNode? returnType, SourcePosition start, bool isAsync, int? restParameterIndex = null)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var name in names)
@@ -164,8 +173,14 @@ public sealed partial class Parser
         }
         if (Current.Kind == TokenKind.LeftBrace)
         {
-            var body = FunctionBody(null, names, isAsync);
-            return new ArrowFunctionExpr(parameters, null, body) { IsAsync = isAsync, ReturnType = returnType, Span = new(start, body.Span.End) };
+            var body = FunctionBody(null, names, isAsync, restParameterIndex);
+            return new ArrowFunctionExpr(parameters, null, body)
+            {
+                IsAsync = isAsync,
+                RestParameterIndex = restParameterIndex,
+                ReturnType = returnType,
+                Span = new(start, body.Span.End)
+            };
         }
         var previousAsync = _asyncFunction;
         _asyncFunction = isAsync;
@@ -173,7 +188,13 @@ public sealed partial class Parser
         try
         {
             var expression = Expression(1);
-            return new ArrowFunctionExpr(parameters, expression, null) { IsAsync = isAsync, ReturnType = returnType, Span = new(start, expression.Span.End) };
+            return new ArrowFunctionExpr(parameters, expression, null)
+            {
+                IsAsync = isAsync,
+                RestParameterIndex = restParameterIndex,
+                ReturnType = returnType,
+                Span = new(start, expression.Span.End)
+            };
         }
         finally { _functionDepth--; _asyncFunction = previousAsync; }
     }

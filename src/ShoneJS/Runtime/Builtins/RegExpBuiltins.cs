@@ -15,6 +15,8 @@ internal sealed class RegExpBuiltins
     private const string SupportedFlags = "gimsuydv";
     private const string LineTerminators = @"\r\n\u2028\u2029";
     private const string WhiteSpace = @"\x09-\x0D\x20\xA0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF";
+    // The UTF-16 complement of WhiteSpace can be unioned inside either kind of character class.
+    private const string NonWhiteSpace = @"\u0000-\u0008\u000E-\u001F\u0021-\u009F\u00A1-\u167F\u1681-\u1FFF\u200B-\u2027\u202A-\u202E\u2030-\u205E\u2060-\u2FFF\u3001-\uFEFE\uFF00-\uFFFF";
     private static readonly TimeSpan MatchTimeout = TimeSpan.FromMilliseconds(25);
     private static readonly TimeSpan ScanTimeout = TimeSpan.FromMilliseconds(100);
 
@@ -174,18 +176,24 @@ internal sealed class RegExpBuiltins
         // the Unicode-property syntax used by modern feature probes.
         if (flags.Contains('u') && !pattern.Contains(@"\p{", StringComparison.Ordinal) && !pattern.Contains(@"\P{", StringComparison.Ordinal))
             throw Invalid("invalid or unsupported flags (supported flags: gimsy)");
+        var captureCount = CountCaptures(pattern, out var hasNamedCapture, out var unsafeRepeatedCapture);
+        var hasNumericReference = Regex.IsMatch(pattern, @"(?<!\\)(?:\\\\)*\\[1-9]");
+        if (hasNumericReference && (hasNamedCapture || unsafeRepeatedCapture))
+            throw Invalid("numeric references with named or nested repeated captures are not supported");
+        if ((flags.Contains('u') || flags.Contains('v')) && HasInvalidUnicodeDecimalEscape(pattern, captureCount))
+            throw Invalid("invalid decimal escape in Unicode pattern");
         var canonical = new string(SupportedFlags.Where(flags.Contains).ToArray());
         var options = RegexOptions.CultureInvariant;
         if (flags.Contains('i')) options |= RegexOptions.IgnoreCase;
         try
         {
-            var translated = Translate(pattern, flags);
+            var translated = Translate(pattern, flags, captureCount);
             if (flags.Contains('y')) translated = $@"\G(?:{translated})";
             return new Definition(pattern, canonical, new Regex(translated, options, MatchTimeout));
         }
         catch (Exception error) when (error is RegexParseException or ArgumentException)
         {
-            if (!IsModernSyntax(pattern, flags)) throw Invalid("invalid regular expression pattern");
+            if (hasNumericReference || !IsModernSyntax(pattern, flags)) throw Invalid("invalid regular expression pattern");
             // Keep syntax feature detection compatible even when a newer RegExp
             // construct (notably v-set subtraction) has no safe .NET equivalent.
             return new Definition(pattern, canonical, new Regex("(?!)", options, MatchTimeout));
@@ -198,8 +206,60 @@ internal sealed class RegExpBuiltins
         flags.Contains('d') || flags.Contains('v') || pattern.Contains(@"\p{", StringComparison.Ordinal) ||
         pattern.Contains(@"\P{", StringComparison.Ordinal) || pattern.Contains("(?<", StringComparison.Ordinal);
 
+    private static int CountCaptures(string pattern, out bool hasNamedCapture, out bool unsafeRepeatedCapture)
+    {
+        var captures = 0;
+        hasNamedCapture = false;
+        unsafeRepeatedCapture = false;
+        var inClass = false;
+        var groups = new Stack<(int Captures, bool Capturing, int Start)>();
+        for (var i = 0; i < pattern.Length; i++)
+        {
+            if (pattern[i] == '\\') { i++; continue; }
+            if (pattern[i] == '[') inClass = true;
+            if (pattern[i] == ']') inClass = false;
+            if (inClass) continue;
+            if (pattern[i] == '(')
+            {
+                var named = i + 3 < pattern.Length && pattern[i + 1] == '?' && pattern[i + 2] == '<' && pattern[i + 3] is not ('=' or '!');
+                var capturing = i + 1 == pattern.Length || pattern[i + 1] != '?' || named;
+                hasNamedCapture |= named;
+                groups.Push((captures, capturing, i));
+                if (capturing && ++captures > MaximumCaptures) throw Invalid("capture count limit exceeded");
+            }
+            else if (pattern[i] == ')' && groups.TryPop(out var group) && i + 1 < pattern.Length && pattern[i + 1] is '*' or '+' or '{')
+            {
+                var nestedCaptures = captures - group.Captures - (group.Capturing ? 1 : 0);
+                // .NET retains captures from previous repetitions. Reject the combinations
+                // where that would make a JavaScript reference observe a stale capture.
+                var hasReference = Regex.IsMatch(pattern[group.Start..i], @"(?<!\\)(?:\\\\)*\\[1-9]");
+                unsafeRepeatedCapture |= nestedCaptures > 0 || group.Capturing && hasReference;
+            }
+        }
+        return captures;
+    }
+
+    private static bool HasInvalidUnicodeDecimalEscape(string pattern, int captures)
+    {
+        var inClass = false;
+        for (var i = 0; i < pattern.Length; i++)
+        {
+            if (pattern[i] == '[') inClass = true;
+            else if (pattern[i] == ']') inClass = false;
+            else if (pattern[i] == '\\' && ++i < pattern.Length && char.IsAsciiDigit(pattern[i]))
+            {
+                var start = i;
+                while (i + 1 < pattern.Length && char.IsAsciiDigit(pattern[i + 1])) i++;
+                var digits = pattern.AsSpan(start, i - start + 1);
+                if (digits.SequenceEqual("0")) continue;
+                if (inClass || digits[0] == '0' || !int.TryParse(digits, out var number) || number > captures) return true;
+            }
+        }
+        return false;
+    }
+
     // Keep JavaScript anchors, whitespace and identity escapes independent of their .NET meanings.
-    private static string Translate(string pattern, string flags)
+    private static string Translate(string pattern, string flags, int captureCount)
     {
         var translated = new StringBuilder(pattern.Length);
         var inClass = false;
@@ -215,7 +275,7 @@ internal sealed class RegExpBuiltins
                 {
                     case 's': translated.Append(inClass ? WhiteSpace : $"[{WhiteSpace}]"); break;
                     case 'S' when !inClass: translated.Append($"[^{WhiteSpace}]"); break;
-                    case 'S': throw Invalid(@"\S in a character class is not supported");
+                    case 'S': translated.Append(NonWhiteSpace); break;
                     case 'x' or 'u':
                         var digits = escaped == 'x' ? 2 : 4;
                         if (i + digits >= pattern.Length || !pattern.AsSpan(i + 1, digits).ToArray().All(Uri.IsHexDigit))
@@ -228,7 +288,25 @@ internal sealed class RegExpBuiltins
                         translated.Append(@"\c").Append(pattern[++i]);
                         break;
                     case '0' when i + 1 == pattern.Length || !char.IsAsciiDigit(pattern[i + 1]): translated.Append(@"\u0000"); break;
-                    case >= '0' and <= '9': throw Invalid("backreferences and legacy octal escapes are not supported");
+                    case >= '0' and <= '9':
+                        var decimalEnd = i;
+                        while (decimalEnd + 1 < pattern.Length && char.IsAsciiDigit(pattern[decimalEnd + 1])) decimalEnd++;
+                        if (!inClass && escaped != '0' && int.TryParse(pattern.AsSpan(i, decimalEnd - i + 1), out var reference) && reference <= captureCount)
+                        {
+                            // JavaScript treats forward and nonparticipating captures as empty.
+                            translated.Append($"(?({reference})\\k<{reference}>|)");
+                            i = decimalEnd;
+                        }
+                        else if (escaped <= '7')
+                        {
+                            var octal = escaped - '0';
+                            var remaining = escaped <= '3' ? 2 : 1;
+                            while (remaining-- > 0 && i + 1 < pattern.Length && pattern[i + 1] is >= '0' and <= '7')
+                                octal = octal * 8 + pattern[++i] - '0';
+                            translated.Append(@"\u").Append(octal.ToString("x4", CultureInfo.InvariantCulture));
+                        }
+                        else translated.Append(escaped);
+                        break;
                     case 'k' when i + 1 < pattern.Length && pattern[i + 1] == '<': throw Invalid("named backreferences are not supported");
                     case 'p' or 'P': translated.Append('\\').Append(escaped); break;
                     case 'B' when inClass: translated.Append('B'); break;

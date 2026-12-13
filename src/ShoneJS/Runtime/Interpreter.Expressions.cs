@@ -35,7 +35,7 @@ public sealed partial class Interpreter
         TemplateExpr template => Interpolate(template),
         TaggedTemplateExpr tagged => TaggedTemplate(tagged),
         SpreadExpr spread => Eval(spread.Value),
-        SyntaxOnlyExpr => JsValue.Null,
+        SyntaxOnlyExpr syntaxOnly => EvalSyntaxOnly(syntaxOnly),
         UnaryExpr unary => Unary(unary),
         BinaryExpr binary => Binary(binary),
         AssignExpr assignment => Assign(assignment.Target, assignment.Value),
@@ -43,9 +43,12 @@ public sealed partial class Interpreter
         UpdateExpr update => Update(update),
         CallExpr call => Call(call.Target, call.Arguments),
         NewExpr call => Construct(call),
-        FunctionExpr function => MakeFunction(function.Parameters, function.Body, _env, function.Name, function.IsMethod, isAsync: function.IsAsync),
+        FunctionExpr function => MakeFunction(function.Parameters, function.Body, _env, function.Name, function.IsMethod,
+            isAsync: function.IsAsync, restParameterIndex: function.RestParameterIndex,
+            firstDefaultParameterIndex: function.FirstDefaultParameterIndex),
         ArrowFunctionExpr arrow => MakeFunction(arrow.Parameters.Select(parameter => parameter.Name).ToList(), arrow.BlockBody,
-            _env, lexicalThis: _this, expressionBody: arrow.ExpressionBody, isAsync: arrow.IsAsync),
+            _env, lexicalThis: _this, expressionBody: arrow.ExpressionBody, isAsync: arrow.IsAsync,
+            restParameterIndex: arrow.RestParameterIndex),
         ArrayExpr array => MakeArray(array),
         ObjectExpr obj => MakeObject(obj),
         ConditionalExpr condition => Eval(condition.Test).ToBoolean() ? Eval(condition.Then) : Eval(condition.Else),
@@ -54,6 +57,12 @@ public sealed partial class Interpreter
         SatisfiesExpr satisfies => Eval(satisfies.Expression),
         NonNullExpr assertion => Eval(assertion.Expression),
         _ => throw new NotSupportedException($"Unsupported expression {expression.GetType().Name}")
+    };
+
+    private static JsValue EvalSyntaxOnly(SyntaxOnlyExpr expression) => expression.Kind switch
+    {
+        "dynamic-import" => throw JsException.TypeError("Dynamic import is not supported"),
+        _ => JsValue.Null
     };
 
     private JsValue Interpolate(TemplateExpr template)

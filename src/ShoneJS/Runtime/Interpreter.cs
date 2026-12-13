@@ -379,7 +379,8 @@ public sealed partial class Interpreter
 
         foreach (var function in functionDeclarations)
         {
-            var value = MakeFunction(function.Parameters, function.Body, scope, isAsync: function.IsAsync);
+            var value = MakeFunction(function.Parameters, function.Body, scope, isAsync: function.IsAsync,
+                restParameterIndex: function.RestParameterIndex, firstDefaultParameterIndex: function.FirstDefaultParameterIndex);
             var target = functionScope ? _varEnv : scope;
             if (target.HasOwn(function.Name)) WriteBinding(target, function.Name, value);
             else if (functionScope) DeclareVar(target, function.Name, value);
@@ -611,7 +612,8 @@ public sealed partial class Interpreter
     }
 
     private JsValue MakeFunction(List<string> parameters, BlockStmt? body, EnvironmentRecord closure, string? name = null,
-        bool isMethod = false, JsValue? lexicalThis = null, Expr? expressionBody = null, bool isAsync = false)
+        bool isMethod = false, JsValue? lexicalThis = null, Expr? expressionBody = null, bool isAsync = false,
+        int? restParameterIndex = null, int? firstDefaultParameterIndex = null)
     {
         if (name is not null) closure = new EnvironmentRecord(closure);
         var strict = _strict || body?.IsStrict == true;
@@ -630,8 +632,8 @@ public sealed partial class Interpreter
             _this = lexicalThis ?? (!strict && AbstractOperations.IsNullish(receiver) ? JsValue.From(_globalObject) : receiver);
             try
             {
-                if (isAsync) return StartAsync(() => InvokeAsyncFunction(parameters, arguments, body, expressionBody));
-                BindParameters(parameters, arguments);
+                if (isAsync) return StartAsync(() => InvokeAsyncFunction(parameters, arguments, body, expressionBody, restParameterIndex));
+                BindParameters(parameters, arguments, restParameterIndex);
                 if (expressionBody is not null) return Eval(expressionBody);
                 PrepareScope(body!.Body, _env, functionScope: true, parameterScope: _varEnv);
                 return FunctionCompletionValue(ExecuteList(body.Body));
@@ -641,7 +643,10 @@ public sealed partial class Interpreter
                 RestoreContext(previous);
                 _callDepth--;
             }
-        }), parameters.Count) { DefaultConstructionPrototype = constructible ? _objectPrototype : null };
+        }), Math.Min(firstDefaultParameterIndex ?? parameters.Count, restParameterIndex ?? parameters.Count))
+        {
+            DefaultConstructionPrototype = constructible ? _objectPrototype : null
+        };
         function.Prototype = _objectPrototype;
         if (constructible)
         {
@@ -658,12 +663,22 @@ public sealed partial class Interpreter
         return functionValue;
     }
 
-    private void BindParameters(List<string> parameters, JsValue[] arguments)
+    private void BindParameters(List<string> parameters, JsValue[] arguments, int? restParameterIndex)
     {
         for (var i = 0; i < parameters.Count; i++)
         {
             ConsumeStep();
             var value = i < arguments.Length ? arguments[i] : JsValue.Undefined;
+            if (i == restParameterIndex)
+            {
+                var rest = new JsArray { Prototype = _arrayPrototype };
+                for (var argumentIndex = i; argumentIndex < arguments.Length; argumentIndex++)
+                {
+                    ConsumeStep();
+                    rest.Add(arguments[argumentIndex]);
+                }
+                value = JsValue.From(rest);
+            }
             if (_varEnv.HasOwn(parameters[i])) _varEnv.Set(parameters[i], value);
             else _varEnv.Declare(parameters[i], value);
         }

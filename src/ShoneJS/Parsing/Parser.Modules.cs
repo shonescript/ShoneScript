@@ -38,7 +38,7 @@ public sealed partial class Parser
         var requested = new HashSet<string>(StringComparer.Ordinal);
         while (Current.Kind != TokenKind.End)
         {
-            if (Contextual("import") && PeekToken(1).Kind != TokenKind.Dot)
+            if (Contextual("import") && PeekToken(1).Kind is not (TokenKind.Dot or TokenKind.LeftParen))
             {
                 Take();
                 ImportDeclaration(imports);

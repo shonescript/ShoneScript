@@ -27,6 +27,8 @@ public sealed record SyntaxOnlyStmt(string Kind, string? Name = null) : Stmt;
 public sealed record FunctionStmt(string Name, List<string> Parameters, BlockStmt Body) : Stmt
 {
     public bool IsAsync { get; init; }
+    public int? RestParameterIndex { get; init; }
+    public int? FirstDefaultParameterIndex { get; init; }
     public IReadOnlyList<TypeNode?> ParameterTypes { get; init; } = [];
     public IReadOnlyList<TypeParameter> TypeParameters { get; init; } = [];
     public TypeNode? ReturnType { get; init; }
@@ -90,12 +92,15 @@ public sealed record ArrowParameter(string Name, TypeNode? Type = null);
 public sealed record ArrowFunctionExpr(IReadOnlyList<ArrowParameter> Parameters, Expr? ExpressionBody, BlockStmt? BlockBody) : Expr
 {
     public bool IsAsync { get; init; }
+    public int? RestParameterIndex { get; init; }
     public IReadOnlyList<TypeParameter> TypeParameters { get; init; } = [];
     public TypeNode? ReturnType { get; init; }
 }
 public sealed record FunctionExpr(List<string> Parameters, BlockStmt Body) : Expr
 {
     public bool IsAsync { get; init; }
+    public int? RestParameterIndex { get; init; }
+    public int? FirstDefaultParameterIndex { get; init; }
     public string? Name { get; init; }
     public bool IsMethod { get; init; }
     public IReadOnlyList<TypeNode?> ParameterTypes { get; init; } = [];

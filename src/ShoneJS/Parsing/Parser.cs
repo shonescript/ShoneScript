@@ -25,6 +25,8 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
     private bool AllowAwait => _asyncFunction || goal == ParseGoal.Module && _functionDepth == 0;
     private int _pendingTypeClosers;
     private List<TypeNode?> _lastParameterTypes = [];
+    private int? _lastRestParameterIndex;
+    private int? _lastFirstDefaultParameterIndex;
     private bool _strict = forceStrict || goal == ParseGoal.Module;
 
     public bool IsStrict => _strict;
@@ -100,7 +102,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
 
     // Directive prologues must be handled before ordinary statements so "use strict"
     // can affect validation of the rest of the containing scope.
-    private List<Stmt> StatementList(TokenKind end, bool directives = false)
+    private List<Stmt> StatementList(TokenKind end, bool directives = false, bool rejectStrictDirective = false)
     {
         var statements = new List<Stmt>();
         var functionsAreLexical = end == TokenKind.End ? goal == ParseGoal.Module : !directives;
@@ -120,6 +122,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             directiveTokens.Add(start);
             if (start.Raw is "'use strict'" or "\"use strict\"")
             {
+                if (rejectStrictDirective) throw Error("use strict directive is forbidden with rest parameters", start);
                 _strict = true;
                 foreach (var token in directiveTokens) ValidateString(token);
                 directiveTokens.Clear();
@@ -241,10 +244,10 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         return statement with { Span = SpanFrom(start.Start) };
     }
 
-    private BlockStmt Block(bool directives = false)
+    private BlockStmt Block(bool directives = false, bool rejectStrictDirective = false)
     {
         var start = Need(TokenKind.LeftBrace);
-        var body = StatementList(TokenKind.RightBrace, directives);
+        var body = StatementList(TokenKind.RightBrace, directives, rejectStrictDirective);
         Need(TokenKind.RightBrace);
         return new BlockStmt(body) { Span = SpanFrom(start.Start), IsStrict = _strict };
     }
@@ -283,15 +286,19 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
     {
         Need(TokenKind.LeftParen);
         var parameters = new List<Token>();
-        _lastParameterTypes = [];
+        List<TypeNode?> parameterTypes = [];
+        int? restParameterIndex = null;
+        int? firstDefaultParameterIndex = null;
         while (Current.Kind != TokenKind.RightParen)
         {
             if (Match(TokenKind.Ellipsis))
             {
+                restParameterIndex = parameters.Count;
                 parameters.Add(Need(TokenKind.Identifier));
-                _lastParameterTypes.Add(null);
-                if (Current.Kind != TokenKind.RightParen) Need(TokenKind.Comma);
-                continue;
+                parameterTypes.Add(typeScript && Match(TokenKind.Colon) ? ParseType() : null);
+                if (Current.Kind != TokenKind.RightParen)
+                    throw Error("Rest parameter must be last and cannot have an initializer or trailing comma", Current);
+                break;
             }
             if (Current.Kind is TokenKind.LeftBracket or TokenKind.LeftBrace)
             {
@@ -301,11 +308,18 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             }
             else parameters.Add(Need(TokenKind.Identifier));
             Match(TokenKind.Question);
-            _lastParameterTypes.Add(typeScript && Match(TokenKind.Colon) ? ParseType() : null);
-            if (Match(TokenKind.Equal)) _ = Expression(1);
+            parameterTypes.Add(typeScript && Match(TokenKind.Colon) ? ParseType() : null);
+            if (Match(TokenKind.Equal))
+            {
+                firstDefaultParameterIndex ??= parameters.Count - 1;
+                _ = ExpressionWithIn(1);
+            }
             if (!Match(TokenKind.Comma)) break;
         }
         Need(TokenKind.RightParen);
+        _lastParameterTypes = parameterTypes;
+        _lastRestParameterIndex = restParameterIndex;
+        _lastFirstDefaultParameterIndex = firstDefaultParameterIndex;
         return parameters;
     }
 
@@ -322,9 +336,23 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
 
     private SyntaxOnlyStmt ClassDeclaration()
     {
+        var outerStrict = _strict;
+        _strict = true;
+        try { return ClassBody(); }
+        finally { _strict = outerStrict; }
+    }
+
+    private SyntaxOnlyStmt ClassBody()
+    {
         var start = Need(TokenKind.Class);
         string? name = null;
-        if (Current.Kind == TokenKind.Identifier) name = Take().Text;
+        if (Current.Kind == TokenKind.Identifier && Current.Text != "extends")
+        {
+            var binding = Take();
+            ValidateBinding(binding);
+            name = binding.Text;
+        }
+        if (name is null) throw Error("Class declaration requires a name", Current);
         if (Current.Kind == TokenKind.Identifier && Current.Text == "extends")
         {
             Take();
@@ -348,7 +376,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             if (Current.Kind == TokenKind.LeftParen)
             {
                 var parameters = Parameters();
-                _ = FunctionBody(null, parameters);
+                _ = FunctionBody(null, parameters, restParameterIndex: _lastRestParameterIndex);
             }
             else if (Match(TokenKind.Equal))
             {
@@ -391,10 +419,14 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         var typeParameters = typeScript && Current.Kind == TokenKind.Less ? ParseTypeParameters() : [];
         var parameters = Parameters();
         var parameterTypes = _lastParameterTypes.ToArray();
+        var restParameterIndex = _lastRestParameterIndex;
+        var firstDefaultParameterIndex = _lastFirstDefaultParameterIndex;
         var returnType = typeScript && Match(TokenKind.Colon) ? ParseType() : null;
-        return new FunctionStmt(name?.Text ?? anonymousName!, parameters.Select(token => token.Text).ToList(), FunctionBody(name, parameters, isAsync))
+        return new FunctionStmt(name?.Text ?? anonymousName!, parameters.Select(token => token.Text).ToList(), FunctionBody(name, parameters, isAsync, restParameterIndex))
         {
             IsAsync = isAsync,
+            RestParameterIndex = restParameterIndex,
+            FirstDefaultParameterIndex = firstDefaultParameterIndex,
             ParameterTypes = parameterTypes,
             TypeParameters = typeParameters,
             ReturnType = returnType,
@@ -402,10 +434,12 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         };
     }
 
-    private BlockStmt FunctionBody(Token? name, List<Token> parameters, bool isAsync = false)
+    private BlockStmt FunctionBody(Token? name, List<Token> parameters, bool isAsync = false, int? restParameterIndex = null)
     {
         var outerAsync = _asyncFunction;
         _asyncFunction = isAsync;
+        var outerAllowIn = _allowIn;
+        _allowIn = true;
         var outerStrict = _strict;
         var outerLoopDepth = _loopDepth;
         var outerSwitchDepth = _switchDepth;
@@ -413,7 +447,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         _functionDepth++;
         try
         {
-            var body = Block(directives: true);
+            var body = Block(directives: true, rejectStrictDirective: restParameterIndex.HasValue);
             if (name.HasValue) ValidateBinding(name.Value);
             var lexicalNames = DirectDeclarations(body.Body)
                 .Where(declaration => declaration.Kind != TokenKind.Var)
@@ -424,7 +458,8 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             {
                 ValidateBinding(parameter);
                 if (lexicalNames.Contains(parameter.Text)) throw Error("Parameter conflicts with a lexical declaration", parameter);
-                if (_strict && !names.Add(parameter.Text)) throw Error("Duplicate parameter in strict mode", parameter);
+                if ((_strict || restParameterIndex.HasValue) && !names.Add(parameter.Text))
+                    throw Error("Duplicate parameter in strict or non-simple parameter list", parameter);
             }
             return body;
         }
@@ -432,6 +467,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         {
             _strict = outerStrict;
             _asyncFunction = outerAsync;
+            _allowIn = outerAllowIn;
             _loopDepth = outerLoopDepth;
             _switchDepth = outerSwitchDepth;
             _functionDepth--;
@@ -485,7 +521,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
                     throw Error("Invalid for-in/of declaration", delimiter);
             }
             else ValidateTarget(((ExprStmt)init).Expression, delimiter);
-            _ = Expression(1);
+            _ = Expression(delimiter.Kind == TokenKind.In ? 0 : 1);
             Need(TokenKind.RightParen);
             _ = LoopBody();
             return new SyntaxOnlyStmt(delimiter.Kind == TokenKind.In ? "for-in" : "for-of");
@@ -644,7 +680,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             }
             if (minPrecedence <= 2 && Match(TokenKind.Question))
             {
-                var then = Expression(1);
+                var then = ExpressionWithIn(1);
                 Need(TokenKind.Colon);
                 left = new ConditionalExpr(left, then, Expression(1)) { Span = SpanFrom(left.Span.Start) };
                 continue;
@@ -700,7 +736,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             TokenKind.Identifier when token.Text == "import" && Current.Kind == TokenKind.LeftParen => DynamicImport(),
             TokenKind.Identifier or TokenKind.Undefined => Identifier(token),
             TokenKind.Hash => PrivateNameExpression(token),
-            TokenKind.Class => new SyntaxOnlyExpr("class-expression"),
+            TokenKind.Class => throw Error("Class expressions are not supported", token),
             TokenKind.This => new ThisExpr(),
             TokenKind.Bang or TokenKind.Minus or TokenKind.Plus or TokenKind.Typeof or TokenKind.Void or TokenKind.Delete or TokenKind.Tilde => Unary(token),
             TokenKind.PlusPlus or TokenKind.MinusMinus => PrefixUpdate(token),
@@ -717,7 +753,10 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
 
     private Expr DynamicImport()
     {
-        _ = Arguments();
+        var start = Current;
+        var arguments = Arguments();
+        if (arguments.Count is < 1 or > 2 || arguments.Any(argument => argument is SpreadExpr))
+            throw Error("Invalid dynamic import arguments", start);
         return new SyntaxOnlyExpr("dynamic-import");
     }
 
@@ -769,7 +808,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         {
             do
             {
-                expressions.Add(Expression());
+                expressions.Add(ExpressionWithIn());
                 if (Current.Kind is not (TokenKind.TemplateMiddle or TokenKind.TemplateTail))
                     throw Error("Expected end of template substitution", Current);
                 var part = Take();
@@ -791,9 +830,17 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         return Group();
     }
 
+    private Expr ExpressionWithIn(int minPrecedence = 0)
+    {
+        var outerAllowIn = _allowIn;
+        _allowIn = true;
+        try { return Expression(minPrecedence); }
+        finally { _allowIn = outerAllowIn; }
+    }
+
     private Expr Group()
     {
-        var expression = Expression();
+        var expression = ExpressionWithIn();
         Need(TokenKind.RightParen);
         return expression with { IsParenthesized = true };
     }
@@ -808,7 +855,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
                 elements.Add(new ArrayHoleExpr { Span = Previous.Span });
                 continue;
             }
-            elements.Add(Match(TokenKind.Ellipsis) ? new SpreadExpr(Expression(1)) : Expression(1));
+            elements.Add(Match(TokenKind.Ellipsis) ? new SpreadExpr(ExpressionWithIn(1)) : ExpressionWithIn(1));
             if (!Match(TokenKind.Comma)) break;
         }
         Need(TokenKind.RightBracket);
@@ -826,7 +873,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         List<Expr> expressions = [];
         while (Current.Kind != end)
         {
-            expressions.Add(Match(TokenKind.Ellipsis) ? new SpreadExpr(Expression(1)) : Expression(1));
+            expressions.Add(Match(TokenKind.Ellipsis) ? new SpreadExpr(ExpressionWithIn(1)) : ExpressionWithIn(1));
             if (!Match(TokenKind.Comma)) break;
         }
         Need(end);
@@ -855,7 +902,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             Expr name;
             if (computed)
             {
-                name = Expression(1);
+                name = ExpressionWithIn();
                 Need(TokenKind.RightBracket);
             }
             else if (key.Kind == TokenKind.String) name = StringLiteral(key) with { Span = key.Span };
@@ -872,23 +919,29 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
                     hasProto = true;
                     kind = ObjectPropertyKind.Prototype;
                 }
-                value = Expression(1);
+                value = ExpressionWithIn(1);
             }
             else if (Current.Kind == TokenKind.LeftParen || typeScript && Current.Kind == TokenKind.Less)
             {
                 var typeParameters = typeScript && Current.Kind == TokenKind.Less ? ParseTypeParameters() : [];
                 var parameters = Parameters();
                 var parameterTypes = _lastParameterTypes.ToArray();
+                var restParameterIndex = _lastRestParameterIndex;
+                var firstDefaultParameterIndex = _lastFirstDefaultParameterIndex;
                 var returnType = typeScript && Match(TokenKind.Colon) ? ParseType() : null;
                 if (kind == ObjectPropertyKind.Getter && parameters.Count != 0 || kind == ObjectPropertyKind.Setter && parameters.Count != 1)
                     throw Error("Invalid accessor parameter count", start);
-                var body = FunctionBody(null, parameters, isAsyncMethod);
+                if (kind == ObjectPropertyKind.Setter && restParameterIndex.HasValue)
+                    throw Error("Setter cannot have a rest parameter", start);
+                var body = FunctionBody(null, parameters, isAsyncMethod, restParameterIndex);
                 if (parameters.Select(parameter => parameter.Text).Distinct(StringComparer.Ordinal).Count() != parameters.Count)
                     throw Error("Duplicate method parameters", key);
                 value = new FunctionExpr(parameters.Select(parameter => parameter.Text).ToList(), body)
                 {
                     IsMethod = true,
                     IsAsync = isAsyncMethod,
+                    RestParameterIndex = restParameterIndex,
+                    FirstDefaultParameterIndex = firstDefaultParameterIndex,
                     ParameterTypes = parameterTypes,
                     TypeParameters = typeParameters,
                     ReturnType = returnType,
@@ -919,10 +972,14 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         var typeParameters = typeScript && Current.Kind == TokenKind.Less ? ParseTypeParameters() : [];
         var parameters = Parameters();
         var parameterTypes = _lastParameterTypes.ToArray();
+        var restParameterIndex = _lastRestParameterIndex;
+        var firstDefaultParameterIndex = _lastFirstDefaultParameterIndex;
         var returnType = typeScript && Match(TokenKind.Colon) ? ParseType() : null;
-        return new FunctionExpr(parameters.Select(token => token.Text).ToList(), FunctionBody(name, parameters, isAsync))
+        return new FunctionExpr(parameters.Select(token => token.Text).ToList(), FunctionBody(name, parameters, isAsync, restParameterIndex))
         {
             IsAsync = isAsync,
+            RestParameterIndex = restParameterIndex,
+            FirstDefaultParameterIndex = firstDefaultParameterIndex,
             Name = name?.Text,
             ParameterTypes = parameterTypes,
             TypeParameters = typeParameters,
@@ -932,6 +989,8 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
 
     private NewExpr NewExpression()
     {
+        if (Current.Kind == TokenKind.Identifier && Current.Text == "import" && PeekToken(1).Kind == TokenKind.LeftParen)
+            throw Error("Dynamic import cannot be a constructor target", Current);
         var target = Primary();
         while (TryMember(target, out var member)) target = member;
         if (Current.Kind == TokenKind.OptionalChain) throw Error("Optional chain cannot be a constructor target", Current);
@@ -947,7 +1006,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             if (Current.Kind == TokenKind.LeftParen) segments.Add(new ChainCall(Arguments(), optional));
             else if (Match(TokenKind.LeftBracket))
             {
-                var key = Expression();
+                var key = ExpressionWithIn();
                 Need(TokenKind.RightBracket);
                 segments.Add(new ChainMember(key, optional));
             }
@@ -975,7 +1034,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         if (Match(TokenKind.Dot)) key = PropertyName();
         else if (Match(TokenKind.LeftBracket))
         {
-            key = Expression();
+            key = ExpressionWithIn();
             Need(TokenKind.RightBracket);
         }
         else

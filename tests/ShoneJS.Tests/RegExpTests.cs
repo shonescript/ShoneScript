@@ -46,7 +46,7 @@ public class RegExpTests
     [InlineData("/a/gg")]
     [InlineData("/a/u")]
     [InlineData("/(?i:a)/")]
-    [InlineData("/(a)\\1/")]
+    [InlineData("/(a)\\1**/")]
     [InlineData("/(/")]
     public void LiteralInvalidityIsAnEarlyError(string expression)
     {
