@@ -86,6 +86,7 @@ public sealed record TemplateExpr(IReadOnlyList<TemplateElement> Quasis, IReadOn
 }
 public sealed record IdentifierExpr(string Name) : Expr;
 public sealed record ThisExpr : Expr;
+public sealed record PrivateNameExpr(string Name) : Expr;
 public sealed record SuperExpr : Expr;
 public sealed record SuperCallExpr(IReadOnlyList<Expr> Arguments) : Expr;
 public sealed record SuperMemberExpr(Expr Key) : Expr;
@@ -121,7 +122,7 @@ public sealed record ArrowFunctionExpr(IReadOnlyList<ArrowParameter> Parameters,
 }
 public sealed record ClassExpr(string? Name, Expr? SuperClass, IReadOnlyList<ClassElement> Elements) : Expr;
 public sealed record ClassElement(Expr Key, FunctionExpr? Method, Expr? Initializer, bool IsStatic, bool IsConstructor,
-    ObjectPropertyKind AccessorKind = ObjectPropertyKind.Data);
+    ObjectPropertyKind AccessorKind = ObjectPropertyKind.Data, bool IsPrivate = false);
 public sealed record FunctionExpr(List<string> Parameters, BlockStmt Body) : Expr
 {
     public bool IsAsync { get; init; }

@@ -10,6 +10,7 @@ namespace ShoneJs.Runtime;
 public class JsObject
 {
     private readonly OrderedDictionary<string, PropertyDescriptor> _properties = new(StringComparer.Ordinal);
+    private Dictionary<PrivateNameSlot, JsValue>? _privateElements;
     private JsObject? _prototype;
     private bool _isExtensible = true;
 
@@ -133,6 +134,20 @@ public class JsObject
 
     public bool HasOwn(string key) => GetOwnProperty(key) is not null;
 
+    internal bool HasPrivate(PrivateNameSlot name) => _privateElements?.ContainsKey(name) == true;
+
+    internal JsValue GetPrivate(PrivateNameSlot name) =>
+        _privateElements?.TryGetValue(name, out var value) == true ? value : throw JsException.TypeError($"Cannot read private member '#{name.Name}' from an object whose class did not declare it");
+
+    internal void InitializePrivate(PrivateNameSlot name, JsValue value) =>
+        (_privateElements ??= new Dictionary<PrivateNameSlot, JsValue>(ReferenceEqualityComparer.Instance))[name] = value;
+
+    internal void SetPrivate(PrivateNameSlot name, JsValue value)
+    {
+        if (!HasPrivate(name)) throw JsException.TypeError($"Cannot write private member '#{name.Name}' to an object whose class did not declare it");
+        _privateElements![name] = value;
+    }
+
     public virtual bool HasProperty(string key) => HasOwn(key) || GetPrototypeOf()?.HasProperty(key) == true;
 
     public virtual JsValue Get(string key) => Get(key, JsValue.From(this));
@@ -204,6 +219,11 @@ public class JsObject
         index = (uint)number;
         return index < uint.MaxValue;
     }
+}
+
+internal sealed class PrivateNameSlot(string name) : JsObject
+{
+    internal string Name { get; } = name;
 }
 
 /// <summary>An array-like object with indexed properties and a descriptor-controlled length.</summary>

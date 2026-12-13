@@ -22,11 +22,43 @@ public class ClassTests
 
     [Theory]
     [InlineData("let x; class C { static { x = 1; } }", "Static initialization blocks are not supported")]
-    [InlineData("class C { #value = 1; }", "Private class elements are not supported")]
+    [InlineData("class C { get #value() { return 1; } }", "Private accessors are not supported")]
     public void RejectsUnsupportedClassFeaturesExplicitly(string source, string message)
     {
         var error = Assert.Throws<JsSyntaxException>(() => new JsEngine().ParseScript(source));
         Assert.Contains(message, error.Message);
+    }
+
+    [Theory]
+    [InlineData("class C { #value = 3; read() { return this.#value; } write(v) { this.#value = v; return this.#value; } has(o) { return #value in o; } } let c = new C(); c.write(8) + (c.has(c) ? 1 : 0)", 9d)]
+    [InlineData("class Base { #value = 2; read() { return this.#value; } } class Derived extends Base { #value = 5; readOwn() { return this.#value; } } let d = new Derived(); d.read() + d.readOwn()", 7d)]
+    [InlineData("class C { static #value = 4; static read() { return this.#value; } } C.read()", 4d)]
+    [InlineData("class C { #value = (this.#value = 6); read() { return this.#value; } } new C().read()", 6d)]
+    [InlineData("class C { #read() { return 7; } value() { return this.#read(); } } new C().value()", 7d)]
+    public void PrivateFieldsHaveBrandsAndLexicalIdentity(string source, double expected) =>
+        Assert.Equal(expected, new JsEngine().Evaluate(source).ToNumber());
+
+    [Fact]
+    public void PrivateFieldsAreNotOrdinaryPropertiesAndWrongBrandThrows()
+    {
+        var engine = new JsEngine();
+        engine.Evaluate("class C { #value = 1; has(o) { return #value in o; } read() { return this.#value; } } let c = new C();");
+        Assert.Equal(0d, engine.Evaluate("Object.keys(c).length").ToNumber());
+        Assert.False(engine.Evaluate("c.has({})").ToBoolean());
+        var error = Assert.Throws<JsException>(() => engine.Evaluate("c.read.call({})"));
+        Assert.Equal("TypeError", error.ErrorName);
+    }
+
+    [Fact]
+    public void NodeV8AgreesWithPrivateFieldBrandAndInheritanceBehavior()
+    {
+        const string source = "class A { #x = 2; read() { return this.#x; } has(o) { return #x in o; } } " +
+            "class B extends A { #x = 5; own() { return this.#x; } } let b = new B(); " +
+            "[b.read(), b.own(), b.has(b), b.has({}), Object.keys(b).length].join('|')";
+        var actual = new JsEngine().Evaluate(source).ToJsString();
+        Assert.Equal("2|5|true|false|0", actual);
+        var node = RunNode($"console.log(eval({System.Text.Json.JsonSerializer.Serialize(source)}));");
+        if (node is not null) Assert.Equal(actual, node);
     }
 
     [Fact]

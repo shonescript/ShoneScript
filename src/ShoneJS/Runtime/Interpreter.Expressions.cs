@@ -30,6 +30,7 @@ public sealed partial class Interpreter
         RegExpLiteralExpr { Definition: { } definition } => _regularExpressions.CreateLiteral(definition),
         RegExpLiteralExpr regex => _regularExpressions.CreateLiteral(regex.Pattern, regex.Flags),
         ThisExpr => _this,
+        PrivateNameExpr privateName => ResolvePrivateName(privateName.Name),
         SuperExpr => throw JsException.ReferenceError("super is not available here"),
         SuperCallExpr => throw JsException.TypeError("Derived constructor super() execution is not supported by this runtime"),
         SuperMemberExpr member => Resolve(member).Read(),
@@ -104,6 +105,14 @@ public sealed partial class Interpreter
         }
         var classScope = new EnvironmentRecord(_env);
         if (definition.Name is not null) classScope.Create(definition.Name, mutable: false, lexical: true);
+        var privateSlots = new Dictionary<string, PrivateNameSlot>(StringComparer.Ordinal);
+        foreach (var element in definition.Elements.Where(element => element.IsPrivate))
+        {
+            var name = ((PrivateNameExpr)element.Key).Name;
+            var slot = new PrivateNameSlot(name);
+            privateSlots.Add(name, slot);
+            classScope.Declare(PrivateBindingName(name), JsValue.From(slot));
+        }
         var instancePrototype = new JsObject { Prototype = superPrototype };
         var instanceFieldScope = new EnvironmentRecord(classScope);
         var staticFieldScope = new EnvironmentRecord(classScope);
@@ -116,12 +125,15 @@ public sealed partial class Interpreter
         JsFunction? constructor = null;
         List<(string Key, JsValue Method)> staticMethods = [];
         List<(string Key, PropertyDescriptor Descriptor)> staticAccessors = [];
-        var elementKeys = new Dictionary<ClassElement, string>(ReferenceEqualityComparer.Instance);
+        List<(PrivateNameSlot Slot, JsValue Method)> instancePrivateMethods = [];
+        List<(PrivateNameSlot Slot, JsValue Method)> staticPrivateMethods = [];
+        var elementKeys = new Dictionary<ClassElement, (string Key, PrivateNameSlot? PrivateSlot)>(ReferenceEqualityComparer.Instance);
         foreach (var element in definition.Elements)
         {
             ConsumeStep();
-            var key = Builtins.ObjectBuiltins.ToPropertyKey(Eval(element.Key));
-            elementKeys[element] = key;
+            var privateSlot = element.IsPrivate ? privateSlots[((PrivateNameExpr)element.Key).Name] : null;
+            var key = privateSlot is null ? Builtins.ObjectBuiltins.ToPropertyKey(Eval(element.Key)) : string.Empty;
+            elementKeys[element] = (key, privateSlot);
             if (element.Method is { } method)
             {
                 if (element.IsConstructor) { constructor = MakeFunction(method.Parameters, method.Body, classScope, isMethod: true,
@@ -132,9 +144,14 @@ public sealed partial class Interpreter
                     ? definition.SuperClass is null ? JsValue.From(_objectPrototype) : superConstructor is null ? JsValue.Null : JsValue.From(superConstructor)
                     : definition.SuperClass is null ? JsValue.From(_objectPrototype) : superPrototype is null ? JsValue.Null : JsValue.From(superPrototype);
                 methodScope.Declare("__shone_super_base", superBase);
-                var value = MakeFunction(method.Parameters, method.Body, methodScope, name: key, isMethod: true,
+                var value = MakeFunction(method.Parameters, method.Body, methodScope, name: privateSlot?.Name ?? key, isMethod: true,
                     isAsync: method.IsAsync, isGenerator: method.IsGenerator, restParameterIndex: method.RestParameterIndex, firstDefaultParameterIndex: method.FirstDefaultParameterIndex,
                     parameterDefaults: method.ParameterDefaults, parameterPatterns: method.ParameterPatterns, isClassMethod: true);
+                if (privateSlot is not null)
+                {
+                    (element.IsStatic ? staticPrivateMethods : instancePrivateMethods).Add((privateSlot, value));
+                    continue;
+                }
                 if (element.AccessorKind is ObjectPropertyKind.Getter or ObjectPropertyKind.Setter)
                 {
                     var accessor = element.AccessorKind == ObjectPropertyKind.Getter
@@ -187,6 +204,9 @@ public sealed partial class Interpreter
                 var baseResult = superConstructor.Call(receiver, arguments);
                 if (baseResult.ObjectValue is not null) receiver = baseResult;
             }
+            if (receiver.ObjectValue is { } initializedInstance)
+                foreach (var (slot, method) in instancePrivateMethods)
+                    initializedInstance.InitializePrivate(slot, method);
             var previousThis = _this;
             var previousEnv = _env;
             _this = receiver;
@@ -196,10 +216,15 @@ public sealed partial class Interpreter
                 foreach (var field in definition.Elements.Where(element => element.Method is null && !element.IsStatic))
                 {
                     ConsumeStep();
-                    var key = elementKeys[field];
+                    var (key, privateSlot) = elementKeys[field];
+                    if (receiver.ObjectValue is { } instance && privateSlot is not null)
+                        instance.InitializePrivate(privateSlot, JsValue.Undefined);
                     var value = field.Initializer is null ? JsValue.Undefined : Eval(field.Initializer);
-                    if (receiver.ObjectValue is { } instance)
-                        instance.DefineOwnProperty(key, PropertyDescriptor.Data(value, writable: true, enumerable: true, configurable: true));
+                    if (receiver.ObjectValue is { } target)
+                    {
+                        if (privateSlot is not null) target.SetPrivate(privateSlot, value);
+                        else target.DefineOwnProperty(key, PropertyDescriptor.Data(value, writable: true, enumerable: true, configurable: true));
+                    }
                 }
                 return constructor?.Call(receiver, arguments) ?? JsValue.Undefined;
             }
@@ -212,16 +237,30 @@ public sealed partial class Interpreter
         _env = staticFieldScope;
         try
         {
+            foreach (var (slot, method) in staticPrivateMethods)
+                classFunction.InitializePrivate(slot, method);
             foreach (var field in definition.Elements.Where(element => element.Method is null && element.IsStatic))
             {
                 ConsumeStep();
-                var key = elementKeys[field];
+                var (key, privateSlot) = elementKeys[field];
+                if (privateSlot is not null) classFunction.InitializePrivate(privateSlot, JsValue.Undefined);
                 var value = field.Initializer is null ? JsValue.Undefined : Eval(field.Initializer);
-                classFunction.DefineOwnProperty(key, PropertyDescriptor.Data(value, writable: true, enumerable: true, configurable: true));
+                if (privateSlot is not null) classFunction.SetPrivate(privateSlot, value);
+                else classFunction.DefineOwnProperty(key, PropertyDescriptor.Data(value, writable: true, enumerable: true, configurable: true));
             }
         }
         finally { _this = savedThis; _env = savedEnv; }
         return classValue;
+    }
+
+    private static string PrivateBindingName(string name) => "\u0001private:" + name;
+
+    private JsValue ResolvePrivateName(string name)
+    {
+        var bindingName = PrivateBindingName(name);
+        var binding = _env.ResolveBinding(bindingName, out _) ??
+            throw JsException.ReferenceError($"Private name '#{name}' is not defined");
+        return binding.Read(bindingName);
     }
 
     private JsValue Interpolate(TemplateExpr template)
@@ -248,12 +287,12 @@ public sealed partial class Interpreter
         return function.Call(JsValue.Undefined, args);
     }
 
-    private enum ReferenceKind { Value, Binding, GlobalBinding, GlobalProperty, WithBinding, Member, SuperMember }
+    private enum ReferenceKind { Value, Binding, GlobalBinding, GlobalProperty, WithBinding, Member, SuperMember, PrivateMember }
 
     private readonly struct Reference(ReferenceKind kind, Interpreter? interpreter = null, string? key = null,
-        EnvironmentRecord.Binding? binding = null, JsValue value = default, JsValue superReceiver = default)
+        EnvironmentRecord.Binding? binding = null, JsValue value = default, JsValue superReceiver = default, PrivateNameSlot? privateName = null)
     {
-        public JsValue Receiver => kind switch { ReferenceKind.WithBinding => value, ReferenceKind.Member => value, ReferenceKind.SuperMember => superReceiver, _ => JsValue.Undefined };
+        public JsValue Receiver => kind switch { ReferenceKind.WithBinding => value, ReferenceKind.Member or ReferenceKind.PrivateMember => value, ReferenceKind.SuperMember => superReceiver, _ => JsValue.Undefined };
 
         public JsValue Read() => kind switch
         {
@@ -262,6 +301,9 @@ public sealed partial class Interpreter
             ReferenceKind.GlobalBinding or ReferenceKind.GlobalProperty => interpreter!.GetGlobal(key!),
             ReferenceKind.WithBinding => value.ObjectValue!.Get(key!, value),
             ReferenceKind.SuperMember => value.ObjectValue!.Get(key!, superReceiver),
+            ReferenceKind.PrivateMember => value.ObjectValue is { } privateObject
+                ? privateObject.GetPrivate(privateName!)
+                : throw JsException.TypeError($"Cannot read private member '#{privateName!.Name}' from a non-object"),
             _ => value.ObjectValue is { } obj ? obj.Get(key!, value) : interpreter!._primitives.GetProperty(value, key!)
         };
 
@@ -291,6 +333,11 @@ public sealed partial class Interpreter
                     if ((value.ObjectValue is not { } superBase || !superBase.Set(key!, result, superReceiver)) && interpreter!._strict)
                         throw JsException.TypeError($"Cannot assign to super property '{key}'");
                     break;
+                case ReferenceKind.PrivateMember:
+                    if (value.ObjectValue is not { } privateTarget)
+                        throw JsException.TypeError($"Cannot write private member '#{privateName!.Name}' to a non-object");
+                    privateTarget.SetPrivate(privateName!, result);
+                    break;
                 default:
                     throw new InvalidOperationException("Invalid assignment target");
             }
@@ -303,6 +350,7 @@ public sealed partial class Interpreter
             ReferenceKind.WithBinding => value.ObjectValue?.Delete(key!) ?? true,
             ReferenceKind.Member => value.ObjectValue?.Delete(key!) ?? true,
             ReferenceKind.SuperMember => throw JsException.ReferenceError("Unsupported reference to 'super'"),
+            ReferenceKind.PrivateMember => throw JsException.TypeError("Private fields cannot be deleted"),
             _ => false
         };
     }
@@ -333,6 +381,8 @@ public sealed partial class Interpreter
 
     private Reference MemberReference(JsValue receiver, JsValue property)
     {
+        if (property.Data is PrivateNameSlot privateName)
+            return new Reference(ReferenceKind.PrivateMember, this, value: receiver, privateName: privateName);
         if (AbstractOperations.IsNullish(receiver)) throw JsException.TypeError("Cannot access property of null or undefined");
         var key = Builtins.ObjectBuiltins.ToPropertyKey(property);
         return new Reference(ReferenceKind.Member, this, key, value: receiver);
@@ -501,6 +551,13 @@ public sealed partial class Interpreter
 
     private JsValue Binary(BinaryExpr binary)
     {
+        if (binary.Op == TokenKind.In && Eval(binary.Left).Data is PrivateNameSlot privateName)
+        {
+            var target = Eval(binary.Right);
+            if (target.Data is not JsObject privateObject)
+                throw JsException.TypeError("Right-hand side of 'in' must be an object");
+            return JsValue.From(privateObject.HasPrivate(privateName));
+        }
         var left = Eval(binary.Left);
         return binary.Op switch
         {

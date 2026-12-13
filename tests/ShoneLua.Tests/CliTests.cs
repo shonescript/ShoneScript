@@ -78,8 +78,8 @@ public sealed class CliTests
         var testOutput = new DirectoryInfo(AppContext.BaseDirectory);
         var configuration = testOutput.Parent!.Name;
         var root = testOutput;
-        while (!File.Exists(Path.Combine(root.FullName, "ShoneScript.sln")))
-            root = root.Parent ?? throw new DirectoryNotFoundException("Could not find ShoneScript.sln.");
+        while (!File.Exists(Path.Combine(root.FullName, "ShoneScript.slnx")))
+            root = root.Parent ?? throw new DirectoryNotFoundException("Could not find ShoneScript.slnx.");
 
         var cli = Path.Combine(root.FullName, "src", "ShoneCli", "bin", configuration, "net11.0", "ShoneScript.dll");
         Assert.True(File.Exists(cli), $"CLI build output not found: {cli}");

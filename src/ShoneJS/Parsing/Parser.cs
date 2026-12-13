@@ -498,10 +498,10 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             Need(TokenKind.LeftBrace);
             List<ClassElement> elements = [];
             var constructorSeen = false;
+            var privateNames = new HashSet<string>(StringComparer.Ordinal);
             while (Current.Kind != TokenKind.RightBrace && Current.Kind != TokenKind.End)
             {
                 if (Match(TokenKind.Semicolon)) continue;
-                if (Current.Kind == TokenKind.Hash) throw Error("Private class elements are not supported", Current);
                 if (Current.Kind == TokenKind.Identifier && Current.Text == "static" && PeekToken(1).Kind == TokenKind.LeftBrace)
                     throw Error("Static initialization blocks are not supported", Current);
                 var isStatic = Current.Kind == TokenKind.Identifier && Current.Text == "static" &&
@@ -511,18 +511,25 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
                     throw Error("Static initialization blocks are not supported", Current);
                 var accessorKind = ObjectPropertyKind.Data;
                 if (Current.Kind == TokenKind.Identifier && Current.Text is "get" or "set" &&
-                    (IsIdentifierName(PeekToken(1)) || PeekToken(1).Kind is TokenKind.String or TokenKind.Number or TokenKind.LeftBracket))
+                    (IsIdentifierName(PeekToken(1)) || PeekToken(1).Kind is TokenKind.String or TokenKind.Number or TokenKind.LeftBracket or TokenKind.Hash))
                 {
                     accessorKind = Current.Text == "get" ? ObjectPropertyKind.Getter : ObjectPropertyKind.Setter;
                     Take();
                 }
                 var isAsync = Current.Kind == TokenKind.Identifier && Current.Text == "async" &&
-                    IsIdentifierName(PeekToken(1)) && !PeekToken(1).HasLineTerminatorBefore;
+                    (IsIdentifierName(PeekToken(1)) || PeekToken(1).Kind == TokenKind.Hash) && !PeekToken(1).HasLineTerminatorBefore;
                 if (isAsync) Take();
                 var isGenerator = Match(TokenKind.Star);
+                var isPrivate = Match(TokenKind.Hash);
                 Expr key;
-                var computed = Match(TokenKind.LeftBracket);
-                if (computed)
+                var computed = !isPrivate && Match(TokenKind.LeftBracket);
+                if (isPrivate)
+                {
+                    var privateToken = Need(TokenKind.Identifier);
+                    key = new PrivateNameExpr(privateToken.Text) { Span = privateToken.Span };
+                    if (!privateNames.Add(privateToken.Text)) throw Error($"Duplicate private name '#{privateToken.Text}'", privateToken);
+                }
+                else if (computed)
                 {
                     key = ExpressionWithIn();
                     Need(TokenKind.RightBracket);
@@ -555,15 +562,17 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
                         IsMethod = true, IsAsync = isAsync, IsGenerator = isGenerator, RestParameterIndex = rest, FirstDefaultParameterIndex = firstDefault,
                         ParameterDefaults = defaults, ParameterPatterns = _lastParameterPatterns.ToArray(), Name = methodName
                     };
+                    if (isPrivate && accessorKind != ObjectPropertyKind.Data)
+                        throw Error("Private accessors are not supported", Current);
                     if (accessorKind == ObjectPropertyKind.Getter && parameters.Count != 0 ||
                         accessorKind == ObjectPropertyKind.Setter && parameters.Count != 1)
                         throw Error("Invalid class accessor parameter count", Current);
-                    elements.Add(new ClassElement(key, method, null, isStatic, isConstructor, accessorKind));
+                    elements.Add(new ClassElement(key, method, null, isStatic, isConstructor, accessorKind, isPrivate));
                 }
                 else
                 {
                     Expr? initializer = Match(TokenKind.Equal) ? ExpressionWithIn(1) : null;
-                    elements.Add(new ClassElement(key, null, initializer, isStatic, false));
+                    elements.Add(new ClassElement(key, null, initializer, isStatic, false, IsPrivate: isPrivate));
                     Match(TokenKind.Semicolon);
                 }
             }
@@ -999,7 +1008,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
     private Expr PrivateNameExpression(Token hash)
     {
         var name = Need(TokenKind.Identifier);
-        return new SyntaxOnlyExpr("private-name") { Span = SpanFrom(hash.Start) };
+        return new PrivateNameExpr(name.Text) { Span = SpanFrom(hash.Start) };
     }
 
     private Expr Unary(Token token)
@@ -1268,12 +1277,12 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         return new OptionalChainExpr(target, segments) { Span = SpanFrom(target.Span.Start) };
     }
 
-    private LiteralExpr PropertyName()
+    private Expr PropertyName()
     {
         if (Match(TokenKind.Hash))
         {
             var name = Need(TokenKind.Identifier);
-            return new LiteralExpr("#" + name.Text) { Span = SpanFrom(name.Start) };
+            return new PrivateNameExpr(name.Text) { Span = SpanFrom(name.Start) };
         }
         var property = Take();
         if (!IsIdentifierName(property)) throw Error("Expected property name", property);
