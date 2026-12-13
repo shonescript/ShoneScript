@@ -61,6 +61,35 @@ public class ClassTests
         if (node is not null) Assert.Equal(actual, node);
     }
 
+    [Theory]
+    [InlineData("class C { read() { return this.#missing; } }")]
+    [InlineData("class C { read() { return #missing in this; } }")]
+    public void RejectsPrivateNamesNotDeclaredInAnyEnclosingClass(string source)
+    {
+        Assert.Throws<JsSyntaxException>(() => new JsEngine().ParseScript(source));
+        var node = RunNode($"try {{ Function({System.Text.Json.JsonSerializer.Serialize(source)}); console.log('accepted'); }} catch (error) {{ console.log(error.name); }}");
+        if (node is not null) Assert.Equal("SyntaxError", node);
+    }
+
+    [Fact]
+    public void NestedClassesCanResolvePrivateNamesFromAnEnclosingClass()
+    {
+        var source = "class Outer { #value = 4; Inner = class { read(o) { return o.#value; } } } " +
+            "let outer = new Outer(); new outer.Inner().read(outer)";
+        Assert.Equal(4d, new JsEngine().Evaluate(source).ToNumber());
+    }
+
+    [Fact]
+    public void PrivateMethodsCannotBeOverwrittenAndMatchV8()
+    {
+        const string source = "class C { #run() { return 1; } replace() { this.#run = 2; } } " +
+            "let c = new C(); try { c.replace(); 'accepted'; } catch (error) { error.name; }";
+        var actual = new JsEngine().Evaluate(source).ToJsString();
+        Assert.Equal("TypeError", actual);
+        var node = RunNode($"console.log(eval({System.Text.Json.JsonSerializer.Serialize(source)}));");
+        if (node is not null) Assert.Equal(actual, node);
+    }
+
     [Fact]
     public void DerivedConstructorSuperCallParsesAndFailsExplicitlyUntilRuntimeSupportExists()
     {

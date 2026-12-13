@@ -6,7 +6,7 @@ using Xunit;
 
 namespace ShoneLua.Tests;
 
-public sealed class CliTests
+public sealed class ScriptCliTests
 {
     [Theory]
     [InlineData("--lisp", "(+ 40 2)", "42")]
@@ -81,7 +81,7 @@ public sealed class CliTests
         while (!File.Exists(Path.Combine(root.FullName, "ShoneScript.slnx")))
             root = root.Parent ?? throw new DirectoryNotFoundException("Could not find ShoneScript.slnx.");
 
-        var cli = Path.Combine(root.FullName, "src", "ShoneCli", "bin", configuration, "net11.0", "ShoneScript.dll");
+        var cli = Path.Combine(root.FullName, "samples", "ShoneScript.Cli", "bin", configuration, "net11.0", "ShoneScript.Cli.dll");
         Assert.True(File.Exists(cli), $"CLI build output not found: {cli}");
         var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
         {

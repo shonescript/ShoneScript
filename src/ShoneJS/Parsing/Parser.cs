@@ -32,6 +32,15 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
     private List<Expr?> _lastParameterDefaults = [];
     private List<BindingPattern?> _lastParameterPatterns = [];
     private bool _strict = forceStrict || goal == ParseGoal.Module;
+    private PrivateNameScope? _privateNameScope;
+    private readonly List<PrivateNameScope> _privateNameScopes = [];
+
+    private sealed class PrivateNameScope(PrivateNameScope? parent)
+    {
+        internal PrivateNameScope? Parent { get; } = parent;
+        internal HashSet<string> Declared { get; } = new(StringComparer.Ordinal);
+        internal List<(string Name, Token Token)> References { get; } = [];
+    }
 
     public bool IsStrict => _strict;
     public ParseGoal Goal => goal;
@@ -84,7 +93,9 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
     public List<Stmt> Parse()
     {
         cancellationToken.ThrowIfCancellationRequested();
-        return goal == ParseGoal.Module ? ParseModule().Statements : StatementList(TokenKind.End, directives: true);
+        var statements = goal == ParseGoal.Module ? ParseModule().Statements : StatementList(TokenKind.End, directives: true);
+        ValidatePrivateNameReferences();
+        return statements;
     }
 
     // TypeScript declarations are accepted only through this explicit entrypoint/mode.
@@ -93,6 +104,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         if (!typeScript) throw new InvalidOperationException("Parser was not created in TypeScript mode");
         var statements = StatementList(TokenKind.End, directives: true);
         if (_pendingTypeClosers != 0) throw Error("Unmatched generic type closer", Current);
+        ValidatePrivateNameReferences();
         return statements;
     }
 
@@ -101,6 +113,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
     {
         var expression = Expression();
         if (Current.Kind != TokenKind.End) throw Error("Unexpected token after expression", Current);
+        ValidatePrivateNameReferences();
         return expression;
     }
 
@@ -483,9 +496,34 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         finally { _strict = outerStrict; }
     }
 
+    private void RegisterPrivateReference(string name, Token token)
+    {
+        if (_privateNameScope is null) throw Error("Private name used outside a class", token);
+        _privateNameScope.References.Add((name, token));
+    }
+
+    private void ValidatePrivateNameReferences()
+    {
+        foreach (var scope in _privateNameScopes)
+        foreach (var (name, token) in scope.References)
+        {
+            var declared = false;
+            for (var current = scope; current is not null; current = current.Parent)
+                if (current.Declared.Contains(name))
+                {
+                    declared = true;
+                    break;
+                }
+            if (!declared) throw Error($"Private name '#{name}' must be declared in an enclosing class", token);
+        }
+    }
+
     private ClassExpr ParseClass(string? name, Token start)
     {
         var outerStrict = _strict;
+        var outerPrivateScope = _privateNameScope;
+        var privateScope = new PrivateNameScope(outerPrivateScope);
+        _privateNameScope = privateScope;
         _strict = true;
         try
         {
@@ -498,7 +536,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             Need(TokenKind.LeftBrace);
             List<ClassElement> elements = [];
             var constructorSeen = false;
-            var privateNames = new HashSet<string>(StringComparer.Ordinal);
+            var privateNames = privateScope.Declared;
             while (Current.Kind != TokenKind.RightBrace && Current.Kind != TokenKind.End)
             {
                 if (Match(TokenKind.Semicolon)) continue;
@@ -577,9 +615,10 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
                 }
             }
             Need(TokenKind.RightBrace);
+            _privateNameScopes.Add(privateScope);
             return new ClassExpr(name, superClass, elements) { Span = SpanFrom(start.Start) };
         }
-        finally { _strict = outerStrict; }
+        finally { _strict = outerStrict; _privateNameScope = outerPrivateScope; }
     }
 
     private void SkipBalanced(TokenKind opening)
@@ -1008,6 +1047,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
     private Expr PrivateNameExpression(Token hash)
     {
         var name = Need(TokenKind.Identifier);
+        RegisterPrivateReference(name.Text, hash);
         return new PrivateNameExpr(name.Text) { Span = SpanFrom(hash.Start) };
     }
 
@@ -1279,10 +1319,12 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
 
     private Expr PropertyName()
     {
-        if (Match(TokenKind.Hash))
+        if (Current.Kind == TokenKind.Hash)
         {
+            var hash = Take();
             var name = Need(TokenKind.Identifier);
-            return new PrivateNameExpr(name.Text) { Span = SpanFrom(name.Start) };
+            RegisterPrivateReference(name.Text, hash);
+            return new PrivateNameExpr(name.Text) { Span = SpanFrom(hash.Start) };
         }
         var property = Take();
         if (!IsIdentifierName(property)) throw Error("Expected property name", property);

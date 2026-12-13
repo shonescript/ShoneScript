@@ -1,8 +1,10 @@
 // Copyright (c) 2026 Shone
 // SPDX-License-Identifier: MIT
 
-using System.Diagnostics;
+using Microsoft.Extensions.Configuration;
 using ShoneProlog;
+using System.Diagnostics;
+using Xunit.Sdk;
 
 namespace ShoneProlog.Tests;
 
@@ -60,10 +62,12 @@ public sealed class PrologCliTests
 
     private static async Task<(int ExitCode, string Output, string Error)> Run(string? input, params string[] arguments)
     {
+        var testOutput = new DirectoryInfo(AppContext.BaseDirectory);
+        var configuration = testOutput.Parent!.Name;
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (!File.Exists(Path.Combine(root.FullName, "ShoneScript.slnx")))
             root = root.Parent ?? throw new DirectoryNotFoundException("Could not find ShoneScript.slnx.");
-        var cli = Path.Combine(root.FullName, "src", "ShoneCli", "bin", new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name, "net11.0", "ShoneScript.dll");
+        var cli = Path.Combine(root.FullName, "samples", "ShoneScript.Cli", "bin", configuration, "net11.0", "ShoneScript.Cli.dll");
         Assert.True(File.Exists(cli), $"CLI build output not found: {cli}");
         var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
         {

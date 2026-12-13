@@ -11,6 +11,7 @@ public class JsObject
 {
     private readonly OrderedDictionary<string, PropertyDescriptor> _properties = new(StringComparer.Ordinal);
     private Dictionary<PrivateNameSlot, JsValue>? _privateElements;
+    private HashSet<PrivateNameSlot>? _immutablePrivateElements;
     private JsObject? _prototype;
     private bool _isExtensible = true;
 
@@ -139,12 +140,17 @@ public class JsObject
     internal JsValue GetPrivate(PrivateNameSlot name) =>
         _privateElements?.TryGetValue(name, out var value) == true ? value : throw JsException.TypeError($"Cannot read private member '#{name.Name}' from an object whose class did not declare it");
 
-    internal void InitializePrivate(PrivateNameSlot name, JsValue value) =>
+    internal void InitializePrivate(PrivateNameSlot name, JsValue value, bool writable = true)
+    {
         (_privateElements ??= new Dictionary<PrivateNameSlot, JsValue>(ReferenceEqualityComparer.Instance))[name] = value;
+        if (!writable) (_immutablePrivateElements ??= new HashSet<PrivateNameSlot>(ReferenceEqualityComparer.Instance)).Add(name);
+    }
 
     internal void SetPrivate(PrivateNameSlot name, JsValue value)
     {
         if (!HasPrivate(name)) throw JsException.TypeError($"Cannot write private member '#{name.Name}' to an object whose class did not declare it");
+        if (_immutablePrivateElements?.Contains(name) == true)
+            throw JsException.TypeError($"Private method '#{name.Name}' is not writable");
         _privateElements![name] = value;
     }
 

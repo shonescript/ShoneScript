@@ -206,7 +206,7 @@ public sealed partial class Interpreter
             }
             if (receiver.ObjectValue is { } initializedInstance)
                 foreach (var (slot, method) in instancePrivateMethods)
-                    initializedInstance.InitializePrivate(slot, method);
+                    initializedInstance.InitializePrivate(slot, method, writable: false);
             var previousThis = _this;
             var previousEnv = _env;
             _this = receiver;
@@ -238,7 +238,7 @@ public sealed partial class Interpreter
         try
         {
             foreach (var (slot, method) in staticPrivateMethods)
-                classFunction.InitializePrivate(slot, method);
+                classFunction.InitializePrivate(slot, method, writable: false);
             foreach (var field in definition.Elements.Where(element => element.Method is null && element.IsStatic))
             {
                 ConsumeStep();
