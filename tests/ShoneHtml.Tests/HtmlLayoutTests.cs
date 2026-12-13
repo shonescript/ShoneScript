@@ -8,6 +8,7 @@ using System.Text;
 using AngleSharp.Dom;
 using Aprillz.MewUI;
 using Xunit.Abstractions;
+using SharedHtmlLayout = ShoneHtml.Layout.HtmlLayout;
 
 namespace ShoneHtml.Tests;
 
@@ -44,6 +45,28 @@ public sealed class HtmlLayoutTests(ITestOutputHelper output)
         Assert.Equal(HtmlColor.FromRgb(0x12, 0x34, 0x56), TextItem(result, "inline").TextStyle.Color);
         Assert.Equal(HtmlColor.FromRgb(0x66, 0x33, 0x99), TextItem(result, "important").TextStyle.Color);
         Assert.Equal(HtmlTextStyle.Default, TextItem(result, "outside").TextStyle);
+    }
+
+    [Fact]
+    public void OrderedListsPaintDecimalMarkersInsideDefaultIndentation()
+    {
+        using var page = HtmlPage.Parse("<ol><li>第一项</li><li>第二项</li></ol>");
+        var result = new SharedHtmlLayout().Get(page.Document, page.Version, 240, (text, style) =>
+        {
+            var size = Measure(text, style);
+            return new ShoneHtml.Layout.Size(size.Width, size.Height);
+        });
+        var markers = result.Items.Where(item => item.Element.LocalName == "li" && item.Text is "1." or "2.").ToArray();
+        var firstText = Assert.Single(result.Items, item => item.Text == "第一项");
+        var secondText = Assert.Single(result.Items, item => item.Text == "第二项");
+        var list = Assert.Single(result.Items, item => item.Element.LocalName == "ol" && item.Text is null);
+
+        Assert.Equal(new[] { "1.", "2." }, markers.Select(item => item.Text));
+        Assert.Equal(40, firstText.Bounds.Left - list.Bounds.Left);
+        Assert.True(markers[0].Bounds.Right < firstText.Bounds.Left);
+        Assert.True(markers[1].Bounds.Right < secondText.Bounds.Left);
+        Assert.Equal(firstText.Bounds.Top, markers[0].Bounds.Top);
+        Assert.Equal(secondText.Bounds.Top, markers[1].Bounds.Top);
     }
 
     [Fact]

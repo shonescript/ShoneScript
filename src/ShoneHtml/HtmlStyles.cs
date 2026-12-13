@@ -332,6 +332,8 @@ internal sealed class HtmlStyles
             case "table": case "thead": case "tbody": case "tfoot": case "tr": case "caption":
                 style.Display = HtmlDisplay.Block;
                 if (element.LocalName == "html") style.Background = dark ? Color.FromRgb(30, 30, 30) : Color.FromRgb(255, 255, 255);
+                if (element.LocalName == "ol")
+                    style.Padding = new(default, default, default, new CssLength(40));
                 break;
             case "body":
                 style.Display = HtmlDisplay.Block;

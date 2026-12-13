@@ -175,7 +175,7 @@ public sealed class HtmlAwAUILayoutSurface : Component
             Color = ToUiColor(htmlStyle.Color),
         };
         var paragraph = new ParagraphStyle { TextStyle = style };
-        var layout = context.TextEngine.CreateLayout(text, paragraph, Math.Max(1, bounds.Width));
+        var layout = context.TextEngine.CreateLayout(text, paragraph);
         layout.PaintDirect(context.DrawingContext, new UiPoint(bounds.X, bounds.Y));
     }
 

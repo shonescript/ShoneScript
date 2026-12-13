@@ -551,6 +551,14 @@ public sealed class HtmlLayout
             var x = isolated ? 0 : flow.X + margin.Left;
             var y = isolated ? 0 : flow.Y + margin.Top;
             var position = style.Position == HtmlPosition.Static ? flow.Position : new PositionContext(contentPlane);
+            if (GetOrderedListMarker(element) is { } marker)
+            {
+                var markerSize = MeasureText(marker, style.Text);
+                var markerWidth = Math.Max(0, markerSize.Width);
+                var markerHeight = Math.Max(markerSize.Height, style.Text.FontSize);
+                contentPlane.Items.Add(new(new(new Rect(x + insets.Left - markerWidth - 4, y + insets.Top,
+                    markerWidth, markerHeight), element, null, default, 0, marker, style.Text)));
+            }
             var item = AddBox(contentPlane, element, style, border);
             var content = new Flow(this, contentPlane, x + insets.Left, y + insets.Top,
                 outerWidth - insets.Horizontal, explicitHeight, style, position);
@@ -1151,6 +1159,19 @@ public sealed class HtmlLayout
 
         private Edges Resolve(CssEdges edges, double width, double font) => new(edges.Top.Resolve(width, font, _rootFont),
             edges.Right.Resolve(width, font, _rootFont), edges.Bottom.Resolve(width, font, _rootFont), edges.Left.Resolve(width, font, _rootFont));
+
+        private static string? GetOrderedListMarker(IElement element)
+        {
+            if (element.LocalName != "li") return null;
+            var orderedList = element.ParentElement;
+            if (orderedList is null || orderedList.LocalName != "ol") return null;
+
+            var value = long.TryParse(orderedList.GetAttribute("start"), NumberStyles.Integer,
+                CultureInfo.InvariantCulture, out var start) ? start : 1;
+            for (var sibling = element.PreviousElementSibling; sibling is not null; sibling = sibling.PreviousElementSibling)
+                if (sibling.LocalName == "li") value++;
+            return value.ToString(CultureInfo.InvariantCulture) + ".";
+        }
 
         private static int AddBox(Plane plane, IElement element, in HtmlStyle style, double border)
         {
