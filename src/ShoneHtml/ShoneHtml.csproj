@@ -7,6 +7,7 @@
   <ItemGroup>
     <ProjectReference Include="../ShoneJs/ShoneJs.csproj" />
     <PackageReference Include="AngleSharp" Version="1.10.5" />
+    <PackageReference Include="Microsoft.ClearScript.V8" Version="7.5.1.1" />
     <PackageReference Include="AwAUI.Render" Version="0.2.4" />
     <PackageReference Include="AwAUI.Svg" Version="0.2.4" />
     <PackageReference Include="Sdcb.SimdCodecs.Webp" Version="2.0.0" />

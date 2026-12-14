@@ -12,7 +12,9 @@ namespace ShoneHtml;
 /// <summary>Settings for application-supplied HTML and JavaScript.</summary>
 public sealed class HtmlPageOptions
 {
+    public HtmlScriptEngine ScriptEngine { get; init; } = HtmlScriptEngine.ShoneJs;
     public bool EnableScripts { get; init; } = true;
+    /// <summary>ShoneJs only. V8 does not count loop iterations.</summary>
     public int MaximumLoopIterations { get; init; } = 1_000_000;
     public Action<HtmlScriptError>? OnScriptError { get; init; }
 
@@ -79,7 +81,7 @@ public sealed partial class HtmlPage : IDisposable
     private HtmlRendererSession? _renderer;
     private readonly HtmlPublicNetwork.Scope? _publicScope;
     private readonly HtmlPageOptions? _pageOptions;
-    private HtmlScriptHost? _scripts;
+    private IHtmlScriptHost? _scripts;
     private bool _dirty;
     private bool _disposed;
     private bool _executingDefault;
@@ -225,18 +227,29 @@ public sealed partial class HtmlPage : IDisposable
         options ??= new HtmlPageOptions();
         ArgumentOutOfRangeException.ThrowIfNegative(options.MaximumLoopIterations);
         var page = new HtmlPage(new HtmlParser().ParseDocument(html), pageOptions: options);
-        if (options.EnableScripts)
+        if (!options.EnableScripts) return page;
+        try
         {
             var scripts = page.Document.QuerySelectorAll("script");
             for (var index = 0; index < scripts.Length; index++)
             {
                 if (!HtmlScriptHost.IsInlineClassicScript(scripts[index]))
                     continue;
-                page._scripts ??= new HtmlScriptHost(page, options);
+                page._scripts ??= options.ScriptEngine switch
+                {
+                    HtmlScriptEngine.ShoneJs => new HtmlScriptHost(page, options),
+                    HtmlScriptEngine.ClearScriptV8 => new ClearScriptHtmlHost(page, options),
+                    _ => throw new ArgumentOutOfRangeException(nameof(options.ScriptEngine))
+                };
                 page._scripts.RunInlineScript(scripts[index].TextContent, index + 1);
             }
             page._scripts?.FinishParsing();
             page.PublishChanges();
+        }
+        catch
+        {
+            page.Dispose();
+            throw;
         }
         return page;
     }
@@ -572,7 +585,7 @@ public sealed partial class HtmlPage : IDisposable
 
     internal async Task LoadScriptsAsync(HtmlPageOptions options)
     {
-        _scripts = new HtmlScriptHost(this, new HtmlPageOptions
+        var host = new HtmlScriptHost(this, new HtmlPageOptions
         {
             MaximumLoopIterations = options.MaximumLoopIterations,
             OnScriptError = error =>
@@ -581,7 +594,8 @@ public sealed partial class HtmlPage : IDisposable
                 options.OnScriptError?.Invoke(error);
             }
         });
-        await _scripts.StartLoading();
+        _scripts = host;
+        await host.StartLoading();
     }
 
     /// <summary>Pumps queued timers, promise jobs, and host callbacks on the page owner thread.</summary>

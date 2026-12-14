@@ -98,7 +98,7 @@ public sealed class CheckedTypeScript
 
 /// <summary>Parses and interprets JavaScript and supported TypeScript scripts.</summary>
 /// <remarks>Executions on an instance share globals and pending Promise jobs. Use the engine from a single owner thread, and use a separate instance for each independent session.</remarks>
-public sealed class JsEngine
+public sealed class JsEngine : IJavaScriptEngine
 {
     private readonly Interpreter _interpreter;
     private long _appliedExecutionRevision = -1;
@@ -140,6 +140,8 @@ public sealed class JsEngine
     }
 
     /// <summary>Parses and executes JavaScript in the current global environment.</summary>
+    void IJavaScriptEngine.Execute(string documentName, string source) => Evaluate(source);
+
     public JsValue Evaluate(string source) => Evaluate(source, default);
 
     public JsValue Evaluate(string source, CancellationToken cancellationToken) =>

@@ -229,7 +229,7 @@ internal sealed partial class HtmlScriptHost
         return false;
     }
 
-    internal bool ValidateForm(IElement element, bool report)
+    public bool ValidateForm(IElement element, bool report)
     {
         if (element is not IHtmlFormElement form) throw TypeError("Expected a form");
         var valid = true;

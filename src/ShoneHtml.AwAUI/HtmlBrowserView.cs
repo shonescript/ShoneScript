@@ -6,11 +6,41 @@ namespace ShoneHtml.AwAUI;
 public sealed class HtmlBrowserView : Component
 {
     private HtmlPage? _page;
-    private HtmlPage? _ownedPlaceholder;
+    private HtmlPage? _ownedPage;
     private HtmlDocumentComponent? _document;
     private HtmlAwAUILayoutSurface? _layoutSurface;
     private bool _useLayoutSurface;
     private bool _disposed;
+    private readonly string? _inlineHtml;
+    private readonly Action<HtmlScriptError>? _report;
+
+    /// <summary>Creates an owned, trusted inline page using the shared drawing surface.</summary>
+    public HtmlBrowserView(string html, HtmlScriptEngine engine, Action<HtmlScriptError>? onScriptError = null)
+    {
+        HtmlCssBridge.EnsureRegistered();
+        _inlineHtml = html ?? throw new ArgumentNullException(nameof(html));
+        _report = onScriptError;
+        _useLayoutSurface = true;
+        SwitchScriptEngine(engine);
+    }
+
+    public HtmlScriptEngine? ScriptEngine { get; private set; }
+
+    /// <summary>Replays the original HTML in a new context. Does not take ownership of externally supplied pages.</summary>
+    public void SwitchScriptEngine(HtmlScriptEngine engine)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_inlineHtml is null) throw new InvalidOperationException("Only inline views can switch engines.");
+        if (ScriptEngine == engine) return;
+        var next = HtmlPage.Parse(_inlineHtml, new() { ScriptEngine = engine, OnScriptError = _report });
+        var previous = _ownedPage;
+        _page = _ownedPage = next;
+        ScriptEngine = engine;
+        _layoutSurface = null;
+        _document = null;
+        previous?.Dispose();
+        if (previous is not null) Invalidate();
+    }
 
     public HtmlBrowserView(HtmlPage page)
     {
@@ -25,7 +55,7 @@ public sealed class HtmlBrowserView : Component
     public HtmlBrowserView(HtmlBrowser browser, HtmlPage? startPage)
     {
         Browser = browser ?? throw new ArgumentNullException(nameof(browser));
-        _page = browser.Page ?? startPage ?? (_ownedPlaceholder = HtmlPage.Parse(""));
+        _page = browser.Page ?? startPage ?? (_ownedPage = HtmlPage.Parse(""));
         HtmlCssBridge.EnsureRegistered();
     }
 
@@ -52,8 +82,8 @@ public sealed class HtmlBrowserView : Component
         if (Browser is { Page: { } current } && !ReferenceEquals(current, _page))
         {
             _page = current;
-            _ownedPlaceholder?.Dispose();
-            _ownedPlaceholder = null;
+            _ownedPage?.Dispose();
+            _ownedPage = null;
         }
         if (UseLayoutSurface)
         {
@@ -110,8 +140,8 @@ public sealed class HtmlBrowserView : Component
         _disposed = true;
         if (Browser is not null) Browser.Changed -= OnBrowserChanged;
         ViewportRef.Current?.ClearStyleOverrides();
-        _ownedPlaceholder?.Dispose();
-        _ownedPlaceholder = null;
+        _ownedPage?.Dispose();
+        _ownedPage = null;
         _document = null;
         _layoutSurface = null;
     }

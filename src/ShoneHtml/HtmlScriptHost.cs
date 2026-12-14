@@ -7,7 +7,7 @@ using ShoneJs.Runtime;
 
 namespace ShoneHtml;
 
-internal sealed partial class HtmlScriptHost : IDisposable
+internal sealed partial class HtmlScriptHost : IHtmlScriptHost
 {
     private static readonly HashSet<string> ClassicTypes = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -82,7 +82,7 @@ internal sealed partial class HtmlScriptHost : IDisposable
     {
         var source = $"script[{index}]";
         _checkpointFailed = false;
-        Run(source, () => _engine.Evaluate(text));
+        Run(source, () => ((IJavaScriptEngine)_engine).Execute(source, text));
         DrainJobs(source);
     }
 
@@ -100,14 +100,14 @@ internal sealed partial class HtmlScriptHost : IDisposable
         DispatchHostEvent(_window, evt);
     }
 
-    internal void PumpTasks()
+    public void PumpTasks()
     {
         ThrowIfRendererFailed();
         _tasks.Pump();
     }
 
     // Stable host hook: one explicit pump is one task-queue turn.
-    internal void PumpFrame() => PumpTasks();
+    public void PumpFrame() => PumpTasks();
 
     private bool PostTask(string source, Action action)
     {

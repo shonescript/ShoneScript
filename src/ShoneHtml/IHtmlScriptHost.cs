@@ -1,0 +1,21 @@
+using AngleSharp.Dom;
+
+namespace ShoneHtml;
+
+public enum HtmlScriptEngine
+{
+    ShoneJs,
+    /// <summary>Trusted inline scripts only. Requires the platform-specific ClearScript V8 native package.</summary>
+    ClearScriptV8
+}
+
+internal interface IHtmlScriptHost : IDisposable
+{
+    void RunInlineScript(string text, int index);
+    void FinishParsing();
+    bool DispatchEvent(IElement target, string type, bool bubbles, bool cancelable);
+    void PumpTasks();
+    void PumpFrame();
+    void NotifyHistory(Uri previous, bool traversing);
+    bool ValidateForm(IElement element, bool report);
+}
