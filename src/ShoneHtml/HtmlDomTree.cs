@@ -13,10 +13,6 @@ internal sealed partial class HtmlScriptHost
         Constructor("Document", 0, _ => throw TypeError("Illegal constructor"), _documentPrototype);
         Constructor("DocumentFragment", 0, _ => Wrap(AccountNode(_page.Document.CreateDocumentFragment())), _fragmentPrototype);
 
-        Accessor(_fragmentPrototype, "children", e => NodeList(() => Fragment(e).Children));
-        Accessor(_fragmentPrototype, "childElementCount", e => JsValue.From((double)Fragment(e).Children.Length));
-        Accessor(_fragmentPrototype, "firstElementChild", e => Wrap(Fragment(e).Children.FirstOrDefault()));
-        Accessor(_fragmentPrototype, "lastElementChild", e => Wrap(Fragment(e).Children.LastOrDefault()));
         Method(_fragmentPrototype, "getElementById", 1, (e, a) => Wrap(Fragment(e).GetElementById(Arg(a, 0).ToJsString())));
         Method(_fragmentPrototype, "querySelector", 1, (e, a) => Wrap(Fragment(e).QuerySelector(Arg(a, 0).ToJsString())));
         Method(_fragmentPrototype, "querySelectorAll", 1, (e, a) =>

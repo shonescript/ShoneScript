@@ -94,15 +94,23 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         !script.HasAttribute("nomodule") &&
         ClassicTypes.Contains(script.GetAttribute("type")?.Trim() ?? "");
 
-    public void RunInlineScript(string text, int index)
+    private IElement? _currentScript;
+
+    public void RunInlineScript(IElement element, string text, int index)
     {
         var source = $"script[{index}]";
         _checkpointFailed = false;
-        Run(source, () => Execute(source, text));
+        Run(source, () => ExecuteClassic(element, source, text));
         DrainJobs(source);
     }
 
-    private void Execute(string source, string text) => _engine.Execute(source, text);
+    private void ExecuteClassic(IElement element, string source, string text)
+    {
+        var previous = _currentScript;
+        _currentScript = element;
+        try { _engine.Execute(source, text); }
+        finally { _currentScript = previous; }
+    }
 
     public bool DispatchClick(IElement target) => DispatchEvent(target, "click");
 
@@ -277,6 +285,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
 
     private void BindDocument()
     {
+        Accessor(_documentPrototype, "currentScript", e => Wrap(Document(e) == _page.Document ? _currentScript : null));
         Accessor(_documentPrototype, "body", receiver => Wrap(Document(receiver).Body));
         Accessor(_documentPrototype, "documentElement", receiver => Wrap(Document(receiver).DocumentElement));
         Accessor(_documentPrototype, "title", receiver => JsValue.From(Document(receiver).Title ?? ""), (receiver, value) =>

@@ -10,6 +10,7 @@ internal sealed partial class HtmlScriptHost
     private readonly Dictionary<string, JsObject> _htmlPrototypes = new(StringComparer.Ordinal);
     private readonly ConditionalWeakTable<IElement, JsObject> _validityObjects = new();
     private readonly ConditionalWeakTable<IElement, JsObject> _relLists = new();
+    private readonly HashSet<IElement> _clickInProgress = new(ReferenceEqualityComparer.Instance);
 
     private void BindHtmlElementSemantics()
     {
@@ -38,7 +39,8 @@ internal sealed partial class HtmlScriptHost
         foreach (var prototype in new[] { input, select, textarea, button, output, fieldset }) BindValidation(prototype);
 
         Accessor(template, "content", e => Wrap((Element(e) as IHtmlTemplateElement ?? throw TypeError("Expected a template")).Content));
-        Accessor(datalist, "options", e => NodeList(() => (Element(e) as IHtmlDataListElement ?? throw TypeError("Expected a datalist")).Options));
+        Accessor(datalist, "options", e => Element(e) is IHtmlDataListElement list
+            ? LiveCollection(list, "options", () => list.Options) : throw TypeError("Expected a datalist"));
         Accessor(input, "list", e =>
         {
             var element = Element(e);
@@ -53,6 +55,19 @@ internal sealed partial class HtmlScriptHost
             var text = element.GetAttribute("formaction");
             return JsValue.From(text is null or "" ? _page.Address?.AbsoluteUri ?? "" : _page.ResolveAddress(text)?.AbsoluteUri ?? text);
         }, (e, v) => SetReflectedString(Element(e), "formaction", v.ToJsString()));
+        Method(_htmlElementPrototype, "click", 0, (e, _) =>
+        {
+            var element = Element(e);
+            if (HtmlForms.IsDisabled(element) || !_clickInProgress.Add(element)) return JsValue.Undefined;
+            try
+            {
+                if (_page.Document.Contains(element)) _page.Click(element);
+                else DispatchClick(element);
+            }
+            finally { _clickInProgress.Remove(element); }
+            return JsValue.Undefined;
+        });
+        foreach (var property in new[] { "title", "lang", "dir" }) ReflectString(_htmlElementPrototype, property, property);
         ReflectBoolean(_htmlElementPrototype, "autofocus", "autofocus");
         ReflectBoolean(_htmlElementPrototype, "inert", "inert");
         ReflectString(_htmlElementPrototype, "popover", "popover");
@@ -85,7 +100,23 @@ internal sealed partial class HtmlScriptHost
         var scriptConstructor = (JsObject)_engine.GetGlobal("HTMLScriptElement").Data!;
         Method(scriptConstructor, "supports", 1, (_, a) => JsValue.From(a.Length > 0 && Arg(a, 0).ToJsString() is "classic" or "module" or "importmap" or "speculationrules"));
         var link = _htmlPrototypes["link"];
-        Accessor(link, "relList", e => JsValue.From(RelList(Element(e))));
+        foreach (var target in new[] { link, anchor })
+        {
+            Accessor(target, "relList", e => JsValue.From(RelList(Element(e))));
+            ReflectString(target, "rel", "rel");
+            ReflectUrl(target, "href");
+        }
+        foreach (var target in new[] { script, frame, input, _htmlPrototypes["source"], _htmlPrototypes["video"], _htmlPrototypes["audio"] })
+            ReflectUrl(target, "src");
+        ReflectString(script, "nonce", "nonce");
+        ReflectString(script, "charset", "charset");
+        ReflectString(anchor, "target", "target");
+        Method(anchor, "toString", 0, (e, _) => GetWrapper(Element(e)).Get("href"));
+        foreach (var part in UrlParts.Skip(1))
+        {
+            Accessor(anchor, part, e => _page.ResolveAddress(Element(e).GetAttribute("href") ?? "") is { } url && Element(e).HasAttribute("href")
+                ? JsValue.From(UrlPart(url, part)) : JsValue.From(part == "protocol" ? ":" : ""));
+        }
         ReflectEnum(_htmlElementPrototype, "inputMode", "inputmode", ["none", "text", "decimal", "numeric", "tel", "search", "email", "url"]);
         ReflectEnum(_htmlElementPrototype, "enterKeyHint", "enterkeyhint", ["enter", "done", "go", "next", "previous", "search", "send"]);
         Accessor(_htmlElementPrototype, "translate", e => JsValue.From(InheritedEnum(Element(e), "translate", "yes", "no", true)),
@@ -155,6 +186,11 @@ internal sealed partial class HtmlScriptHost
 
     private void ReflectBoolean(JsObject prototype, string property, string attribute) =>
         Accessor(prototype, property, e => JsValue.From(Element(e).HasAttribute(attribute)), (e, v) => SetBooleanAttribute(Element(e), attribute, v));
+
+    private void ReflectUrl(JsObject prototype, string attribute) =>
+        Accessor(prototype, attribute, e => Element(e).GetAttribute(attribute) is { } text
+            ? JsValue.From(_page.ResolveAddress(text)?.AbsoluteUri ?? text) : JsValue.From(""),
+            (e, v) => SetReflectedString(Element(e), attribute, v.ToJsString()));
 
     private void ReflectString(JsObject prototype, string property, string attribute) =>
         Accessor(prototype, property, e => JsValue.From(Element(e).GetAttribute(attribute) ?? ""), (e, v) => SetReflectedString(Element(e), attribute, v.ToJsString()));

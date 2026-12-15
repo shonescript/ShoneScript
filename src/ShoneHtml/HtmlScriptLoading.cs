@@ -51,7 +51,7 @@ internal sealed partial class HtmlScriptHost
                         BeginScript(script, AdvanceParser);
                         return;
                     }
-                    RunInlineScript(script.Text, script.Index);
+                    RunInlineScript(script.Element, script.Text, script.Index);
                 }
             }
             if (_page.Lifetime.IsCancellationRequested) return;
@@ -152,7 +152,7 @@ internal sealed partial class HtmlScriptHost
                 if (!PostTask(source, () =>
                 {
                     var success = false;
-                    Run(source, () => { Execute(source, text); success = true; });
+                    Run(source, () => { ExecuteClassic(script.Element, source, text); success = true; });
                     DrainJobs(source);
                     FinishScript(script, done, success);
                 })) FailToSchedule();

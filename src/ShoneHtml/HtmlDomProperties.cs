@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Runtime.CompilerServices;
 using AngleSharp.Dom;
 using AngleSharp.Html.Dom;
@@ -13,7 +12,6 @@ internal sealed partial class HtmlScriptHost
 
     private JsObject NewObject() => new() { Prototype = _nodePrototype.Prototype };
     private JsArray NewArray() => new() { Prototype = _engine.Prototype("Array") };
-    private JsValue NodeList(Func<IEnumerable<INode>> nodes) => JsValue.From(new DomCollection(this, nodes));
 
     private void BindDomProperties()
     {
@@ -24,12 +22,20 @@ internal sealed partial class HtmlScriptHost
             Node(e).NodeValue = v.Type == JsType.Null ? "" : v.ToJsString();
             _page.MarkDirty();
         });
-        Accessor(_nodePrototype, "ownerDocument", e => Node(e) is IDocument ? JsValue.Null : Wrap(_page.Document));
+        Accessor(_nodePrototype, "ownerDocument", e => Node(e) is IDocument ? JsValue.Null : Wrap(Node(e).Owner));
+        Method(_nodePrototype, "hasChildNodes", 0, (e, _) => JsValue.From(Node(e).FirstChild is not null));
+        Method(_nodePrototype, "isSameNode", 1, (e, a) => JsValue.From(ReferenceEquals(Node(e), (Arg(a, 0).Data as NodeObject)?.Node)));
+        Method(_nodePrototype, "getRootNode", 0, (e, _) =>
+        {
+            var root = Node(e);
+            while (root.Parent is { } parent) root = parent;
+            return Wrap(root);
+        });
         Accessor(_nodePrototype, "firstChild", e => Wrap(Node(e).FirstChild));
         Accessor(_nodePrototype, "lastChild", e => Wrap(Node(e).LastChild));
         Accessor(_nodePrototype, "nextSibling", e => Wrap(Node(e).NextSibling));
         Accessor(_nodePrototype, "previousSibling", e => Wrap(Node(e).PreviousSibling));
-        Accessor(_nodePrototype, "childNodes", e => NodeList(() => Node(e).ChildNodes));
+        BindDomCollections();
         Accessor(_nodePrototype, "isConnected", e =>
         {
             for (INode? node = Node(e); node is not null; node = node.Parent)
@@ -64,10 +70,6 @@ internal sealed partial class HtmlScriptHost
         Method(_nodePrototype, "cloneNode", 1, (e, a) => Wrap(AccountNode(Node(e).Clone(Arg(a, 0).ToBoolean()))));
         Accessor(_elementPrototype, "localName", e => JsValue.From(Element(e).LocalName));
         Accessor(_elementPrototype, "namespaceURI", e => NullableString(Element(e).NamespaceUri));
-        Accessor(_elementPrototype, "children", e => NodeList(() => Element(e).Children));
-        Accessor(_elementPrototype, "childElementCount", e => JsValue.From((double)Element(e).Children.Length));
-        Accessor(_elementPrototype, "firstElementChild", e => Wrap(Element(e).Children.FirstOrDefault()));
-        Accessor(_elementPrototype, "lastElementChild", e => Wrap(Element(e).Children.LastOrDefault()));
         Accessor(_elementPrototype, "nextElementSibling", e => Wrap(Element(e).NextElementSibling));
         Accessor(_elementPrototype, "previousElementSibling", e => Wrap(Element(e).PreviousElementSibling));
         Accessor(_elementPrototype, "innerHTML", e => JsValue.From(Element(e).InnerHtml), (e, v) =>
@@ -91,6 +93,15 @@ internal sealed partial class HtmlScriptHost
         Method(_elementPrototype, "getBoundingClientRect", 0, (e, _) => JsValue.From(RectObject(_page.GetBoundingClientRect(Element(e)))));
         Method(_elementPrototype, "closest", 1, (e, a) => Wrap(Element(e).Closest(Arg(a, 0).ToJsString())));
         Method(_elementPrototype, "hasAttribute", 1, (e, a) => JsValue.From(Element(e).HasAttribute(Arg(a, 0).ToJsString())));
+        Method(_elementPrototype, "hasAttributes", 0, (e, _) => JsValue.From(Element(e).Attributes.Length != 0));
+        Method(_elementPrototype, "getAttributeNames", 0, (e, _) =>
+        {
+            var names = NewArray();
+            foreach (var attribute in Element(e).Attributes) names.Add(JsValue.From(attribute.Name));
+            return JsValue.From(names);
+        });
+        Accessor(_htmlElementPrototype, "offsetWidth", e => JsValue.From(Math.Round(_page.GetBoundingClientRect(Element(e)).Width)));
+        Accessor(_htmlElementPrototype, "offsetHeight", e => JsValue.From(Math.Round(_page.GetBoundingClientRect(Element(e)).Height)));
         Method(_elementPrototype, "querySelectorAll", 1, (e, a) =>
         {
             var matches = Element(e).QuerySelectorAll(Arg(a, 0).ToJsString()).ToArray();
@@ -120,6 +131,17 @@ internal sealed partial class HtmlScriptHost
             return JsValue.Undefined;
         });
         Accessor(_documentPrototype, "head", e => Wrap(Document(e).Head));
+        Accessor(_documentPrototype, "doctype", e => Wrap(Document(e).Doctype));
+        // Requests do not carry cookies; expose the same disabled-cookie behavior to scripts.
+        Accessor(_documentPrototype, "cookie", _ => JsValue.From(""), (_, _) => { });
+        Accessor(_documentPrototype, "referrer", e => JsValue.From(Document(e).Referrer ?? ""));
+        Method(_documentPrototype, "hasFocus", 0, (e, _) => JsValue.From(Document(e) == _page.Document && _page.FocusedElement is not null));
+        Method(_documentPrototype, "createComment", 1, (e, a) =>
+        {
+            var text = Arg(a, 0).ToJsString();
+            CheckDomText(text, "Comment");
+            return Wrap(AccountNode(Document(e).CreateComment(text)));
+        });
         Accessor(_documentPrototype, "defaultView", _ => JsValue.From(_window));
         Accessor(_documentPrototype, "activeElement", e => Wrap(_page.FocusedElement ?? Document(e).Body));
         Accessor(_documentPrototype, "scrollingElement", e => Wrap(Document(e).DocumentElement ?? Document(e).Body));
@@ -239,8 +261,8 @@ internal sealed partial class HtmlScriptHost
                 _page.MarkDirty();
             }
         });
-        Accessor(_elementPrototype, "options", e => Element(e) is IHtmlSelectElement select ? NodeList(() => select.Options) : JsValue.Undefined);
-        Accessor(_elementPrototype, "elements", e => Element(e) is IHtmlFormElement form ? NodeList(() => form.Elements) : JsValue.Undefined);
+        Accessor(_elementPrototype, "options", e => Element(e) is IHtmlSelectElement select ? LiveCollection(select, "options", () => select.Options) : JsValue.Undefined);
+        Accessor(_elementPrototype, "elements", e => Element(e) is IHtmlFormElement form ? LiveCollection(form, "elements", () => form.Elements) : JsValue.Undefined);
         Method(_elementPrototype, "submit", 0, (e, args) => { if (Element(e) is IHtmlFormElement form) _ = _page.SubmitFormAsync(form, dispatch: false); return JsValue.Undefined; });
         Method(_elementPrototype, "requestSubmit", 0, (e, a) => { if (Element(e) is IHtmlFormElement form) _ = _page.SubmitFormAsync(form, Arg(a, 0).Data is NodeObject target ? target.Node as IElement : null); return JsValue.Undefined; });
         Method(_elementPrototype, "reset", 0, (e, _) => { if (Element(e) is IHtmlFormElement form) _page.ResetForm(form); return JsValue.Undefined; });
@@ -316,29 +338,6 @@ internal sealed partial class HtmlScriptHost
     }
 
     private sealed record ElementProperties(JsObject Classes, JsObject Dataset, JsObject Style);
-
-    private sealed class DomCollection : JsObject, ILiveScriptObject
-    {
-        private readonly HtmlScriptHost _host;
-        private readonly Func<IEnumerable<INode>> _nodes;
-
-        public DomCollection(HtmlScriptHost host, Func<IEnumerable<INode>> nodes)
-        {
-            _host = host; _nodes = nodes; Prototype = host._nodePrototype.Prototype;
-            Accessor(this, "length", _ => JsValue.From((double)_nodes().Count()));
-            Method(this, "item", 1, (_, a) => host.Wrap(_nodes().ElementAtOrDefault((int)Arg(a, 0).ToNumber())));
-            Method(this, "forEach", 1, (_, a) =>
-            {
-                if (Arg(a, 0).Data is not JsFunction callback) throw TypeError("Expected a callback");
-                int i = 0;
-                foreach (var node in _nodes().ToArray()) callback.Call(Arg(a, 1), [host.Wrap(node), JsValue.From((double)i++), JsValue.From(this)]);
-                return JsValue.Undefined;
-            });
-        }
-
-        public override JsValue Get(string key, JsValue receiver) => int.TryParse(key, NumberStyles.None, CultureInfo.InvariantCulture, out var index)
-            ? _nodes().ElementAtOrDefault(index) is { } node ? _host.Wrap(node) : JsValue.Undefined : base.Get(key, receiver);
-    }
 
     private sealed class DatasetObject(HtmlScriptHost host, IElement element) : JsObject, ILiveScriptObject
     {

@@ -237,7 +237,7 @@ public sealed partial class HtmlPage : IDisposable
                 if (!HtmlScriptHost.IsInlineClassicScript(scripts[index]))
                     continue;
                 page._scripts ??= new HtmlScriptHost(page, options);
-                page._scripts.RunInlineScript(scripts[index].TextContent, index + 1);
+                page._scripts.RunInlineScript(scripts[index], scripts[index].TextContent, index + 1);
             }
             page._scripts?.FinishParsing();
             page.PublishChanges();

@@ -33,16 +33,44 @@ internal sealed partial class HtmlScriptHost
 
     private void BindEnvironment()
     {
+        // Each script host represents a single top-level browsing context.
+        foreach (var name in new[] { "self", "top", "parent", "frames" })
+            Accessor(_window, name, _ => JsValue.From(_window));
+        Accessor(_window, "length", _ => JsValue.From(0d));
+        Accessor(_window, "frameElement", _ => JsValue.Null);
+        Accessor(_window, "opener", _ => JsValue.Null);
+        Accessor(_window, "closed", _ => JsValue.From(_page.Lifetime.IsCancellationRequested));
+
+        Accessor(_documentPrototype, "visibilityState", _ => JsValue.From("visible")); // Matches document.hidden.
+        Accessor(_documentPrototype, "compatMode", e => JsValue.From(Document(e).CompatMode));
+        Accessor(_documentPrototype, "contentType", e => JsValue.From(Document(e).ContentType));
+        foreach (var name in new[] { "characterSet", "charset", "inputEncoding" })
+            Accessor(_documentPrototype, name, e => JsValue.From(Document(e).CharacterSet.ToUpperInvariant()));
+
+        // Match the Accept-Language preferences in HtmlResources, not the machine's locale.
+        var languages = NewArray();
+        foreach (var language in new[] { "zh-CN", "zh", "en" })
+            languages.DefineOwnProperty(languages.Length.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                PropertyDescriptor.Data(JsValue.From(language), enumerable: true));
+        languages.DefineOwnProperty("length", new PropertyDescriptor { Writable = false });
+        languages.PreventExtensions();
         var navigator = NewObject();
         Accessor(navigator, "userAgent", _ => JsValue.From(HtmlBrowser.UserAgent));
         Accessor(navigator, "platform", _ => JsValue.From(HtmlBrowser.Platform));
+        Accessor(navigator, "language", _ => languages.Get("0"));
+        Accessor(navigator, "languages", _ => JsValue.From(languages));
+        Accessor(navigator, "cookieEnabled", _ => JsValue.From(false));
+        Accessor(navigator, "maxTouchPoints", _ => JsValue.From(0d));
         Accessor(_window, "navigator", _ => JsValue.From(navigator));
 
         // A host without a display reports zero dimensions and uses unit device scale.
         HtmlDisplayMetrics Metrics() => _page.Browser?.Options.GetDisplayMetrics?.Invoke() ?? new(0, 0, 1);
         var screen = NewObject();
-        Accessor(screen, "width", _ => JsValue.From((double)Math.Max(0, Metrics().Width)));
-        Accessor(screen, "height", _ => JsValue.From((double)Math.Max(0, Metrics().Height)));
+        // The host supplies display dimensions but no separate work area.
+        foreach (var name in new[] { "width", "availWidth" })
+            Accessor(screen, name, _ => JsValue.From((double)Math.Max(0, Metrics().Width)));
+        foreach (var name in new[] { "height", "availHeight" })
+            Accessor(screen, name, _ => JsValue.From((double)Math.Max(0, Metrics().Height)));
         Accessor(_window, "screen", _ => JsValue.From(screen));
         Accessor(_window, "innerWidth", _ => JsValue.From(_page.GetLayoutMetrics().Width));
         Accessor(_window, "innerHeight", _ => JsValue.From(_page.GetLayoutMetrics().Height));
@@ -52,24 +80,9 @@ internal sealed partial class HtmlScriptHost
         Accessor(_window, "scrollY", _ => JsValue.From(_page.GetLayoutMetrics().ScrollY));
         Accessor(_window, "pageXOffset", _ => JsValue.From(_page.GetLayoutMetrics().ScrollX));
         Accessor(_window, "pageYOffset", _ => JsValue.From(_page.GetLayoutMetrics().ScrollY));
-        Method(_window, "scrollTo", 0, (_, args) =>
-        {
-            var current = _page.GetLayoutMetrics();
-            var x = args.Length > 0 && args[0].Data is JsObject scrollOptionsX ? Number(scrollOptionsX.Get("left"), current.ScrollX) :
-                args.Length > 0 ? args[0].ToNumber() : current.ScrollX;
-            var y = args.Length > 1 && args[1].Data is JsObject scrollOptionsY ? Number(scrollOptionsY.Get("top"), current.ScrollY) :
-                args.Length > 1 ? args[1].ToNumber() : current.ScrollY;
-            if (double.IsFinite(x) && double.IsFinite(y)) _page.Browser?.UpdateScroll(Math.Max(0, x), Math.Max(0, y));
-            return JsValue.Undefined;
-        });
-        Method(_window, "scrollBy", 0, (_, args) =>
-        {
-            var current = _page.GetLayoutMetrics();
-            var x = args.Length > 0 && args[0].Data is JsObject scrollOptionsX ? Number(scrollOptionsX.Get("left"), 0) : args.Length > 0 ? args[0].ToNumber() : 0;
-            var y = args.Length > 1 && args[1].Data is JsObject scrollOptionsY ? Number(scrollOptionsY.Get("top"), 0) : args.Length > 1 ? args[1].ToNumber() : 0;
-            if (double.IsFinite(x) && double.IsFinite(y)) _page.Browser?.UpdateScroll(Math.Max(0, current.ScrollX + x), Math.Max(0, current.ScrollY + y));
-            return JsValue.Undefined;
-        });
+        Method(_window, "scrollTo", 0, (_, args) => ScrollWindow(args, relative: false));
+        _window.DefineOwnProperty("scroll", _window.GetOwnProperty("scrollTo")!);
+        Method(_window, "scrollBy", 0, (_, args) => ScrollWindow(args, relative: true));
         Accessor(_window, "devicePixelRatio", _ =>
         {
             var scale = Metrics().DevicePixelRatio;
@@ -97,7 +110,21 @@ internal sealed partial class HtmlScriptHost
         });
     }
 
-    private static double Number(JsValue value, double fallback) => double.IsFinite(value.ToNumber()) ? value.ToNumber() : fallback;
+    private JsValue ScrollWindow(JsValue[] args, bool relative)
+    {
+        var current = _page.GetLayoutMetrics();
+        var options = Arg(args, 0).Data as JsObject;
+        double Coordinate(string name, int index, double offset)
+        {
+            var value = options?.Get(name) ?? Arg(args, index);
+            if (value.Type == JsType.Undefined) return offset;
+            var number = value.ToNumber();
+            if (!double.IsFinite(number)) return offset;
+            return relative ? offset + number : number;
+        }
+        SetPageScroll(Coordinate("left", 0, current.ScrollX), Coordinate("top", 1, current.ScrollY));
+        return JsValue.Undefined;
+    }
 
     private JsObject ComputedStyleObject(IElement element)
     {
@@ -217,6 +244,9 @@ internal sealed partial class HtmlScriptHost
         Method(location, "toString", 0, (_, _) => JsValue.From(Current().AbsoluteUri));
         Accessor(_window, "location", _ => JsValue.From(location), (_, value) => Navigate(value.ToJsString()));
         Accessor(_documentPrototype, "location", _ => JsValue.From(location), (_, value) => Navigate(value.ToJsString()));
+        Accessor(_window, "origin", _ => JsValue.From(UrlPart(Current(), "origin")));
+        Accessor(_documentPrototype, "documentURI", _ => JsValue.From(Current().AbsoluteUri));
+        Accessor(_documentPrototype, "domain", _ => JsValue.From(Current().IdnHost));
 
         // Session history belongs to the browser, not to the renderer document.
         if (renderer is not null) return;

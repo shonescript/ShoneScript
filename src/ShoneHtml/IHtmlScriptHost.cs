@@ -11,7 +11,7 @@ public enum JsEngineEnum
 
 internal interface IHtmlScriptHost : IDisposable
 {
-    void RunInlineScript(string text, int index);
+    void RunInlineScript(IElement element, string text, int index);
     void FinishParsing();
     bool DispatchEvent(IElement target, string type, bool bubbles, bool cancelable);
     void PumpTasks();

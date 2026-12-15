@@ -247,7 +247,8 @@ internal sealed partial class HtmlScriptHost
 
     private void BindMessagingConstructors()
     {
-        foreach (var name in new[] { "BroadcastChannel", "MessageChannel", "MessagePort", "Worker", "SharedWorker", "EventSource", "WebSocket", "XMLHttpRequest" })
+        BindXmlHttpRequest();
+        foreach (var name in new[] { "BroadcastChannel", "MessageChannel", "MessagePort", "Worker", "SharedWorker", "EventSource", "WebSocket" })
             Constructor(name, 0, _ => JsValue.From(NewObject()), NewObject());
         Constructor("TrustedTypePolicy", 0, _ => JsValue.From(NewObject()), NewObject());
         _window.DefineOwnProperty("trustedTypes", PropertyDescriptor.Data(JsValue.From(NewObject()), configurable: true));
@@ -256,10 +257,7 @@ internal sealed partial class HtmlScriptHost
     private void BindPerformanceAndEnvironment()
     {
         var performance = NewObject();
-        var start = Stopwatch.GetTimestamp();
-        Method(performance, "now", 0, (_, _) => JsValue.From((Stopwatch.GetTimestamp() - start) * 1000d / Stopwatch.Frequency));
-        Method(performance, "mark", 1, (_, _) => JsValue.Undefined);
-        Method(performance, "measure", 1, (_, _) => JsValue.Undefined);
+        BindUserTiming(performance);
         _window.DefineOwnProperty("performance", PropertyDescriptor.Data(JsValue.From(performance), configurable: true));
         foreach (var name in new[] { "PerformanceObserver", "PerformanceNavigationTiming", "PerformanceResourceTiming", "PerformancePaintTiming", "PerformanceLongTaskTiming", "PerformanceLongAnimationFrameTiming", "PerformanceEventTiming", "LayoutShift", "LargestContentfulPaint", "PerformanceElementTiming", "ElementTiming", "PerformanceMeasure", "PerformanceServerTiming" })
             if (_window.Get(name).Type == JsType.Undefined)
@@ -281,6 +279,69 @@ internal sealed partial class HtmlScriptHost
             Method(media, "decodingInfo", 1, (_, _) => ResolvedPromise());
     }
 
+    private void BindUserTiming(JsObject performance)
+    {
+        var start = Stopwatch.GetTimestamp();
+        double Now() => Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        performance.DefineOwnProperty("timeOrigin", PropertyDescriptor.Data(JsValue.From((double)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())));
+        Method(performance, "now", 0, (_, _) => JsValue.From(Now()));
+        var entries = new List<(string Name, string Type, double Start, JsValue Value)>();
+        JsValue Record(string name, string type, double time, double duration)
+        {
+            var entry = NewObject();
+            entry.DefineOwnProperty("name", PropertyDescriptor.Data(JsValue.From(name), enumerable: true));
+            entry.DefineOwnProperty("entryType", PropertyDescriptor.Data(JsValue.From(type), enumerable: true));
+            entry.DefineOwnProperty("startTime", PropertyDescriptor.Data(JsValue.From(time), enumerable: true));
+            entry.DefineOwnProperty("duration", PropertyDescriptor.Data(JsValue.From(duration), enumerable: true));
+            // Keep the per-page user timing buffer bounded, even when a script never clears it.
+            if (entries.Count >= 1024) entries.RemoveAt(0);
+            var value = JsValue.From(entry);
+            entries.Add((name, type, time, value));
+            return value;
+        }
+        double Time(JsValue value, double fallback)
+        {
+            if (value.Type == JsType.Undefined) return fallback;
+            if (value.Type == JsType.Number)
+            {
+                var time = value.ToNumber();
+                return double.IsFinite(time) && time >= 0 ? time : throw TypeError("Invalid timestamp");
+            }
+            var name = value.ToJsString();
+            var index = entries.FindLastIndex(entry => entry.Type == "mark" && entry.Name == name);
+            return index >= 0 ? entries[index].Start : throw new JsException(Error("SyntaxError", "Unknown performance mark"));
+        }
+        JsValue Entries(string? name, string? type)
+        {
+            var result = NewArray();
+            foreach (var entry in entries.OrderBy(item => item.Start))
+                if ((name is null || entry.Name == name) && (type is null || entry.Type == type)) result.Add(entry.Value);
+            return JsValue.From(result);
+        }
+        Method(performance, "mark", 1, (_, a) =>
+        {
+            var time = (Arg(a, 1).Data as JsObject)?.Get("startTime") ?? JsValue.Undefined;
+            return Record(Arg(a, 0).ToJsString(), "mark", Time(time, Now()), 0);
+        });
+        Method(performance, "measure", 1, (_, a) =>
+        {
+            var options = Arg(a, 1).Data as JsObject;
+            var from = Time(options?.Get("start") ?? Arg(a, 1), 0);
+            var to = Time(options?.Get("end") ?? Arg(a, 2), Now());
+            return Record(Arg(a, 0).ToJsString(), "measure", from, to - from);
+        });
+        Method(performance, "getEntries", 0, (_, _) => Entries(null, null));
+        Method(performance, "getEntriesByType", 1, (_, a) => Entries(null, Arg(a, 0).ToJsString()));
+        Method(performance, "getEntriesByName", 1, (_, a) => Entries(Arg(a, 0).ToJsString(), Arg(a, 1).Type == JsType.Undefined ? null : a[1].ToJsString()));
+        foreach (var (method, type) in new[] { ("clearMarks", "mark"), ("clearMeasures", "measure") })
+            Method(performance, method, 0, (_, a) =>
+            {
+                var name = Arg(a, 0).Type == JsType.Undefined ? null : a[0].ToJsString();
+                entries.RemoveAll(entry => entry.Type == type && (name is null || entry.Name == name));
+                return JsValue.Undefined;
+            });
+    }
+
     private void BindMatchMedia()
     {
         Global("matchMedia", 1, (_, args) =>
@@ -300,8 +361,10 @@ internal sealed partial class HtmlScriptHost
         });
 
         var viewport = NewObject();
-        viewport.DefineOwnProperty("width", PropertyDescriptor.Data(JsValue.From(0d), configurable: true));
-        viewport.DefineOwnProperty("height", PropertyDescriptor.Data(JsValue.From(0d), configurable: true));
+        Accessor(viewport, "width", _ => JsValue.From(_page.GetLayoutMetrics().Width));
+        Accessor(viewport, "height", _ => JsValue.From(_page.GetLayoutMetrics().Height));
+        Accessor(viewport, "pageLeft", _ => JsValue.From(_page.GetLayoutMetrics().ScrollX));
+        Accessor(viewport, "pageTop", _ => JsValue.From(_page.GetLayoutMetrics().ScrollY));
         viewport.DefineOwnProperty("scale", PropertyDescriptor.Data(JsValue.From(1d), configurable: true));
         _window.DefineOwnProperty("visualViewport", PropertyDescriptor.Data(JsValue.From(viewport), configurable: true));
     }

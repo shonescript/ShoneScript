@@ -42,7 +42,8 @@ public sealed class ScriptRuntimeParityTests
     [Theory]
     [InlineData(JsEngineEnum.ShoneJs)]
     [InlineData(JsEngineEnum.ClearScriptV8)]
-    public void PromisesSchedulingAndWebApis(JsEngineEnum engine)
+    // Use the manual frame pump, not xUnit's non-thread-affine synchronization context.
+    public Task PromisesSchedulingAndWebApis(JsEngineEnum engine) => Task.Run(() =>
     {
         var errors = new List<HtmlScriptError>();
         Action? frame = null;
@@ -59,7 +60,7 @@ public sealed class ScriptRuntimeParityTests
               Promise.resolve().then(() => document.title += 'P');
               queueMicrotask(() => document.title += 'Q');
               new Response('{"s":"R"}').json().then(o => document.title += o.s);
-              document.title += 'SyntaxError';
+              new Response('{').json().catch(error => document.title += error.name);
               scheduler.postTask(() => 'S').then(s => document.title += s);
               requestAnimationFrame(() => document.title += 'F');
             </script>
@@ -71,7 +72,7 @@ public sealed class ScriptRuntimeParityTests
         page.PumpFrame();
         Assert.Empty(errors);
         Assert.Equal("hello-worldAPQRSyntaxErrorSF", page.Title);
-    }
+    });
 
     [Theory]
     [InlineData(JsEngineEnum.ShoneJs)]

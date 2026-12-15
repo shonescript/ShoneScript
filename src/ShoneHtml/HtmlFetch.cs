@@ -75,27 +75,32 @@ internal sealed partial class HtmlScriptHost
             try
             {
                 var request = CreateRequest(Arg(args, 0), Arg(args, 1));
-                if (request.Signal.Canceled) { reject(request.Signal.Reason); return promise; }
-                var renderer = Renderer;
-                var browser = _page.Browser;
-                var origin = renderer?.Origin ?? _page.Address;
-                if ((renderer is null && browser is null) || origin is null) throw TypeError("Fetch requires a browser document with an HTTP(S) origin");
-                var cross = !HtmlResources.SameOrigin(origin, request.Address);
-                var headers = new Dictionary<string, string>(request.Headers.Fields, StringComparer.OrdinalIgnoreCase);
-                if (cross && (request.Mode == "same-origin" || !IsSimpleRequest(request.Method, headers))) throw TypeError("This cross-origin request would require unsupported CORS preflight");
-                if (renderer is null && cross) headers["origin"] = UrlPart(origin, "origin");
-                if (renderer is not null) ValidateRendererFetch(request, headers);
-                if (Interlocked.Increment(ref _fetches) > 64)
-                {
-                    Interlocked.Decrement(ref _fetches);
-                    throw BudgetError("Page fetch limit exceeded");
-                }
-                if (Arg(args, 0).Data is RequestObject original && request.Text is not null) original.Used = true;
-                _ = FetchAsync(browser, renderer, origin, request, headers, cross, resolve, reject);
+                StartFetch(request, resolve, reject, Arg(args, 0).Data as RequestObject);
             }
             catch (JsException error) { reject(error.Value); }
             return promise;
         });
+    }
+
+    private void StartFetch(RequestObject request, Action<JsValue> resolve, Action<JsValue> reject, RequestObject? original = null)
+    {
+        if (request.Signal.Canceled) { reject(request.Signal.Reason); return; }
+        var renderer = Renderer;
+        var browser = _page.Browser;
+        var origin = renderer?.Origin ?? _page.Address;
+        if ((renderer is null && browser is null) || origin is null) throw TypeError("Fetch requires a browser document with an HTTP(S) origin");
+        var cross = !HtmlResources.SameOrigin(origin, request.Address);
+        var headers = new Dictionary<string, string>(request.Headers.Fields, StringComparer.OrdinalIgnoreCase);
+        if (cross && (request.Mode == "same-origin" || !IsSimpleRequest(request.Method, headers))) throw TypeError("This cross-origin request would require unsupported CORS preflight");
+        if (renderer is null && cross) headers["origin"] = UrlPart(origin, "origin");
+        if (renderer is not null) ValidateRendererFetch(request, headers);
+        if (Interlocked.Increment(ref _fetches) > 64)
+        {
+            Interlocked.Decrement(ref _fetches);
+            throw BudgetError("Page fetch limit exceeded");
+        }
+        if (original is not null && request.Text is not null) original.Used = true;
+        _ = FetchAsync(browser, renderer, origin, request, headers, cross, resolve, reject);
     }
 
     private void BindBody(JsObject prototype)

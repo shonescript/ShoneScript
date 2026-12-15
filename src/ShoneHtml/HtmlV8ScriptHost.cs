@@ -49,7 +49,11 @@ internal sealed partial class HtmlV8ScriptHost : IHtmlScriptRuntime
     public JsValue GetGlobal(string name) => name == "JSON" ? Import(_bridge.GetProperty("json")) : Window.Get(name);
     public void SetGlobal(string name, JsValue value) => Window.Set(name, value);
     public void RegisterConstructor(JsFunction function, Func<JsValue[], JsValue> create) => _constructors.Add(function, create);
-    public void InstallBindings() => DefineProperties(Window, ExportObject(Window));
+    public void InstallBindings()
+    {
+        DefineProperties(Window, ExportObject(Window));
+        _bridge.InvokeMethod("installIterators");
+    }
     public void Execute(string documentName, string source) => _engine.Execute(documentName, source);
     public JsValue Invoke(JsFunction function, JsValue receiver, JsValue[] arguments) => function.Call(receiver, arguments);
     public JsValue GetHandler(JsObject target, string name) => Import(ExportObject(target).GetProperty(name));
@@ -59,8 +63,10 @@ internal sealed partial class HtmlV8ScriptHost : IHtmlScriptRuntime
         using var deferred = (ScriptObject)_bridge.InvokeMethod("defer");
         var fulfill = (ScriptObject)deferred.GetProperty("resolve");
         var fail = (ScriptObject)deferred.GetProperty("reject");
-        resolve = value => fulfill.Invoke(false, Export(value));
-        reject = value => fail.Invoke(false, Export(value));
+        // Enter through the realm's ordinary JS helper rather than invoking a native
+        // V8 promise resolver directly from a nested ClearScript host callback.
+        resolve = value => _bridge.InvokeMethod("apply", fulfill, Undefined.Value, Export(value));
+        reject = value => _bridge.InvokeMethod("apply", fail, Undefined.Value, Export(value));
         return Import(deferred.GetProperty("promise"));
     }
 
@@ -102,6 +108,10 @@ internal sealed partial class HtmlV8ScriptHost : IHtmlScriptRuntime
                 case "set": return target.Set(key, Import(args.GetProperty(0)), JsValue.From(target));
                 case "delete": return target.Delete(key);
                 case "has": return target.HasProperty(key);
+                case "descriptor":
+                    var property = target.GetOwnProperty(key);
+                    return property is null ? Undefined.Value : _bridge.InvokeMethod("descriptor", Export(target.Get(key)),
+                        property.Enumerable == true, property.Writable == true || property.Set?.Data is JsFunction);
                 case "keys":
                     var keys = (ScriptObject)_bridge.InvokeMethod("array");
                     int index = 0;
@@ -259,19 +269,26 @@ internal sealed partial class HtmlV8ScriptHost : IHtmlScriptRuntime
                     };
                     return {invoke(...args) { return call(host, 'call', this, args); }}.invoke;
                 },
+                installIterators() {
+                    for (const proto of [NodeList.prototype, HTMLCollection.prototype])
+                        define(proto, Symbol.iterator, {value: Array.prototype.values, writable: true, configurable: true});
+                    for (const name of ['entries', 'keys', 'values'])
+                        define(NodeList.prototype, name, {value: Array.prototype[name], writable: true, configurable: true});
+                },
+                descriptor: (value, enumerable, writable) => ({value, enumerable, writable, configurable: true}),
                 object(host, prototype, live, tag) {
                     const obj = create(prototype ?? Object.prototype);
                     if (tag) define(obj, Symbol.toStringTag, {value: tag, configurable: true});
                     if (!live) return obj;
                     return new Proxy(obj, {
-                        get: (o, k) => typeof k !== 'string' ? o[k] : call(host, 'get', k, []),
+                        get: (o, k, receiver) => typeof k !== 'string' || ((tag === 'NodeList' || tag === 'HTMLCollection') && k in o)
+                            ? Reflect.get(o, k, receiver) : call(host, 'get', k, []),
                         set: (o, k, v) => typeof k === 'string' && call(host, 'set', k, [v]),
                         deleteProperty: (o, k) => typeof k !== 'string' || call(host, 'delete', k, []),
                         has: (o, k) => k in o || (typeof k === 'string' && call(host, 'has', k, [])),
                         ownKeys: () => call(host, 'keys', '', []),
                         getOwnPropertyDescriptor(o, k) {
-                            if (typeof k === 'string' && call(host, 'has', k, []))
-                                return {value: call(host, 'get', k, []), configurable: true, enumerable: true, writable: true};
+                            return typeof k === 'string' ? call(host, 'descriptor', k, []) : Reflect.getOwnPropertyDescriptor(o, k);
                         }
                     });
                 },
