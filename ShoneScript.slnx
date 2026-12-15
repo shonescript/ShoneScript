@@ -8,7 +8,7 @@
     <Project Path="benchmarks/ShoneScript.Benchmarks/ShoneScript.Benchmarks.csproj" />
   </Folder>
   <Folder Name="/samples/">
-    <Project Path="samples/ShoneHtml.Demo.AwAUI/ShoneHtml.Demo.AwAUI.csproj" />
+    <Project Path="samples/ShoneHtml.AwAUI.Demo/ShoneHtml.AwAUI.Demo.csproj" />
     <Project Path="samples/ShoneScript.Cli/ShoneScript.Cli.csproj" />
   </Folder>
   <Folder Name="/src/">
