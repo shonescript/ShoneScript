@@ -102,6 +102,46 @@ public sealed class HtmlXmlHttpRequestTests
     [Theory]
     [InlineData(JsEngineEnum.ShoneJs)]
     [InlineData(JsEngineEnum.ClearScriptV8)]
+    public async Task TrustedOptInAllowsCrossOriginFetchAndXhrButRespectsExplicitModes(JsEngineEnum engine)
+    {
+        var errors = new List<HtmlScriptError>();
+        using var browser = Trusted(engine, errors, allowCrossOrigin: true);
+        using var server = Listen();
+        using var other = Listen();
+        var foreign = $"http://{other.LocalEndpoint}";
+        var navigate = browser.NavigateAsync(new Uri($"http://{server.LocalEndpoint}/"));
+        await Reply(server, "GET /", $$"""
+            <title></title><script type=module>
+              const foreign = '{{foreign}}';
+              try { await fetch(foreign + '/blocked', {mode:'same-origin'}); } catch (e) { document.title += 'S'; }
+              const response = await fetch('/redirect', { headers: { Authorization: 'private' } });
+              if (response.redirected && response.type === 'cors' && response.headers.get('x-value') === '42' &&
+                  !response.headers.has('set-cookie')) document.title += await response.text();
+              const x = new XMLHttpRequest();
+              x.open('POST', foreign + '/json');
+              x.setRequestHeader('Content-Type', 'application/json');
+              x.setRequestHeader('X-Test', 'yes');
+              x.onload = () => document.title += x.responseText;
+              await new Promise(resolve => { x.onloadend = () => resolve(); x.send('{}'); });
+              const opaque = await fetch(foreign + '/opaque', {mode:'no-cors'});
+              if (opaque.type === 'opaque' && opaque.status === 0) document.title += 'O';
+            </script>
+            """);
+        await Reply(server, "GET /redirect", "", "302 Found", $"Location: {foreign}/data\r\n");
+        var redirected = await Reply(other, "GET /data", "F", extra: "X-Value: 42\r\nSet-Cookie: test=private\r\n");
+        var posted = await Reply(other, "POST /json", "X", body: "{}");
+        await Reply(other, "GET /opaque", "hidden");
+        await navigate.WaitAsync(TimeSpan.FromSeconds(8));
+        Assert.Empty(errors);
+        Assert.Equal("SFXO", browser.Page!.Title);
+        Assert.False(redirected.ContainsKey("Authorization"));
+        Assert.Equal("yes", posted["X-Test"]);
+        Assert.Equal($"http://{server.LocalEndpoint}", posted["Origin"]);
+    }
+
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
     public Task StandalonePageCannotSendAndAbortDiscardsQueuedFailure(JsEngineEnum engine) => Task.Run(() =>
     {
         // Pump the page on its owner thread without xUnit's synchronization context.
@@ -125,9 +165,10 @@ public sealed class HtmlXmlHttpRequestTests
         Assert.False(server.Pending());
     });
 
-    private static HtmlBrowser Trusted(JsEngineEnum engine, List<HtmlScriptError> errors) => new(new()
+    private static HtmlBrowser Trusted(JsEngineEnum engine, List<HtmlScriptError> errors, bool allowCrossOrigin = false) => new(new()
     {
         ScriptMode = HtmlBrowserScriptMode.TrustedInProcess,
+        AllowTrustedCrossOriginRequests = allowCrossOrigin,
         ScriptOptions = new() { ScriptEngine = engine, OnScriptError = errors.Add }
     });
 

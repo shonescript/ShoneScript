@@ -91,7 +91,9 @@ internal sealed partial class HtmlScriptHost
         if ((renderer is null && browser is null) || origin is null) throw TypeError("Fetch requires a browser document with an HTTP(S) origin");
         var cross = !HtmlResources.SameOrigin(origin, request.Address);
         var headers = new Dictionary<string, string>(request.Headers.Fields, StringComparer.OrdinalIgnoreCase);
-        if (cross && (request.Mode == "same-origin" || !IsSimpleRequest(request.Method, headers))) throw TypeError("This cross-origin request would require unsupported CORS preflight");
+        var trusted = renderer is null && browser?.AllowsTrustedCrossOriginRequests == true;
+        if (cross && request.Mode == "same-origin") throw TypeError("Request requires a same-origin URL");
+        if (cross && !trusted && !IsSimpleRequest(request.Method, headers)) throw TypeError("This cross-origin request would require unsupported CORS preflight");
         if (renderer is null && cross) headers["origin"] = UrlPart(origin, "origin");
         if (renderer is not null) ValidateRendererFetch(request, headers);
         if (Interlocked.Increment(ref _fetches) > 64)
@@ -100,7 +102,7 @@ internal sealed partial class HtmlScriptHost
             throw BudgetError("Page fetch limit exceeded");
         }
         if (original is not null && request.Text is not null) original.Used = true;
-        _ = FetchAsync(browser, renderer, origin, request, headers, cross, resolve, reject);
+        _ = FetchAsync(browser, renderer, origin, request, headers, cross, trusted, resolve, reject);
     }
 
     private void BindBody(JsObject prototype)
@@ -138,8 +140,16 @@ internal sealed partial class HtmlScriptHost
     }
 
     private async Task FetchAsync(HtmlBrowser? browser, HtmlRendererDocument? renderer, Uri origin, RequestObject request,
-        Dictionary<string, string> headers, bool cross, Action<JsValue> resolve, Action<JsValue> reject)
+        Dictionary<string, string> headers, bool cross, bool trusted, Action<JsValue> resolve, Action<JsValue> reject)
     {
+        bool AllowRedirect(Uri current, Uri next)
+        {
+            if (request.Redirect != "follow") return false;
+            // A no-cors response stays opaque even if a later hop returns to the original site.
+            cross |= !HtmlResources.SameOrigin(origin, next);
+            return !cross || trusted && request.Mode != "same-origin";
+        }
+
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(_page.Lifetime, request.Signal.Token);
         try
         {
@@ -148,14 +158,15 @@ internal sealed partial class HtmlScriptHost
                 ? await renderer.LoadAsync(new(HtmlPublicRequestKind.Fetch, request.Address.AbsoluteUri, request.Method, body, headers,
                     request.Mode, request.Redirect), linked.Token).ConfigureAwait(false)
                 : await browser!.Resources.LoadAsync(request.Address, linked.Token, new HttpMethod(request.Method), body, headers: headers,
-                    allowRedirect: (_, next) => !cross && request.Redirect == "follow" && HtmlResources.SameOrigin(origin, next)).ConfigureAwait(false);
+                    allowRedirect: AllowRedirect).ConfigureAwait(false);
             if (renderer is not null && (!HtmlResources.SameOrigin(request.Address, response.Address) ||
                 response.Redirected && (cross || request.Redirect == "error"))) throw new HttpRequestException("Redirect blocked by fetch policy");
             bool opaque = cross && request.Mode == "no-cors";
-            var permitted = !cross || opaque || response.Headers.TryGetValue("Access-Control-Allow-Origin", out var allow) &&
+            var enforceCors = cross && !trusted;
+            var permitted = !enforceCors || opaque || response.Headers.TryGetValue("Access-Control-Allow-Origin", out var allow) &&
                 (allow == "*" || allow == (renderer is null ? UrlPart(origin, "origin") : origin.GetLeftPart(UriPartial.Authority)));
             if (!permitted) throw new HttpRequestException("Response is not exposed by CORS policy");
-            var exposed = cross && response.Headers.TryGetValue("Access-Control-Expose-Headers", out var names)
+            var exposed = enforceCors && response.Headers.TryGetValue("Access-Control-Expose-Headers", out var names)
                 ? names.Split(',').Select(n => n.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase) : null;
             var data = opaque || request.Method == "HEAD" || (int)response.Status is 204 or 205 or 304 ? null : response.DecodeUtf8();
             Post(() =>
@@ -163,7 +174,7 @@ internal sealed partial class HtmlScriptHost
                 var outputHeaders = new HeadersObject { Prototype = _headersPrototype, Immutable = true };
                 if (!opaque)
                     foreach (var (name, value) in response.Headers)
-                        if (!IsCookieHeader(name) && (!cross || SafeResponseHeaders.Contains(name) || exposed?.Contains(name) == true || exposed?.Contains("*") == true))
+                        if (!IsCookieHeader(name) && (!enforceCors || SafeResponseHeaders.Contains(name) || exposed?.Contains(name) == true || exposed?.Contains("*") == true))
                             outputHeaders.Fields[name.ToLowerInvariant()] = value;
                 resolve(JsValue.From(new ResponseObject(data, outputHeaders, opaque ? "" : HtmlResources.WithoutFragment(response.Address).AbsoluteUri,
                     opaque ? 0 : (int)response.Status, opaque ? "" : StatusText(response.Status), !opaque && response.Redirected,

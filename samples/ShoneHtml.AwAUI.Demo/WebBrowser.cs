@@ -100,6 +100,7 @@ public sealed class WebBrowser : Component
         _browser = new HtmlBrowser(new HtmlBrowserOptions
         {
             ScriptMode = HtmlBrowserScriptMode.TrustedInProcess,
+            AllowTrustedCrossOriginRequests = true,
             ScriptOptions = new HtmlPageOptions { ScriptEngine = JsEngineEnum.ClearScriptV8 },
             GetLayoutMetrics = GetViewportMetrics
         }, _browserContext);
@@ -186,7 +187,7 @@ public sealed class WebBrowser : Component
                     Class = "shone-browser-status",
                     Children = nativeMode
                         ? [new UiText(_status.Value), new UiText("系统内核直接联网，不经过 ShoneHtml HtmlPublicNetwork transport")]
-                        : [new UiText(_status.Value)]
+                        : [new UiText(_status.Value), new UiText("轻量模式允许跨域请求，仅打开可信网页")]
                 },
                 new Div { Ref = _contentHost, Style = "flex: 1; display: flex; flex-direction: column; min-height: 0; overflow: auto;", Children = [content] }
             ]

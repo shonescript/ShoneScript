@@ -1,5 +1,5 @@
 using System.Diagnostics;
-using System.Globalization;
+using System.Text;
 using AngleSharp.Dom;
 using ShoneJs.Runtime;
 
@@ -18,6 +18,7 @@ internal sealed partial class HtmlScriptHost
         BindMessagingConstructors();
         BindPerformanceAndEnvironment();
         BindStorageAndCrypto();
+        BindBase64();
         BindEventAndMediaConstructors();
         BindMatchMedia();
         BindUrlObjectUrls();
@@ -115,10 +116,56 @@ internal sealed partial class HtmlScriptHost
         Method(prototype, "takeRecords", 0, (_, _) => JsValue.From(NewArray()));
     }
 
+    private void BindBase64()
+    {
+        Global("btoa", 1, (_, args) =>
+        {
+            if (args.Length == 0) throw TypeError("btoa requires a string");
+            var text = args[0].ToJsString();
+            if (text.Any(c => c > 255)) throw new JsException(Error("InvalidCharacterError", "Expected a binary string"));
+            return JsValue.From(Convert.ToBase64String(Encoding.Latin1.GetBytes(text)));
+        });
+        Global("atob", 1, (_, args) =>
+        {
+            if (args.Length == 0) throw TypeError("atob requires a string");
+            var text = args[0].ToJsString();
+            if (text.AsSpan().ContainsAny(" \t\r\n\f"))
+                text = string.Concat(text.Where(c => c is not (' ' or '\t' or '\r' or '\n' or '\f')));
+            // Browser decoding accepts omitted padding, but not partially padded input.
+            if (text.Length % 4 != 0 && !text.Contains('=')) text += new string('=', 4 - text.Length % 4);
+            try { return JsValue.From(Encoding.Latin1.GetString(Convert.FromBase64String(text))); }
+            catch (FormatException) { throw new JsException(Error("InvalidCharacterError", "Invalid base64 string")); }
+        });
+    }
+
     private void BindStorageAndCrypto()
     {
-        _window.DefineOwnProperty("localStorage", PropertyDescriptor.Data(JsValue.From(new StorageObject()), configurable: true));
-        _window.DefineOwnProperty("sessionStorage", PropertyDescriptor.Data(JsValue.From(new StorageObject()), configurable: true));
+        var prototype = NewObject();
+        Constructor("Storage", 0, _ => throw TypeError("Illegal constructor"), prototype);
+        static OrderedDictionary<string, string> Items(JsValue self) =>
+            (self.Data as StorageObject)?.Items ?? throw TypeError("Expected a Storage receiver");
+        Accessor(prototype, "length", self => JsValue.From((double)Items(self).Count));
+        Method(prototype, "getItem", 1, (self, args) => Items(self).TryGetValue(Arg(args, 0).ToJsString(), out var value)
+            ? JsValue.From(value) : JsValue.Null);
+        Method(prototype, "setItem", 2, (self, args) =>
+        {
+            Items(self)[Arg(args, 0).ToJsString()] = Arg(args, 1).ToJsString();
+            return JsValue.Undefined;
+        });
+        Method(prototype, "removeItem", 1, (self, args) =>
+        {
+            Items(self).Remove(Arg(args, 0).ToJsString());
+            return JsValue.Undefined;
+        });
+        Method(prototype, "clear", 0, (self, _) => { Items(self).Clear(); return JsValue.Undefined; });
+        Method(prototype, "key", 1, (self, args) =>
+        {
+            var items = Items(self);
+            var index = (int)Arg(args, 0).ToNumber();
+            return index >= 0 && index < items.Count ? JsValue.From(items.GetAt(index).Key) : JsValue.Null;
+        });
+        foreach (var name in new[] { "localStorage", "sessionStorage" })
+            _window.DefineOwnProperty(name, PropertyDescriptor.Data(JsValue.From(new StorageObject { Prototype = prototype }), configurable: true));
         var storage = NewObject();
         Method(storage, "estimate", 0, (_, _) =>
         {
@@ -267,6 +314,16 @@ internal sealed partial class HtmlScriptHost
         var navigator = _window.Get("navigator").Data as JsObject;
         if (navigator is not null)
         {
+            // No browser plug-ins or built-in PDF viewer are installed in this host.
+            foreach (var name in new[] { "mimeTypes", "plugins" })
+            {
+                var collection = NewObject();
+                collection.DefineOwnProperty("length", PropertyDescriptor.Data(JsValue.From(0d), writable: false));
+                Method(collection, "item", 1, (_, _) => JsValue.Null);
+                Method(collection, "namedItem", 1, (_, _) => JsValue.Null);
+                if (name == "plugins") Method(collection, "refresh", 0, (_, _) => JsValue.Undefined);
+                navigator.DefineOwnProperty(name, PropertyDescriptor.Data(JsValue.From(collection), writable: false, configurable: true));
+            }
             navigator.DefineOwnProperty("onLine", PropertyDescriptor.Data(JsValue.From(true), configurable: true));
             navigator.DefineOwnProperty("hardwareConcurrency", PropertyDescriptor.Data(JsValue.From((double)Math.Max(1, Environment.ProcessorCount)), configurable: true));
             navigator.DefineOwnProperty("deviceMemory", PropertyDescriptor.Data(JsValue.From(0d), configurable: true));
@@ -284,7 +341,15 @@ internal sealed partial class HtmlScriptHost
     {
         var start = Stopwatch.GetTimestamp();
         double Now() => Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-        performance.DefineOwnProperty("timeOrigin", PropertyDescriptor.Data(JsValue.From((double)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())));
+        var origin = JsValue.From((double)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        performance.DefineOwnProperty("timeOrigin", PropertyDescriptor.Data(origin, writable: false));
+        // Legacy Navigation Timing uses epoch milliseconds, not performance.now() offsets.
+        var timing = NewObject();
+        timing.DefineOwnProperty("navigationStart", PropertyDescriptor.Data(origin, writable: false, enumerable: true));
+        var navigation = NewObject();
+        navigation.DefineOwnProperty("type", PropertyDescriptor.Data(JsValue.From(0d), writable: false, enumerable: true));
+        performance.DefineOwnProperty("timing", PropertyDescriptor.Data(JsValue.From(timing), writable: false, configurable: true));
+        performance.DefineOwnProperty("navigation", PropertyDescriptor.Data(JsValue.From(navigation), writable: false, configurable: true));
         Method(performance, "now", 0, (_, _) => JsValue.From(Now()));
         var entries = new List<(string Name, string Type, double Start, JsValue Value)>();
         JsValue Record(string name, string type, double time, double duration)
@@ -382,44 +447,18 @@ internal sealed partial class HtmlScriptHost
 
     private sealed class StorageObject : JsObject, ILiveScriptObject
     {
-        private readonly List<KeyValuePair<string, string>> _items = [];
-
-        public StorageObject()
+        public OrderedDictionary<string, string> Items { get; } = new(StringComparer.Ordinal);
+        public override string HostObjectTag => "Storage";
+        public override IEnumerable<string> OwnPropertyKeys() => Items.Keys.Where(key => !Prototype!.HasProperty(key));
+        public override PropertyDescriptor? GetOwnProperty(string key) =>
+            Items.TryGetValue(key, out var value) && !Prototype!.HasProperty(key)
+                ? PropertyDescriptor.Data(JsValue.From(value), writable: true, enumerable: true, configurable: true) : null;
+        public override bool DefineOwnProperty(string key, PropertyDescriptor descriptor)
         {
-            DefineOwnProperty("length", PropertyDescriptor.Accessor(JsValue.From(new JsFunction((_, _) => JsValue.From((double)_items.Count)))));
+            if (descriptor.Value is not { } value) return false;
+            Items[key] = value.ToJsString();
+            return true;
         }
-
-        public override JsValue Get(string key, JsValue receiver)
-        {
-            if (key == "getItem") return JsValue.From(new JsFunction((_, args) =>
-            {
-                var name = args.Length > 0 ? args[0].ToJsString() : "undefined";
-                var index = _items.FindIndex(pair => pair.Key == name);
-                return index >= 0 ? JsValue.From(_items[index].Value) : JsValue.Null;
-            }, 1));
-            if (key == "setItem") return JsValue.From(new JsFunction((_, args) =>
-            {
-                var name = args.Length > 0 ? args[0].ToJsString() : "undefined";
-                var value = args.Length > 1 ? args[1].ToJsString() : "undefined";
-                var index = _items.FindIndex(pair => pair.Key == name);
-                if (index < 0) _items.Add(new(name, value)); else _items[index] = new(name, value);
-                return JsValue.Undefined;
-            }, 2));
-            if (key == "removeItem") return JsValue.From(new JsFunction((_, args) =>
-            {
-                var name = args.Length > 0 ? args[0].ToJsString() : "undefined";
-                _items.RemoveAll(pair => pair.Key == name);
-                return JsValue.Undefined;
-            }, 1));
-            if (key == "clear") return JsValue.From(new JsFunction((_, _) => { _items.Clear(); return JsValue.Undefined; }));
-            if (key == "key") return JsValue.From(new JsFunction((_, args) =>
-            {
-                var index = args.Length > 0 ? (int)args[0].ToNumber() : -1;
-                return index >= 0 && index < _items.Count ? JsValue.From(_items[index].Key) : JsValue.Null;
-            }, 1));
-            if (int.TryParse(key, NumberStyles.None, CultureInfo.InvariantCulture, out var numeric) && numeric >= 0 && numeric < _items.Count)
-                return JsValue.From(_items[numeric].Value);
-            return base.Get(key, receiver);
-        }
+        public override bool Delete(string key) { Items.Remove(key); return true; }
     }
 }

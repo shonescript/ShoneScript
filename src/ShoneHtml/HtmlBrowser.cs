@@ -27,6 +27,10 @@ public sealed class HtmlBrowserOptions
     public bool EnableTrustedScripts { get; init; }
     /// <summary>Selects the browser script policy. The default is <see cref="HtmlBrowserScriptMode.Auto"/>.</summary>
     public HtmlBrowserScriptMode ScriptMode { get; init; }
+    /// <summary>Allow trusted in-process pages to make cross-origin HTTP(S) fetch and XMLHttpRequest
+    /// requests and read responses without CORS approval, including from local services. Enable only
+    /// when all navigated pages and their scripts are trusted. Has no effect on isolated renderers.</summary>
+    public bool AllowTrustedCrossOriginRequests { get; init; }
     // Modern sites such as Bing commonly split the page across many image, CSS and script resources.
     public int MaximumResponseBytes { get; init; } = 8 * 1024 * 1024;
     public int MaximumPageResourceBytes { get; init; } = 32 * 1024 * 1024;
@@ -389,6 +393,7 @@ public sealed class HtmlBrowser : IDisposable
     private bool UsesTrustedTransport => Options.ScriptMode == HtmlBrowserScriptMode.TrustedInProcess ||
         Options.ScriptMode == HtmlBrowserScriptMode.Auto && Options.EnableTrustedScripts;
     private bool RunsScripts => UsesTrustedTransport && Options.ScriptOptions.EnableScripts;
+    internal bool AllowsTrustedCrossOriginRequests => RunsScripts && Options.AllowTrustedCrossOriginRequests;
     private bool WantsRenderer => Options.ScriptOptions.EnableScripts &&
         (Options.ScriptMode == HtmlBrowserScriptMode.Isolated || Options.ScriptMode == HtmlBrowserScriptMode.Auto && !Options.EnableTrustedScripts);
 

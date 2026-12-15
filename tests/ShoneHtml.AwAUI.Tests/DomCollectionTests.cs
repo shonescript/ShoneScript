@@ -100,6 +100,38 @@ public sealed class DomCollectionTests
         Assert.Equal("PASS", page.Title);
     }
 
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
+    public void SearchPageScriptsCanReadLegacyTimingPluginsAndStorage(JsEngineEnum engine)
+    {
+        var errors = new List<HtmlScriptError>();
+        using var page = HtmlPage.Parse("""
+            <script>
+              if (!(performance.timing.navigationStart > 0) || performance.timing.navigationStart !== performance.timeOrigin ||
+                  performance.navigation.type !== 0) throw new Error('navigation timing');
+              if (navigator.mimeTypes.length !== 0 || navigator.plugins.length !== 0 ||
+                  navigator.mimeTypes.item(0) !== null || navigator.plugins.namedItem('pdf') !== null) throw new Error('plugins');
+              if (!(localStorage instanceof Storage) || !(sessionStorage instanceof Storage)) throw new Error('Storage');
+              if (localStorage.setItem !== Storage.prototype.setItem) throw new Error('storage prototype');
+              localStorage.setItem('test', 42);
+              if (localStorage.test !== '42' || localStorage.key(0) !== 'test' || sessionStorage.getItem('test') !== null)
+                throw new Error('storage keys');
+              localStorage.test = 'ok';
+              if (localStorage.getItem('test') !== 'ok' || localStorage.length !== 1) throw new Error('storage update');
+              localStorage.clear();
+              if (localStorage.length !== 0 || localStorage.test !== undefined) throw new Error('storage clear');
+              if (btoa('\x00\xff') !== 'AP8=' || atob(' AP8\n') !== '\x00\xff') throw new Error('binary');
+              let invalid = 0;
+              try { btoa('中'); } catch (e) { if (e.name === 'InvalidCharacterError') invalid++; }
+              try { atob('a='); } catch (e) { if (e.name === 'InvalidCharacterError') invalid++; }
+              if (invalid === 2) document.title = 'PASS';
+            </script>
+            """, new() { ScriptEngine = engine, OnScriptError = errors.Add });
+        Assert.Empty(errors);
+        Assert.Equal("PASS", page.Title);
+    }
+
     [Fact]
     public void V8SupportsCollectionIterationAndPropertyEnumeration()
     {
