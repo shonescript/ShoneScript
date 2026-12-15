@@ -14,5 +14,6 @@
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />
+    <ProjectReference Include="../../src/ShoneHtml.MewUI/ShoneHtml.MewUI.csproj" />
   </ItemGroup>
 </Project>
