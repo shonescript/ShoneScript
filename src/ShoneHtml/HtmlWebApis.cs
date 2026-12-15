@@ -14,7 +14,7 @@ internal sealed partial class HtmlScriptHost
         BindEnvironment();
         BindEvent();
         BindNavigation();
-        BindDynamicFunction();
+        if (_v8 is null) BindDynamicFunction(); // V8 supplies its own Function constructor.
         BindUrl();
         BindFetch();
         BindScheduling();
@@ -133,6 +133,7 @@ internal sealed partial class HtmlScriptHost
             function.DefineOwnProperty("prototype", PropertyDescriptor.Data(JsValue.From(prototype)));
             prototype.DefineOwnProperty("constructor", PropertyDescriptor.Data(JsValue.From(function), writable: true, configurable: true));
         }
+        _v8?.RegisterConstructor(function, create);
         _engine.SetGlobal(name, JsValue.From(function));
     }
 

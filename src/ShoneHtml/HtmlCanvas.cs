@@ -225,8 +225,8 @@ internal sealed partial class HtmlScriptHost
 
     private void BindCanvas()
     {
-        _canvasArrayPrototype = (JsObject)((JsObject)_engine.GetGlobal("Uint8ClampedArray").Data!).Get("prototype").Data!;
-        _canvasBufferPrototype = (JsObject)((JsObject)_engine.GetGlobal("ArrayBuffer").Data!).Get("prototype").Data!;
+        _canvasArrayPrototype = _engine.Prototype("Uint8ClampedArray");
+        _canvasBufferPrototype = _engine.Prototype("ArrayBuffer");
         _canvasContextPrototype = NewObject();
         _imageDataPrototype = NewObject();
         Accessor(_canvasPrototype, "width", e => JsValue.From((double)HtmlCanvas.GetWidth(CanvasElement(e))),
@@ -307,6 +307,7 @@ internal sealed partial class HtmlScriptHost
                 right = (int)Math.Clamp(Math.Max(dx, dx + dw), 0, image.Width);
                 bottom = (int)Math.Clamp(Math.Max(dy, dy + dh), 0, image.Height);
             }
+            _v8?.ReadPixels(image.Get("data"), image.Bytes);
             canvas.WritePixels(x, y, image.Width, image.Height, image.Bytes, left, top, right - left, bottom - top);
             return JsValue.Undefined;
         });

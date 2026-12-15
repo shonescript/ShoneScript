@@ -12,7 +12,7 @@ internal sealed partial class HtmlScriptHost
     private string _readyState = "loading";
 
     private JsObject NewObject() => new() { Prototype = _nodePrototype.Prototype };
-    private JsArray NewArray() => new() { Prototype = (_engine.GetGlobal("Array").Data as JsObject)?.Get("prototype").Data as JsObject };
+    private JsArray NewArray() => new() { Prototype = _engine.Prototype("Array") };
     private JsValue NodeList(Func<IEnumerable<INode>> nodes) => JsValue.From(new DomCollection(this, nodes));
 
     private void BindDomProperties()
@@ -317,7 +317,7 @@ internal sealed partial class HtmlScriptHost
 
     private sealed record ElementProperties(JsObject Classes, JsObject Dataset, JsObject Style);
 
-    private sealed class DomCollection : JsObject
+    private sealed class DomCollection : JsObject, ILiveScriptObject
     {
         private readonly HtmlScriptHost _host;
         private readonly Func<IEnumerable<INode>> _nodes;
@@ -340,7 +340,7 @@ internal sealed partial class HtmlScriptHost
             ? _nodes().ElementAtOrDefault(index) is { } node ? _host.Wrap(node) : JsValue.Undefined : base.Get(key, receiver);
     }
 
-    private sealed class DatasetObject(HtmlScriptHost host, IElement element) : JsObject
+    private sealed class DatasetObject(HtmlScriptHost host, IElement element) : JsObject, ILiveScriptObject
     {
         public override PropertyDescriptor? GetOwnProperty(string key) => base.GetOwnProperty(key) ??
             (element.GetAttribute(DataName(key)) is { } value ? PropertyDescriptor.Data(JsValue.From(value), writable: true, configurable: true, enumerable: true) : null);
@@ -367,7 +367,7 @@ internal sealed partial class HtmlScriptHost
         private static string DataName(string key) => "data-" + Keb(key);
     }
 
-    private sealed class InlineStyleObject(HtmlScriptHost host, IElement element) : JsObject
+    private sealed class InlineStyleObject(HtmlScriptHost host, IElement element) : JsObject, ILiveScriptObject
     {
         public override JsValue Get(string key, JsValue receiver) => HasProperty(key) ? base.Get(key, receiver) : JsValue.From(GetValue(Keb(key)));
 

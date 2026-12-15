@@ -63,6 +63,8 @@ public sealed class HtmlBrowser : IDisposable
     private long _rendererGeneration;
     private int _rendererNavigations;
     private CancellationTokenSource? _navigation;
+    // Keep only the active trusted document's original response, not a snapshot of its mutated DOM.
+    private HtmlResource? _currentResource;
     private int _index = -1;
     private long _documentId;
     private long _nextDocumentId;
@@ -82,14 +84,16 @@ public sealed class HtmlBrowser : IDisposable
         if (Options.RequestTimeout <= TimeSpan.Zero || Options.RequestTimeout.TotalMilliseconds > int.MaxValue)
             throw new ArgumentOutOfRangeException(nameof(options), "Request timeout must be positive and finite.");
         ArgumentNullException.ThrowIfNull(Options.ScriptOptions);
-        if (Options.ScriptOptions.ScriptEngine != JsEngineEnum.ShoneJs)
-            throw new NotSupportedException("ClearScript is available only for trusted HTML via HtmlPage.Parse.");
+        ValidateScriptEngine(Options.ScriptOptions.ScriptEngine);
+        ScriptEngine = Options.ScriptOptions.ScriptEngine;
         ArgumentOutOfRangeException.ThrowIfNegative(Options.ScriptOptions.MaximumLoopIterations);
         Context = context ?? (_ownedContext = new BrowserContext());
         Resources = new HtmlResources(Options);
         if (!UsesTrustedTransport) _publicNetwork = new HtmlPublicNetwork(Options);
     }
 
+    /// <summary>The selected engine for trusted in-process scripts. This does not change the browser's script policy.</summary>
+    public JsEngineEnum ScriptEngine { get; private set; }
     public HtmlPage? Page { get; private set; }
     public Uri? Address => Page?.Address;
     public bool CanGoBack => _index > 0;
@@ -145,6 +149,35 @@ public sealed class HtmlBrowser : IDisposable
 
     public Task RefreshAsync() => RunAsync(() => _index < 0 ? Task.CompletedTask :
         NavigateCoreAsync(_history[_index].Request, _index, allowFragment: false));
+
+    /// <summary>Replays the current trusted document with a fresh script context, without resubmitting its request.
+    /// Subresources and scripts load normally. The selection also applies to future navigations.</summary>
+    public Task SwitchScriptEngineAsync(JsEngineEnum engine)
+    {
+        ValidateScriptEngine(engine);
+        return RunAsync(() =>
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (ScriptEngine == engine) return Task.CompletedTask;
+            ScriptEngine = engine;
+            if (_currentResource is not { } resource)
+            {
+                Changed?.Invoke();
+                return Task.CompletedTask;
+            }
+
+            var entry = _history[_index];
+            // Same-document navigation may have changed the visible URL since the response arrived.
+            return NavigateCoreAsync(entry.Request, _index, allowFragment: false, replay: resource with { Address = entry.Address });
+        });
+    }
+
+    private void ValidateScriptEngine(JsEngineEnum engine)
+    {
+        if (!Enum.IsDefined(engine)) throw new ArgumentOutOfRangeException(nameof(engine));
+        if (engine != JsEngineEnum.ShoneJs && !RunsScripts)
+            throw new NotSupportedException("ClearScript requires enabled, trusted in-process scripts.");
+    }
 
     public void UpdateScroll(double offset) => Run(() => StoreScroll(ScrollOffsetX, offset));
 
@@ -204,7 +237,7 @@ public sealed class HtmlBrowser : IDisposable
     }
 
     private async Task NavigateCoreAsync(Navigation request, int existingIndex = -1, bool allowFragment = true,
-        bool replace = false, bool rendererInitiated = false)
+        bool replace = false, bool rendererInitiated = false, HtmlResource? replay = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!rendererInitiated) _rendererNavigations = 0;
@@ -248,7 +281,9 @@ public sealed class HtmlBrowser : IDisposable
             var scope = _publicNetwork?.CreateScope();
             var contentType = request.Body is null ? null : "application/x-www-form-urlencoded";
             HtmlResource resource;
-            if (request.Html is { } html)
+            if (replay is not null)
+                resource = replay;
+            else if (request.Html is { } html)
             {
                 if (Encoding.UTF8.GetByteCount(html) > Options.MaximumResponseBytes)
                     throw new InvalidDataException("HTML exceeds the configured response limit.");
@@ -286,6 +321,7 @@ public sealed class HtmlBrowser : IDisposable
 
             var previous = Page;
             Page = pending;
+            _currentResource = RunsScripts ? resource : null;
             pending = null;
             previous?.Dispose();
             if (existingIndex < 0)
@@ -310,6 +346,8 @@ public sealed class HtmlBrowser : IDisposable
             Status = resource.IsSuccess ? DocumentStatus(Page) : $"HTTP {(int)resource.Status} {resource.Status}";
             Changed?.Invoke();
 
+            // Changed may have synchronously started another navigation or engine switch.
+            operation.Token.ThrowIfCancellationRequested();
             var active = Page;
             if (resource.IsSuccess && RunsScripts)
                 await active.LoadScriptsAsync(Options.ScriptOptions);
@@ -470,6 +508,7 @@ public sealed class HtmlBrowser : IDisposable
             _disposed = true;
             _navigation?.Cancel();
             Page?.Dispose();
+            _currentResource = null;
             Resources.Dispose();
             _publicNetwork?.Dispose();
         });

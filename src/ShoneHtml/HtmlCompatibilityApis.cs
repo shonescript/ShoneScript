@@ -326,7 +326,7 @@ internal sealed partial class HtmlScriptHost
 
     private static bool IsVisible(IElement element) => !element.HasAttribute("hidden") && element.GetAttribute("aria-hidden") != "true";
 
-    private sealed class StorageObject : JsObject
+    private sealed class StorageObject : JsObject, ILiveScriptObject
     {
         private readonly List<KeyValuePair<string, string>> _items = [];
 

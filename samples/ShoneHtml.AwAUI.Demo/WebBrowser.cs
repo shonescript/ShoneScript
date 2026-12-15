@@ -153,8 +153,8 @@ public sealed class WebBrowser : Component
         if (!nativeMode)
         {
             toolbarChildren.Add(new Button("内置网页测试") { OnClick = _ => LoadStartHtml() });
-            toolbarChildren.Add(new Button("切换为ClearScriptV8引擎") { OnClick = _ => _view.SwitchScriptEngine(JsEngineEnum.ClearScriptV8) });
-            toolbarChildren.Add(new Button("切换为ShoneJs引擎") { OnClick = _ => _view.SwitchScriptEngine(JsEngineEnum.ShoneJs) });
+            toolbarChildren.Add(new Button("切换为ClearScriptV8引擎") { OnClick = _ => SwitchScriptEngine(JsEngineEnum.ClearScriptV8) });
+            toolbarChildren.Add(new Button("切换为ShoneJs引擎") { OnClick = _ => SwitchScriptEngine(JsEngineEnum.ShoneJs) });
         }
 
         Node content = nativeMode
@@ -234,6 +234,7 @@ public sealed class WebBrowser : Component
         if (useSystemKernel)
         {
             StopFramePump();
+            _browser.Stop();
             RestoreLightweightContext();
             Navigate();
         }
@@ -244,6 +245,9 @@ public sealed class WebBrowser : Component
             Navigate();
         }
     }
+
+    private void SwitchScriptEngine(JsEngineEnum engine) =>
+        _ = RunNavigationAsync(() => _view.SwitchScriptEngineAsync(engine));
 
     private void LoadStartHtml() =>
         _ = RunNavigationAsync(() => _browser.LoadHtmlAsync(StartHtml));
@@ -256,20 +260,20 @@ public sealed class WebBrowser : Component
         }
         catch (Exception error)
         {
-            if (IsMounted) _status.Value = error.Message;
+            if (IsMounted && !_useSystemKernel.Peek()) _status.Value = error.Message;
         }
     }
 
     private void OnBrowserChanged()
     {
-        _status.Value = _browser.Status is { Length: > 0 } status ? status : "Ready";
+        if (_useSystemKernel.Peek()) return;
+        _status.Value = $"{_browser.ScriptEngine}：{(_browser.Status is { Length: > 0 } status ? status : "Ready")}";
         if (_browser.Address is { } address) _address.Value = address.AbsoluteUri;
     }
 
     private void InstallLightweightContext()
     {
         if (_lightContextInstalled) return;
-        _browserContext.Attach();
         _previousSynchronizationContext = SynchronizationContext.Current;
         SynchronizationContext.SetSynchronizationContext(_browserContext);
         _lightContextInstalled = true;
@@ -307,6 +311,8 @@ public sealed class WebBrowser : Component
 
     protected override void OnMount()
     {
+        // Disposal also dispatches through the browser context, even if the native view was never switched.
+        _browserContext.Attach();
         _browser.Changed += _browserChangedHandler;
         _mounted = true;
         if (_useSystemKernel.Peek()) Navigate();

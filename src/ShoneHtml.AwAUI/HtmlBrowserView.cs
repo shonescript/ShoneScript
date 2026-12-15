@@ -5,13 +5,14 @@ namespace ShoneHtml.AwAUI;
 /// <summary>AwAUI browser viewport that owns the page projection and paint-only viewport overrides.</summary>
 public sealed class HtmlBrowserView : Component
 {
-    private HtmlPage? _page;
+    private HtmlPage _page;
     private HtmlPage? _ownedPage;
     private HtmlDocumentComponent? _document;
     private HtmlAwAUILayoutSurface? _layoutSurface;
     private bool _useLayoutSurface;
     private bool _disposed;
     private readonly string? _inlineHtml;
+    private JsEngineEnum? _inlineEngine;
     private readonly Action<HtmlScriptError>? _report;
 
     /// <summary>Creates an owned, trusted inline page using the shared drawing surface.</summary>
@@ -20,7 +21,8 @@ public sealed class HtmlBrowserView : Component
         _inlineHtml = html ?? throw new ArgumentNullException(nameof(html));
         _report = onScriptError;
         _useLayoutSurface = true;
-        _page = HtmlPage.Parse(_inlineHtml, new() { ScriptEngine = engine, OnScriptError = _report });
+        _inlineEngine = engine;
+        _page = _ownedPage = ParseInline(engine);
         HtmlCssBridge.EnsureRegistered();
     }
 
@@ -41,9 +43,9 @@ public sealed class HtmlBrowserView : Component
         HtmlCssBridge.EnsureRegistered();
     }
 
-    public JsEngineEnum? ScriptEngine { get; private set; }
+    public JsEngineEnum? ScriptEngine => Browser?.ScriptEngine ?? _inlineEngine;
     public HtmlBrowser? Browser { get; }
-    public HtmlPage Page => _page!;
+    public HtmlPage Page => Browser?.Page ?? _page;
     public Ref<Element> ViewportRef { get; } = new();
     public HtmlDocumentComponent? DocumentComponent => _document;
     public HtmlAwAUILayoutSurface? LayoutSurface => _layoutSurface;
@@ -60,13 +62,26 @@ public sealed class HtmlBrowserView : Component
         }
     }
 
-    /// <summary>Replays the original HTML in a new context. Does not take ownership of externally supplied pages.</summary>
-    public void SwitchScriptEngine(JsEngineEnum engine)
+    /// <summary>Replays inline HTML immediately or starts a browser replay. Use <see cref="SwitchScriptEngineAsync"/> to await it.</summary>
+    public void SwitchScriptEngine(JsEngineEnum engine) => _ = SwitchScriptEngineAsync(engine);
+
+    /// <summary>Replays owned HTML or delegates to the bound browser. Externally supplied pages are left untouched.</summary>
+    public Task SwitchScriptEngineAsync(JsEngineEnum engine)
     {
-        if (ScriptEngine == engine) return;
-        ScriptEngine = engine;
-        if (!_disposed) Invalidate();
+        if (_disposed) return Task.CompletedTask;
+        if (Browser is not null) return Browser.SwitchScriptEngineAsync(engine);
+        if (_inlineHtml is null || _inlineEngine == engine) return Task.CompletedTask;
+
+        var previous = _ownedPage;
+        _page = _ownedPage = ParseInline(engine);
+        _inlineEngine = engine;
+        previous?.Dispose();
+        Invalidate();
+        return Task.CompletedTask;
     }
+
+    private HtmlPage ParseInline(JsEngineEnum engine) =>
+        HtmlPage.Parse(_inlineHtml!, new() { ScriptEngine = engine, OnScriptError = _report });
 
     protected override Node Build()
     {
@@ -76,10 +91,13 @@ public sealed class HtmlBrowserView : Component
             _ownedPage?.Dispose();
             _ownedPage = null;
         }
+        // A component instance can be remounted after switching back from the native WebView.
+        if (_ownedPage is { Lifetime.IsCancellationRequested: true })
+            _page = _ownedPage = _inlineEngine is { } engine ? ParseInline(engine) : HtmlPage.Parse("");
         if (UseLayoutSurface)
         {
             if (_layoutSurface is null || !ReferenceEquals(_layoutSurface.Page, _page))
-                _layoutSurface = new HtmlAwAUILayoutSurface(_page!);
+                _layoutSurface = new HtmlAwAUILayoutSurface(_page);
             _document = null;
             return new Div
             {
@@ -99,7 +117,7 @@ public sealed class HtmlBrowserView : Component
         }
 
         if (_document is null || !ReferenceEquals(_document.Page, _page))
-            _document = new HtmlDocumentComponent(_page!);
+            _document = new HtmlDocumentComponent(_page);
         _layoutSurface = null;
         return new Div
         {
@@ -120,6 +138,7 @@ public sealed class HtmlBrowserView : Component
 
     protected override void OnMount()
     {
+        _disposed = false;
         if (Browser is not { } browser) return;
         browser.Changed += OnBrowserChanged;
         if (browser.Page is { } current && !ReferenceEquals(current, _page)) Invalidate();
@@ -132,7 +151,6 @@ public sealed class HtmlBrowserView : Component
         if (Browser is not null) Browser.Changed -= OnBrowserChanged;
         ViewportRef.Current?.ClearStyleOverrides();
         _ownedPage?.Dispose();
-        _ownedPage = null;
         _document = null;
         _layoutSurface = null;
     }

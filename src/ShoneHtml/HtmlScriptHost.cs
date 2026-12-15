@@ -21,7 +21,9 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     private HtmlRendererDocument? Renderer => _page.RendererContext;
     private HtmlBrowserOptions? BrowserOptions => Renderer?.Options ?? _page.Browser?.Options;
     private string? _rendererFailure;
-    private readonly JsEngine _engine;
+    private readonly IHtmlScriptRuntime _engine;
+    private HtmlV8ScriptHost? _v8 => _engine as HtmlV8ScriptHost;
+    private JsEngine _shoneJs => ((HtmlShoneScriptRuntime)_engine).Engine;
     private readonly HtmlTaskQueue _tasks;
     private int _dispatchDepth;
     private bool _checkpointFailed;
@@ -47,9 +49,14 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             engineOptions.MaximumSourceLength = Math.Min(engineOptions.MaximumSourceLength, renderer.Options.MaximumResponseBytes);
             _createdNodes = Measure(page.Document, renderer.Options.MaximumDocumentDepth, renderer.Options.MaximumDocumentNodes, includeRoot: true);
         }
-        _engine = new JsEngine(engineOptions);
+        _engine = options.ScriptEngine switch
+        {
+            JsEngineEnum.ShoneJs => new HtmlShoneScriptRuntime(new JsEngine(engineOptions)),
+            JsEngineEnum.ClearScriptV8 when Renderer is null => new HtmlV8ScriptHost(page.Lifetime),
+            _ => throw new NotSupportedException("Unsupported JavaScript engine for this document.")
+        };
         _tasks = new HtmlTaskQueue(page.Context, page.Lifetime, RunTask);
-        var objectPrototype = ((JsObject)_engine.GetGlobal("Object").Data!).Get("prototype").Data as JsObject;
+        var objectPrototype = _engine.Prototype("Object");
         _eventTargetPrototype = new JsObject { Prototype = objectPrototype };
         _nodePrototype = new JsObject { Prototype = _eventTargetPrototype };
         _elementPrototype = new JsObject { Prototype = _nodePrototype };
@@ -57,19 +64,28 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         _fragmentPrototype = new JsObject { Prototype = _nodePrototype };
         _documentPrototype = new JsObject { Prototype = _nodePrototype };
         _imagePrototype = new JsObject { Prototype = _htmlElementPrototype };
-        _window = (JsObject)_engine.GetGlobal("globalThis").Data!;
-        BindNode();
-        BindElement();
+        _window = _engine.Window;
         _canvasPrototype = new JsObject { Prototype = _htmlElementPrototype };
-        BindCanvas();
-        BindDocument();
-        BindDomProperties();
-        BindHtmlElementSemantics();
-        BindDomTree();
-        BindListeners(_window);
-        _engine.SetGlobal("window", JsValue.From(_window));
-        _engine.SetGlobal("document", Wrap(page.Document));
-        BindWebApis();
+        try
+        {
+            BindNode();
+            BindElement();
+            BindCanvas();
+            BindDocument();
+            BindDomProperties();
+            BindHtmlElementSemantics();
+            BindDomTree();
+            BindListeners(_window);
+            _engine.SetGlobal("window", JsValue.From(_window));
+            _engine.SetGlobal("document", Wrap(page.Document));
+            BindWebApis();
+            _v8?.InstallBindings();
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
     }
 
     public static bool IsInlineClassicScript(IElement script) =>
@@ -82,9 +98,11 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     {
         var source = $"script[{index}]";
         _checkpointFailed = false;
-        Run(source, () => ((IJavaScriptEngine)_engine).Execute(source, text));
+        Run(source, () => Execute(source, text));
         DrainJobs(source);
     }
+
+    private void Execute(string source, string text) => _engine.Execute(source, text);
 
     public bool DispatchClick(IElement target) => DispatchEvent(target, "click");
 
@@ -153,6 +171,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     {
         _tasks.Dispose();
         DisposeTimers();
+        _engine.Dispose();
     }
 
     private void BindNode()
@@ -300,7 +319,10 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         {
             throw BudgetError(error.Message);
         }
-        catch (Exception error) when (error is JsException or JsSyntaxException or InvalidOperationException)
+        catch (Microsoft.ClearScript.ScriptInterruptedException) when (_page.Lifetime.IsCancellationRequested)
+        {
+        }
+        catch (Exception error) when (error is JsException or JsSyntaxException or InvalidOperationException or Microsoft.ClearScript.ScriptEngineException)
         {
             // Unsupported APIs in one third-party bundle are isolated to that task;
             // later scripts, timers, and DOM updates continue through the page pump.

@@ -131,16 +131,17 @@ internal sealed partial class HtmlScriptHost
         _ = LoadScriptAsync(script, done);
     }
 
-    private async Task LoadScriptAsync(Script script, Action done)
+    private async Task LoadScriptAsync(Script script, Action done, ModuleGraph? graph = null, Task? dependency = null)
     {
         var source = $"script[{script.Index}]";
         try
         {
-            var address = script.External ? ScriptAddress(script) : null;
+            var address = script.External ? graph?.Root ?? ScriptAddress(script) : null;
             if (address is not null) source += $" ({address.AbsoluteUri})";
             if (script.Module)
             {
-                var graph = await DownloadGraphAsync(script).ConfigureAwait(false);
+                if (dependency is not null) await dependency.ConfigureAwait(false);
+                graph ??= await DownloadGraphAsync(script).ConfigureAwait(false);
                 if (!PostTask(source, () => EvaluateGraph(script, graph, done))) FailToSchedule();
             }
             else
@@ -151,7 +152,7 @@ internal sealed partial class HtmlScriptHost
                 if (!PostTask(source, () =>
                 {
                     var success = false;
-                    Run(source, () => { _engine.Evaluate(text); success = true; });
+                    Run(source, () => { Execute(source, text); success = true; });
                     DrainJobs(source);
                     FinishScript(script, done, success);
                 })) FailToSchedule();
@@ -163,7 +164,7 @@ internal sealed partial class HtmlScriptHost
         {
             TerminateRenderer(error.Message);
         }
-        catch (Exception error) when (error is HttpRequestException or IOException or InvalidOperationException or FormatException or ArgumentException or ShoneJs.Parsing.JsSyntaxException)
+        catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException or InvalidOperationException or FormatException or ArgumentException or ShoneJs.Parsing.JsSyntaxException)
         {
             if (!PostTask(source, () =>
             {
@@ -236,9 +237,25 @@ internal sealed partial class HtmlScriptHost
         var sources = new Dictionary<Uri, ModuleEntry>();
         var rootRequest = root.External ? ScriptAddress(root) : new Uri($"about:shone-inline-module-{root.Index}");
         var requested = new Dictionary<Uri, Uri>();
+        var inlineBase = _page.BaseAddress;
         long bytes = 0;
         var key = await Visit(rootRequest, root.External ? null : root.Text).ConfigureAwait(false);
-        return new ModuleGraph(key, sources);
+        return new ModuleGraph(key, sources, ResolveAsync);
+
+        async Task<ModuleSource> ResolveAsync(Uri parent, string specifier)
+        {
+            var map = sources[parent].Resolutions;
+            if (map.TryGetValue(specifier, out var address)) return sources[address].Source;
+            if (!specifier.StartsWith("./", StringComparison.Ordinal) && !specifier.StartsWith("../", StringComparison.Ordinal) &&
+                !specifier.StartsWith('/') && !Uri.TryCreate(specifier, UriKind.Absolute, out _))
+                throw new HttpRequestException($"Unsupported bare module specifier '{specifier}'.");
+            var baseAddress = parent == rootRequest && !root.External ? inlineBase : parent;
+            if (!Uri.TryCreate(baseAddress, specifier, out var dependency) || !HtmlResources.IsHttpAddress(dependency))
+                throw new HttpRequestException($"Invalid module specifier '{specifier}'.");
+            address = await Visit(HtmlResources.WithoutFragment(dependency)).ConfigureAwait(false);
+            map.Add(specifier, address);
+            return sources[address].Source;
+        }
 
         async Task<Uri> Visit(Uri url, string? inline = null)
         {
@@ -251,7 +268,7 @@ internal sealed partial class HtmlScriptHost
             _page.Lifetime.ThrowIfCancellationRequested();
             var source = inline is null
                 ? await _moduleSources.GetOrAdd(url, uri => new Lazy<Task<ModuleSource>>(() => DownloadModuleAsync(uri))).Value.ConfigureAwait(false)
-                : new ModuleSource(url, _engine.ParseModule(inline, _page.Lifetime), inline.Length * 2L);
+                : CreateModule(url, inline, inline.Length * 2L);
             requested.Add(url, source.Address);
             if (sources.ContainsKey(source.Address)) return source.Address;
             bytes += source.Size;
@@ -260,27 +277,23 @@ internal sealed partial class HtmlScriptHost
                 if (Renderer is not null) throw BudgetError("Module graph size exceeded.");
                 throw new InvalidOperationException("Module graph size exceeded.");
             }
-            var baseAddress = inline is null ? source.Address : _page.BaseAddress;
-            var map = new Dictionary<string, Uri>(StringComparer.Ordinal);
-            sources.Add(source.Address, new ModuleEntry(source.Parsed, map));
-            foreach (var specifier in source.Parsed.RequestedModules)
-            {
-                if (map.ContainsKey(specifier)) continue;
-                if (!specifier.StartsWith("./", StringComparison.Ordinal) && !specifier.StartsWith("../", StringComparison.Ordinal) &&
-                    !specifier.StartsWith('/') && !Uri.TryCreate(specifier, UriKind.Absolute, out _))
-                    throw new HttpRequestException($"Unsupported bare module specifier '{specifier}'.");
-                if (!Uri.TryCreate(baseAddress, specifier, out var dependency) || !HtmlResources.IsHttpAddress(dependency))
-                    throw new HttpRequestException($"Invalid module specifier '{specifier}'.");
-                map.Add(specifier, await Visit(HtmlResources.WithoutFragment(dependency)).ConfigureAwait(false));
-            }
+            sources.Add(source.Address, new ModuleEntry(source, new(StringComparer.Ordinal)));
+            // V8 requests its dependencies directly during module linking.
+            if (source.Parsed is { } parsed)
+                foreach (var specifier in parsed.RequestedModules)
+                    await ResolveAsync(source.Address, specifier).ConfigureAwait(false);
             return source.Address;
         }
     }
 
+    private ModuleSource CreateModule(Uri address, string text, long size) => _v8 is null
+        ? new(address, _shoneJs.ParseModule(text, _page.Lifetime), null, size)
+        : new(address, null, text, size);
+
     private async Task<ModuleSource> DownloadModuleAsync(Uri uri)
     {
         var resource = await DownloadScriptAsync(uri, module: true).ConfigureAwait(false);
-        return new ModuleSource(HtmlResources.WithoutFragment(resource.Address), _engine.ParseModule(resource.DecodeUtf8(), _page.Lifetime), resource.Bytes.Length);
+        return CreateModule(HtmlResources.WithoutFragment(resource.Address), resource.DecodeUtf8(), resource.Bytes.Length);
     }
 
     private void EvaluateGraph(Script script, ModuleGraph graph, Action done)
@@ -289,13 +302,33 @@ internal sealed partial class HtmlScriptHost
         var started = false;
         Run(source, () =>
         {
-            foreach (var (id, entry) in graph.Sources)
-                if (!_registeredModules.Contains(id))
+            JsValue promise;
+            if (_v8 is not null)
+            {
+                promise = _v8.EvaluateModule(graph.Sources[graph.Root].Source, graph.ResolveAsync, out var pending);
+                if (pending is not null)
                 {
-                    _engine.RegisterModule(id, entry.Parsed, entry.Resolutions);
-                    _registeredModules.Add(id);
+                    _ = LoadScriptAsync(script, done, graph, pending);
+                    started = true;
+                    return;
                 }
-            var promise = _engine.EvaluateModule(graph.Root, _page.Lifetime);
+                if (promise.Type == JsType.Undefined)
+                {
+                    PostFinish(true, JsValue.Undefined);
+                    started = true;
+                    return;
+                }
+            }
+            else
+            {
+                foreach (var (id, entry) in graph.Sources)
+                    if (!_registeredModules.Contains(id))
+                    {
+                        _shoneJs.RegisterModule(id, entry.Source.Parsed!, entry.Resolutions);
+                        _registeredModules.Add(id);
+                    }
+                promise = _shoneJs.EvaluateModule(graph.Root, _page.Lifetime);
+            }
             var then = (promise.Data as JsObject)?.Get("then").Data as JsFunction ?? throw new InvalidOperationException("Module did not return a promise.");
             void PostFinish(bool success, JsValue reason)
             {
@@ -316,7 +349,7 @@ internal sealed partial class HtmlScriptHost
     {
         public bool External => Src is not null;
     }
-    private sealed record ModuleSource(Uri Address, JsParsedModule Parsed, long Size);
-    private sealed record ModuleEntry(JsParsedModule Parsed, IReadOnlyDictionary<string, Uri> Resolutions);
-    private sealed record ModuleGraph(Uri Root, Dictionary<Uri, ModuleEntry> Sources);
+    internal sealed record ModuleSource(Uri Address, JsParsedModule? Parsed, string? Text, long Size);
+    private sealed record ModuleEntry(ModuleSource Source, Dictionary<string, Uri> Resolutions);
+    private sealed record ModuleGraph(Uri Root, Dictionary<Uri, ModuleEntry> Sources, Func<Uri, string, Task<ModuleSource>> ResolveAsync);
 }

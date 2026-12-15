@@ -1,30 +1,35 @@
-using AngleSharp.Dom;
+using System.Runtime.CompilerServices;
 using Microsoft.ClearScript;
+using Microsoft.ClearScript.JavaScript;
 using Microsoft.ClearScript.V8;
-using ShoneJs;
+using ShoneJs.Runtime;
+using ShoneJs.Runtime.Builtins;
 
 namespace ShoneHtml;
 
-/// <summary>One V8 context per trusted inline document. Only primitive values cross the DOM bridge.</summary>
-internal sealed class HtmlV8ScriptHost : IHtmlScriptHost, IJavaScriptEngine
+/// <summary>Projects the shared browser bindings into one trusted V8 realm. The page sees
+/// native JavaScript objects and functions, never AngleSharp nodes or the bridge itself.</summary>
+internal sealed partial class HtmlV8ScriptHost : IHtmlScriptRuntime
 {
-    private readonly HtmlPage _page;
-    private readonly Action<HtmlScriptError>? _report;
-    private readonly V8ScriptEngine _engine = new();
-    private readonly ScriptObject _dispatch;
-    private readonly Dictionary<IElement, int> _ids = new(ReferenceEqualityComparer.Instance);
-    private readonly List<IElement> _elements = [];
+    private readonly V8ScriptEngine _engine = new(V8ScriptEngineFlags.HideHostExceptions);
+    private readonly ScriptObject _bridge;
+    private readonly Dictionary<string, JsObject> _prototypes = [];
+    private readonly Dictionary<JsFunction, Func<JsValue[], JsValue>> _constructors = [];
+    private readonly ConditionalWeakTable<JsObject, ScriptObject> _exports = new();
+    private readonly ConditionalWeakTable<JsObject, ScriptObject> _imports = new();
+    private readonly CancellationToken _lifetime;
+    public JsObject Window { get; } = new();
 
-    public HtmlV8ScriptHost(HtmlPage page, HtmlPageOptions options)
+    public HtmlV8ScriptHost(CancellationToken lifetime)
     {
-        _page = page;
-        _report = options.OnScriptError;
+        _lifetime = lifetime;
         try
         {
             _engine.DisableExtensionMethods = true;
-            _engine.ContinuationCallback = () => !page.Lifetime.IsCancellationRequested;
-            _engine.AddHostObject("__dom", new Func<int, string, string, string, object?>(Dom));
-            _dispatch = (ScriptObject)_engine.Evaluate("dom.js", Bootstrap);
+            _engine.ContinuationCallback = () => !lifetime.IsCancellationRequested;
+            using var factory = (ScriptObject)_engine.Evaluate("browser-bindings.js", Bootstrap);
+            _bridge = (ScriptObject)factory.Invoke(false, new Func<JsObject, string, object?, ScriptObject, object?>(Dispatch));
+            _imports.Add(Window, (ScriptObject)_bridge.InvokeMethod("window", Window));
         }
         catch
         {
@@ -33,151 +38,243 @@ internal sealed class HtmlV8ScriptHost : IHtmlScriptHost, IJavaScriptEngine
         }
     }
 
-    private int Id(IElement? element)
+    public JsObject Prototype(string name)
     {
-        if (element is null) return 0;
-        if (_ids.TryGetValue(element, out var id)) return id;
-        _elements.Add(element);
-        return _ids[element] = _elements.Count;
+        if (_prototypes.TryGetValue(name, out var prototype)) return prototype;
+        prototype = new JsObject();
+        _imports.Add(prototype, (ScriptObject)_bridge.InvokeMethod("prototype", name));
+        return _prototypes[name] = prototype;
     }
 
-    private object? Dom(int id, string operation, string key, string value)
+    public JsValue GetGlobal(string name) => name == "JSON" ? Import(_bridge.GetProperty("json")) : Window.Get(name);
+    public void SetGlobal(string name, JsValue value) => Window.Set(name, value);
+    public void RegisterConstructor(JsFunction function, Func<JsValue[], JsValue> create) => _constructors.Add(function, create);
+    public void InstallBindings() => DefineProperties(Window, ExportObject(Window));
+    public void Execute(string documentName, string source) => _engine.Execute(documentName, source);
+    public JsValue Invoke(JsFunction function, JsValue receiver, JsValue[] arguments) => function.Call(receiver, arguments);
+    public JsValue GetHandler(JsObject target, string name) => Import(ExportObject(target).GetProperty(name));
+
+    public JsValue CreatePromise(out Action<JsValue> resolve, out Action<JsValue> reject)
     {
-        var document = _page.Document;
-        switch (operation)
+        using var deferred = (ScriptObject)_bridge.InvokeMethod("defer");
+        var fulfill = (ScriptObject)deferred.GetProperty("resolve");
+        var fail = (ScriptObject)deferred.GetProperty("reject");
+        resolve = value => fulfill.Invoke(false, Export(value));
+        reject = value => fail.Invoke(false, Export(value));
+        return Import(deferred.GetProperty("promise"));
+    }
+
+    public void EnqueueMicrotask(Action action) => _bridge.InvokeMethod("enqueue", action);
+    // V8 drains its own microtask queue when the outermost script call returns.
+    public void DrainJobs() { }
+
+    public void ReadPixels(JsValue data, Span<byte> bytes)
+    {
+        if (Export(data) is IArrayBufferView view) view.ReadBytes(0, (ulong)bytes.Length, bytes, 0);
+    }
+
+    private object? Dispatch(JsObject target, string operation, object? receiver, ScriptObject args)
+    {
+        _lifetime.ThrowIfCancellationRequested();
+        try
         {
-            case "byId": return Id(document.GetElementById(key));
-            case "create": return Id(document.CreateElement(key));
-            case "query": return Id(id == 0 ? document.QuerySelector(key) : _elements[id - 1].QuerySelector(key));
+            if (target is JsFunction function)
+            {
+                var values = new JsValue[Convert.ToInt32(args.GetProperty("length"))];
+                for (var i = 0; i < values.Length; i++) values[i] = Import(args.GetProperty(i));
+                var result = operation == "new" ? _constructors[function](values) : function.Call(Import(receiver), values);
+                return Export(result);
+            }
+            // Only objects with computed property names need a Proxy. Ordinary properties
+            // (including JS expandos and event handlers) are kept entirely in V8.
+            var key = (string)receiver!;
+            switch (operation)
+            {
+                case "get": return Export(target.Get(key));
+                case "set": return target.Set(key, Import(args.GetProperty(0)), JsValue.From(target));
+                case "delete": return target.Delete(key);
+                case "has": return target.HasProperty(key);
+                case "keys":
+                    var keys = (ScriptObject)_bridge.InvokeMethod("array");
+                    int index = 0;
+                    foreach (var name in target.OwnPropertyKeys()) keys.SetProperty(index++, name);
+                    return keys;
+                default: throw new InvalidOperationException("Unknown host operation.");
+            }
         }
-        var element = _elements[id - 1];
-        switch (operation)
+        catch (JsException error)
         {
-            case "parent": return Id(element.ParentElement);
-            case "text": return element.TextContent;
-            case "html": return element.InnerHtml;
-            case "attr": return element.GetAttribute(key);
-            case "setText": element.TextContent = value; break;
-            case "setHtml": element.InnerHtml = value; break;
-            case "setAttr": element.SetAttribute(key, value); break;
-            case "removeAttr": element.RemoveAttribute(key); break;
-            case "append": element.AppendChild(_elements[int.Parse(key) - 1]); break;
-            case "remove": element.Remove(); break;
-            default: throw new ArgumentException(operation);
+            return _bridge.InvokeMethod("failure", Export(error.Value));
         }
-        _page.MarkDirty();
-        return null;
     }
 
-    void IJavaScriptEngine.Execute(string documentName, string source) => _engine.Execute(documentName, source);
-
-    public void RunInlineScript(string text, int index)
+    private object? Export(JsValue value) => value.Type switch
     {
-        var name = $"script[{index}]";
-        try { ((IJavaScriptEngine)this).Execute(name, text); }
-        catch (ScriptEngineException error) { _report?.Invoke(new(name, error)); }
-    }
+        JsType.Undefined => Undefined.Value,
+        JsType.Null => null,
+        JsType.Object or JsType.Function => ExportObject((JsObject)value.Data!),
+        JsType.Boolean or JsType.Number or JsType.String => value.Data,
+        _ => value.ToJsString()
+    };
 
-    public void FinishParsing()
+    private ScriptObject ExportObject(JsObject obj)
     {
-        Dispatch(0, "DOMContentLoaded", true, false);
-        Dispatch(-1, "load", false, false);
-    }
-
-    private bool Dispatch(int id, string type, bool bubbles, bool cancelable)
-    {
-        try { return _dispatch.Invoke(false, id, type, bubbles, cancelable) is not false; }
-        catch (ScriptEngineException error)
+        if (_imports.TryGetValue(obj, out var original)) return original;
+        if (_exports.TryGetValue(obj, out var weak) && weak.InvokeMethod("deref") is ScriptObject existing) return existing;
+        ScriptObject result;
+        if (obj is TypedArrayBuiltins.ViewObject pixels)
         {
-            _report?.Invoke(new(type, error));
-            return true;
+            var bytes = pixels.GetClampedBytes();
+            result = (ScriptObject)_bridge.InvokeMethod("pixels", bytes.Length);
+            ((IArrayBufferView)result).WriteBytes(bytes, 0, (ulong)bytes.Length, 0);
         }
-    }
+        else if (obj is JsError error)
+            result = (ScriptObject)_bridge.InvokeMethod("error", error.Name, error.Message);
+        else if (obj is JsFunction fn)
+            result = (ScriptObject)_bridge.InvokeMethod("callable", fn, _constructors.ContainsKey(fn));
+        else if (obj is JsArray)
+            result = (ScriptObject)_bridge.InvokeMethod("array");
+        else
+            result = (ScriptObject)_bridge.InvokeMethod("object", obj, obj.Prototype is { } p ? ExportObject(p) : null,
+                obj is ILiveScriptObject, obj.HostObjectTag);
 
-    public bool DispatchEvent(IElement target, string type, bool bubbles, bool cancelable)
-    {
-        var result = Dispatch(Id(target), type, bubbles, cancelable);
-        _page.PublishChanges();
+        // Register before walking descriptors: constructors and prototypes refer to each other.
+        _exports.AddOrUpdate(obj, (ScriptObject)_bridge.InvokeMethod("remember", result, obj));
+        if (obj is not (TypedArrayBuiltins.ViewObject or JsError or ILiveScriptObject)) DefineProperties(obj, result);
         return result;
     }
 
-    // No navigation, form validation or timer queue in the inline-only host.
-    public void NotifyHistory(Uri previous, bool traversing) { }
-    public bool ValidateForm(IElement element, bool report) => true;
-    public void PumpFrame() { }
-    public void PumpTasks() { }
-    public void Dispose() => _engine.Dispose();
+    private void DefineProperties(JsObject source, ScriptObject target)
+    {
+        foreach (var key in source.OwnPropertyKeys())
+        {
+            var descriptor = source.GetOwnProperty(key)!;
+            if (descriptor.IsDataDescriptor)
+                _bridge.InvokeMethod("data", target, key, Export(descriptor.Value!.Value), descriptor.Writable == true,
+                    descriptor.Enumerable == true, descriptor.Configurable == true);
+            else
+                _bridge.InvokeMethod("accessor", target, key, Export(descriptor.Get ?? JsValue.Undefined),
+                    Export(descriptor.Set ?? JsValue.Undefined), descriptor.Enumerable == true, descriptor.Configurable == true);
+        }
+    }
+
+    private JsValue Import(object? value) => value switch
+    {
+        null => JsValue.Null,
+        Undefined => JsValue.Undefined,
+        string text => JsValue.From(text),
+        bool flag => JsValue.From(flag),
+        ScriptObject script => JsValue.From(ImportObject(script)),
+        int or double or float or long or uint => JsValue.From(Convert.ToDouble(value)),
+        _ => JsValue.Undefined
+    };
+
+    private JsObject ImportObject(ScriptObject script)
+    {
+        var known = _bridge.InvokeMethod("lookup", script);
+        if (known is JsObject host) return host;
+        if (known is WeakReference<JsObject> reference && reference.TryGetTarget(out var cached)) return cached;
+        var kind = ((IJavaScriptObject)script).Kind;
+        JsObject obj = kind switch
+        {
+            JavaScriptObjectKind.Function => new JsFunction((receiver, args) => Call(script, receiver, args)),
+            JavaScriptObjectKind.Array => new JsArray(),
+            _ => new ScriptRecord(this, script)
+        };
+        _imports.Add(obj, script);
+        _bridge.InvokeMethod("track", script, new WeakReference<JsObject>(obj));
+        if (obj is JsArray array)
+        {
+            var count = Convert.ToInt32(script.GetProperty("length"));
+            for (var i = 0; i < count; i++) array.Add(Import(script.GetProperty(i)));
+        }
+        return obj;
+    }
+
+    private JsValue Call(ScriptObject callback, JsValue receiver, JsValue[] arguments)
+    {
+        var args = new object?[arguments.Length + 2];
+        args[0] = callback;
+        args[1] = Export(receiver);
+        for (var i = 0; i < arguments.Length; i++) args[i + 2] = Export(arguments[i]);
+        try { return Import(_bridge.InvokeMethod("apply", args)); }
+        catch (ScriptEngineException error) { throw new JsException(Import(error.ScriptExceptionAsObject)); }
+    }
+
+    private sealed class ScriptRecord(HtmlV8ScriptHost runtime, ScriptObject source) : JsObject
+    {
+        public override JsValue Get(string key, JsValue receiver) => runtime.Import(source.GetProperty(key));
+        public override IEnumerable<string> OwnPropertyKeys() => source.PropertyNames;
+        public override PropertyDescriptor? GetOwnProperty(string key) =>
+            PropertyDescriptor.Data(JsValue.Undefined, enumerable: true);
+    }
+
+    public void Dispose()
+    {
+        _bridge.Dispose();
+        _engine.Dispose();
+    }
 
     private const string Bootstrap = """
-        (dom => {
-            const cache = new Map(), listeners = new WeakMap(), ids = new WeakMap();
-            function events(target) {
-                const handlers = new Map();
-                listeners.set(target, handlers);
-                target.addEventListener = (type, fn) => {
-                    if (!handlers.has(type)) handlers.set(type, new Set());
-                    handlers.get(type).add(fn);
-                };
-                target.removeEventListener = (type, fn) => handlers.get(type)?.delete(fn);
-                return target;
+        dispatch => {
+            const bindings = new WeakMap(), failures = new WeakSet();
+            const lookup = bindings.get.bind(bindings), track = bindings.set.bind(bindings);
+            const define = Object.defineProperty, apply = Reflect.apply, create = Object.create;
+            const promise = Promise.resolve(), then = promise.then.bind(promise);
+            const NativePromise = Promise, Weak = WeakRef, Bytes = Uint8ClampedArray;
+            const errors = {TypeError, RangeError, SyntaxError, Error};
+            function call(host, op, receiver, args) {
+                const result = dispatch(host, op, receiver, args);
+                if (failures.has(result)) throw result.value;
+                return result;
             }
-            function wrap(id) {
-                if (!id) return null;
-                if (cache.has(id)) return cache.get(id);
-                const call = (op, key = '', value = '') => dom(id, op, String(key), String(value));
-                const node = events({
-                    get textContent() { return call('text'); },
-                    set textContent(v) { call('setText', '', v ?? ''); },
-                    get innerHTML() { return call('html'); },
-                    set innerHTML(v) { call('setHtml', '', v ?? ''); },
-                    get id() { return call('attr', 'id') ?? ''; },
-                    set id(v) { call('setAttr', 'id', v); },
-                    get className() { return call('attr', 'class') ?? ''; },
-                    set className(v) { call('setAttr', 'class', v); },
-                    get parentElement() { return wrap(call('parent')); },
-                    getAttribute: key => call('attr', key),
-                    setAttribute: (key, value) => call('setAttr', key, value),
-                    removeAttribute: key => call('removeAttr', key),
-                    querySelector: selector => wrap(call('query', selector)),
-                    appendChild(child) { call('append', ids.get(child)); return child; },
-                    remove: () => call('remove')
-                });
-                cache.set(id, node);
-                ids.set(node, id);
-                return node;
-            }
-            globalThis.window = events(globalThis);
-            globalThis.document = events({
-                readyState: 'loading',
-                get body() { return this.querySelector('body'); },
-                get documentElement() { return this.querySelector('html'); },
-                getElementById: key => wrap(dom(0, 'byId', String(key), '')),
-                querySelector: key => wrap(dom(0, 'query', String(key), '')),
-                createElement: tag => wrap(dom(0, 'create', String(tag), ''))
-            });
-            return (id, type, bubbles, cancelable) => {
-                if (id === 0) document.readyState = 'interactive';
-                if (id === -1) document.readyState = 'complete';
-                const target = id < 0 ? window : id === 0 ? document : wrap(id);
-                const path = [target];
-                if (bubbles && target !== window) {
-                    for (let p = target.parentElement; p; p = p.parentElement) path.push(p);
-                    if (target !== document) path.push(document);
-                    path.push(window);
-                }
-                let stopped = false;
-                const event = { type, target, bubbles, cancelable, defaultPrevented: false,
-                    preventDefault() { if (cancelable) this.defaultPrevented = true; },
-                    stopPropagation() { stopped = true; }
-                };
-                for (const current of path) {
-                    event.currentTarget = current;
-                    for (const fn of listeners.get(current).get(type) ?? []) fn.call(current, event);
-                    if (current['on' + type]?.call(current, event) === false) event.preventDefault();
-                    if (stopped) break;
-                }
-                return !event.defaultPrevented;
+            return {
+                json: JSON, lookup, track,
+                window(host) { track(globalThis, host); return globalThis; },
+                prototype: name => globalThis[name].prototype,
+                remember(obj, host) { track(obj, host); return new Weak(obj); },
+                failure(value) { const result = {value}; failures.add(result); return result; },
+                error(name, message) {
+                    const Ctor = Object.hasOwn(errors, name) ? errors[name] : errors.Error;
+                    const error = new Ctor(message); error.name = name; return error;
+                },
+                data: (obj, key, value, writable, enumerable, configurable) => {
+                    define(obj, key, {value, writable, enumerable, configurable});
+                },
+                accessor: (obj, key, get, set, enumerable, configurable) => {
+                    define(obj, key, {get, set, enumerable, configurable});
+                },
+                callable(host, constructible) {
+                    if (constructible) return function(...args) {
+                        return call(host, new.target ? 'new' : 'call', this, args);
+                    };
+                    return {invoke(...args) { return call(host, 'call', this, args); }}.invoke;
+                },
+                object(host, prototype, live, tag) {
+                    const obj = create(prototype ?? Object.prototype);
+                    if (tag) define(obj, Symbol.toStringTag, {value: tag, configurable: true});
+                    if (!live) return obj;
+                    return new Proxy(obj, {
+                        get: (o, k) => typeof k !== 'string' ? o[k] : call(host, 'get', k, []),
+                        set: (o, k, v) => typeof k === 'string' && call(host, 'set', k, [v]),
+                        deleteProperty: (o, k) => typeof k !== 'string' || call(host, 'delete', k, []),
+                        has: (o, k) => k in o || (typeof k === 'string' && call(host, 'has', k, [])),
+                        ownKeys: () => call(host, 'keys', '', []),
+                        getOwnPropertyDescriptor(o, k) {
+                            if (typeof k === 'string' && call(host, 'has', k, []))
+                                return {value: call(host, 'get', k, []), configurable: true, enumerable: true, writable: true};
+                        }
+                    });
+                },
+                array: () => [], pixels: length => new Bytes(length),
+                apply: (fn, receiver, ...args) => apply(fn, receiver, args),
+                defer() {
+                    let resolve, reject;
+                    const promise = new NativePromise((a, b) => {resolve = a; reject = b;});
+                    return {promise, resolve, reject};
+                },
+                enqueue: action => { then(() => { action(); }); }
             };
-        })(__dom)
+        }
         """;
 }

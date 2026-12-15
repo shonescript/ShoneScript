@@ -5,7 +5,7 @@ namespace ShoneHtml;
 public enum JsEngineEnum
 {
     ShoneJs,
-    /// <summary>Trusted inline scripts only. Requires the platform-specific ClearScript V8 native package.</summary>
+    /// <summary>Trusted inline or in-process browser documents. Requires the platform-specific ClearScript V8 native package.</summary>
     ClearScriptV8
 }
 

@@ -101,7 +101,7 @@ internal sealed partial class HtmlScriptHost
     }
 
     private JsObject ListenerTarget(JsValue value) => value.Data is NodeObject or StandaloneEventTarget or AbortSignal
-        ? (JsObject)value.Data : ReferenceEquals(value.Data, _window) ? _window : throw TypeError("Expected an event target");
+        ? (JsObject)value.Data : value.Type == JsType.Undefined || ReferenceEquals(value.Data, _window) ? _window : throw TypeError("Expected an event target");
 
     private static string RequiredEventType(JsValue[] args) => args.Length != 0 ? args[0].ToJsString() : throw TypeError("Expected an event type");
     private sealed class StandaloneEventTarget : JsObject;
@@ -191,7 +191,9 @@ internal sealed partial class HtmlScriptHost
         if (!capture && !evt.Immediate)
             Run(evt.Type, () =>
             {
-                if (target.Get("on" + evt.Type).Data is JsFunction handler &&
+                var name = "on" + evt.Type;
+                var listener = _v8 is null ? target.Get(name) : _v8.GetHandler(target, name);
+                if (listener.Data is JsFunction handler &&
                     _engine.Invoke(handler, evt.Current, arguments).Equals(JsValue.From(false)) && evt.Cancelable)
                     evt.Prevented = true;
             });

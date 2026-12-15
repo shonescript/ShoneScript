@@ -225,6 +225,7 @@ public sealed partial class HtmlPage : IDisposable
     {
         ArgumentNullException.ThrowIfNull(html);
         options ??= new HtmlPageOptions();
+        if (!Enum.IsDefined(options.ScriptEngine)) throw new ArgumentOutOfRangeException(nameof(options.ScriptEngine));
         ArgumentOutOfRangeException.ThrowIfNegative(options.MaximumLoopIterations);
         var page = new HtmlPage(new HtmlParser().ParseDocument(html), pageOptions: options);
         if (!options.EnableScripts) return page;
@@ -235,12 +236,7 @@ public sealed partial class HtmlPage : IDisposable
             {
                 if (!HtmlScriptHost.IsInlineClassicScript(scripts[index]))
                     continue;
-                page._scripts ??= options.ScriptEngine switch
-                {
-                    JsEngineEnum.ShoneJs => new HtmlScriptHost(page, options),
-                    JsEngineEnum.ClearScriptV8 => new HtmlV8ScriptHost(page, options),
-                    _ => throw new ArgumentOutOfRangeException(nameof(options.ScriptEngine))
-                };
+                page._scripts ??= new HtmlScriptHost(page, options);
                 page._scripts.RunInlineScript(scripts[index].TextContent, index + 1);
             }
             page._scripts?.FinishParsing();
@@ -587,6 +583,7 @@ public sealed partial class HtmlPage : IDisposable
     {
         var host = new HtmlScriptHost(this, new HtmlPageOptions
         {
+            ScriptEngine = Browser?.ScriptEngine ?? options.ScriptEngine,
             MaximumLoopIterations = options.MaximumLoopIterations,
             OnScriptError = error =>
             {
