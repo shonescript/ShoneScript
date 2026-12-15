@@ -1218,15 +1218,11 @@ internal sealed class HtmlStyles
             color = Color.FromArgb(channels[3], channels[0], channels[1], channels[2]);
             return true;
         }
-        if (value.Equals("rebeccapurple", StringComparison.OrdinalIgnoreCase))
-        {
-            color = Color.FromRgb(102, 51, 153);
-            return true;
-        }
-        var named = System.Drawing.Color.FromName(value.ToString());
-        if (!named.IsKnownColor || named.IsSystemColor)
+        if (value.Length > 512 || !AwAUI.Css.Values.CssColorParser.TryParse(value.ToString(), out var parsed) || parsed.DependsOnCurrentColor)
             return false;
-        color = Color.FromArgb(named.A, named.R, named.G, named.B);
+        var srgb = parsed.Value;
+        static byte Channel(float value) => (byte)MathF.Round(Math.Clamp(value, 0, 1) * 255);
+        color = Color.FromArgb(Channel(srgb.A), Channel(srgb.R), Channel(srgb.G), Channel(srgb.B));
         return true;
     }
 

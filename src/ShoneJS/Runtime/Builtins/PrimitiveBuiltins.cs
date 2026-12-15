@@ -43,6 +43,11 @@ internal sealed class PrimitiveBuiltins
         InstallMethod(_stringPrototype, "split", 2, (receiver, args) => StringSplit(receiver, args, arrayPrototype));
 
         var math = new JsObject { Prototype = objectPrototype };
+        math.DefineOwnProperty("PI", PropertyDescriptor.Data(JsValue.From(Math.PI)));
+        InstallMethod(math, "sin", 1, (_, args) => JsValue.From(Math.Sin(ToNumber(At(args, 0)))));
+        InstallMethod(math, "cos", 1, (_, args) => JsValue.From(Math.Cos(ToNumber(At(args, 0)))));
+        InstallMethod(math, "tan", 1, (_, args) => JsValue.From(Math.Tan(ToNumber(At(args, 0)))));
+        InstallMethod(math, "atan2", 2, (_, args) => JsValue.From(Math.Atan2(ToNumber(At(args, 0)), ToNumber(At(args, 1)))));
         InstallMethod(math, "round", 1, (_, args) => JsValue.From(Round(ToNumber(At(args, 0)))));
         InstallMethod(math, "sumPrecise", 1, (_, _) => JsValue.From(0d));
         setGlobal("Math", JsValue.From(math));

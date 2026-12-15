@@ -190,7 +190,7 @@ internal sealed partial class HtmlScriptHost
 
     private void BindMediaConstructors()
     {
-        foreach (var name in new[] { "SVGElement", "SVGSVGElement", "SVGForeignObjectElement", "SVGAnimateElement", "HTMLMediaElement", "HTMLCanvasElement", "KeyframeEffect", "DocumentTimeline", "Path2D", "ImageBitmap", "ImageData", "ImageDecoder", "OffscreenCanvas", "WebGLRenderingContext", "WebGL2RenderingContext", "AudioContext", "OfflineAudioContext", "EyeDropper" })
+        foreach (var name in new[] { "SVGElement", "SVGSVGElement", "SVGForeignObjectElement", "SVGAnimateElement", "HTMLMediaElement", "HTMLCanvasElement", "KeyframeEffect", "DocumentTimeline", "ImageDecoder", "WebGLRenderingContext", "WebGL2RenderingContext", "AudioContext", "OfflineAudioContext", "EyeDropper" })
             Constructor(name, 0, _ => JsValue.From(NewObject()), NewObject());
         var animationPrototype = NewObject();
         Constructor("Animation", 0, _ => JsValue.From(NewObject()), animationPrototype);
@@ -209,19 +209,9 @@ internal sealed partial class HtmlScriptHost
         _elementPrototype.DefineOwnProperty("createSVGRect", PropertyDescriptor.Data(JsValue.From(new JsFunction(_ => JsValue.From(NewObject()))), configurable: true));
         if (_window.Get("HTMLCanvasElement").Data is JsObject canvasConstructor)
             canvasConstructor.DefineOwnProperty("prototype", PropertyDescriptor.Data(JsValue.From(_canvasPrototype), writable: true, configurable: true));
-        Global("createImageBitmap", 1, (_, _) => ResolvedPromise());
-        Method(_canvasPrototype, "toBlob", 1, (_, _) => JsValue.Undefined);
+        BindCanvasImages();
         Method(_canvasPrototype, "captureStream", 0, (_, _) => throw new JsException(Error("NotSupportedError", "Canvas capture is not available")));
-        var canvasContextConstructor = NewObject();
-        canvasContextConstructor.DefineOwnProperty("prototype", PropertyDescriptor.Data(JsValue.From(_canvasContextPrototype), configurable: true));
-        _window.DefineOwnProperty("CanvasRenderingContext2D", PropertyDescriptor.Data(JsValue.From(canvasContextConstructor), configurable: true));
-        ReflectCompatibilityMediaProperty(_canvasContextPrototype, "filter");
-        ReflectCompatibilityMediaProperty(_canvasContextPrototype, "letterSpacing");
-        ReflectCompatibilityMediaProperty(_canvasContextPrototype, "fontKerning");
-        Method(_canvasContextPrototype, "roundRect", 4, (_, _) => JsValue.Undefined);
-        Method(_canvasContextPrototype, "createConicGradient", 3, (_, _) => JsValue.From(NewObject()));
-        if (_window.Get("OffscreenCanvas").Data is JsObject offscreen && offscreen.Get("prototype").Data is JsObject offscreenPrototype)
-            Method(offscreenPrototype, "getContext", 1, (_, args) => args.Length > 0 && args[0].ToJsString() == "2d" ? JsValue.From(NewObject()) : JsValue.Null);
+        Constructor("CanvasRenderingContext2D", 0, _ => throw TypeError("Illegal constructor"), _canvasContextPrototype);
         foreach (var tag in new[] { "video", "audio" })
         {
             var prototype = _htmlPrototypes.GetValueOrDefault(tag);

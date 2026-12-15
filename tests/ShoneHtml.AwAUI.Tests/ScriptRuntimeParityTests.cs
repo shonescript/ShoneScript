@@ -76,6 +76,31 @@ public sealed class ScriptRuntimeParityTests
     [Theory]
     [InlineData(JsEngineEnum.ShoneJs)]
     [InlineData(JsEngineEnum.ClearScriptV8)]
+    public void CanvasVectorDrawingAndImageDataSharePixels(JsEngineEnum engine)
+    {
+        var errors = new List<HtmlScriptError>();
+        using var page = HtmlPage.Parse("""
+            <canvas width=16 height=16></canvas><script>
+              const ctx = document.querySelector('canvas').getContext('2d', {alpha:false});
+              const path = new Path2D(); path.arc(4,4,3,0,Math.PI*2);
+              const gradient = ctx.createLinearGradient(0,0,10,0);
+              gradient.addColorStop(0,'red'); gradient.addColorStop(1,'red');
+              ctx.translate(4,0); ctx.fillStyle = gradient; ctx.fill(path);
+              const bytes = new Uint8ClampedArray(4);
+              const image = new ImageData(bytes,1,1);
+              bytes[1] = 128; bytes[3] = 255; ctx.putImageData(image,0,0);
+              document.title = [ctx.getContextAttributes().alpha, image.data === bytes,
+                ctx.getImageData(0,0,1,1).data[1], ctx.getImageData(8,4,1,1).data[0],
+                ctx.getImageData(15,15,1,1).data[3]].join(':');
+            </script>
+            """, new() { ScriptEngine = engine, OnScriptError = errors.Add });
+        Assert.Empty(errors);
+        Assert.Equal("false:true:128:255:255", page.Title);
+    }
+
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
     public void CanvasClampedArrayAndHostErrors(JsEngineEnum engine)
     {
         var errors = new List<HtmlScriptError>();

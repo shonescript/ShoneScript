@@ -68,6 +68,14 @@ internal sealed partial class HtmlV8ScriptHost : IHtmlScriptRuntime
     // V8 drains its own microtask queue when the outermost script call returns.
     public void DrainJobs() { }
 
+    internal bool BindClampedPixels(JsObject source, TypedArrayBuiltins.ViewObject view)
+    {
+        if (!_imports.TryGetValue(source, out var script) || script is not IArrayBufferView buffer ||
+            buffer.Size != (ulong)view.Length || _bridge.InvokeMethod("isClamped", script) is not true) return false;
+        _imports.Add(view, script);
+        return true;
+    }
+
     public void ReadPixels(JsValue data, Span<byte> bytes)
     {
         if (Export(data) is IArrayBufferView view) view.ReadBytes(0, (ulong)bytes.Length, bytes, 0);
@@ -230,6 +238,7 @@ internal sealed partial class HtmlV8ScriptHost : IHtmlScriptRuntime
             }
             return {
                 json: JSON, lookup, track,
+                isClamped: value => value instanceof Bytes,
                 window(host) { track(globalThis, host); return globalThis; },
                 prototype: name => globalThis[name].prototype,
                 remember(obj, host) { track(obj, host); return new Weak(obj); },

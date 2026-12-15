@@ -28,7 +28,7 @@ public sealed class HtmlAwAUILayoutSurface : Component
 {
     private readonly HtmlPage _page;
     private readonly HtmlLayout _layout = new();
-    private readonly Dictionary<IElement, Bitmap> _images = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<IElement, HtmlBitmapCache> _images = new(ReferenceEqualityComparer.Instance);
     private HtmlLayoutResult? _result;
     private HtmlScrollFrame? _frame;
     private TextEngine? _textEngine;
@@ -220,18 +220,10 @@ public sealed class HtmlAwAUILayoutSurface : Component
 
     private Bitmap? TryGetBitmap(IElement element)
     {
-        var pixels = element.LocalName == "canvas" ? _page.GetCanvasSnapshot(element) : _page.GetPixels(element);
-        if (pixels is null) return null;
-        if (_images.TryGetValue(element, out var existing) && existing.Width == pixels.Width && existing.Height == pixels.Height)
-        {
-            using var next = Bitmap.FromRgbaUnpremultiplied(pixels.Rgba, new PixelSize(pixels.Width, pixels.Height));
-            next.CopyTo(existing);
-            return existing;
-        }
-        existing?.Dispose();
-        var bitmap = Bitmap.FromRgbaUnpremultiplied(pixels.Rgba, new PixelSize(pixels.Width, pixels.Height));
-        _images[element] = bitmap;
-        return bitmap;
+        var pixels = element.LocalName == "canvas" ? _page.GetCanvasPixels(element) : _page.GetPixels(element);
+        if (!_images.TryGetValue(element, out var cache)) _images[element] = cache = new();
+        cache.Update(pixels);
+        return cache.Bitmap;
     }
 
     private void TrimImageCache()

@@ -6,26 +6,34 @@ using ShoneJs.Runtime.Builtins;
 
 namespace ShoneHtml;
 
-internal sealed class HtmlCanvas(HtmlPage page, IElement element)
+internal sealed partial class HtmlCanvas(HtmlPage page, IElement element)
 {
     internal const int MaximumDimension = 2048;
     internal const int MaximumPixels = 1_048_576;
     private const int MaximumSavedStates = 64;
     private readonly Stack<DrawState> _saved = new();
-    private DrawState _state = new(Color.FromRgb(0, 0, 0), 1);
+    internal DrawState State { get; set; } = new();
+    internal CanvasPath Path { get; private set; } = new();
     private byte[]? _rgba;
     private HtmlRendererPixels? _published;
+
+    internal bool Opaque { get; private set; }
+    internal void MakeOpaque()
+    {
+        Opaque = true;
+        ClearBitmap();
+    }
 
     internal int Width => GetWidth(element);
     internal int Height => GetHeight(element);
     internal int RetainedBytes => _rgba?.Length ?? 0;
-    internal string FillStyle => _state.Fill.A == 255
-        ? $"#{_state.Fill.R:x2}{_state.Fill.G:x2}{_state.Fill.B:x2}"
-        : FormattableString.Invariant($"rgba({_state.Fill.R}, {_state.Fill.G}, {_state.Fill.B}, {_state.Fill.A / 255d:0.###})");
+    internal static string CssColor(Color c) => c.A == 255
+        ? $"#{c.R:x2}{c.G:x2}{c.B:x2}"
+        : FormattableString.Invariant($"rgba({c.R}, {c.G}, {c.B}, {c.A / 255d:0.###})");
     internal double GlobalAlpha
     {
-        get => _state.Alpha;
-        set { if (value is >= 0 and <= 1) _state = _state with { Alpha = value }; }
+        get => State.Alpha;
+        set { if (value is >= 0 and <= 1) State = State with { Alpha = value }; }
     }
 
     internal static bool IsCanvas(IElement element) => element.LocalName == "canvas" && element.NamespaceUri == NamespaceNames.HtmlUri;
@@ -47,26 +55,27 @@ internal sealed class HtmlCanvas(HtmlPage page, IElement element)
 
     internal void Reset()
     {
-        _state = new(Color.FromRgb(0, 0, 0), 1);
+        State = new();
+        Path = new();
         _saved.Clear();
-        _rgba = null;
-        _published = null;
+        ClearBitmap();
     }
 
-    internal void SetFillStyle(string value)
+    internal void ClearBitmap()
     {
-        if (value.Length <= 128 && HtmlStyles.TryColor(value.AsSpan().Trim(), out var color))
-            _state = _state with { Fill = color };
+        _rgba = null;
+        if (Opaque && CanAllocate(Width, Height)) EnsurePixels(Width, Height);
+        PixelsChanged();
     }
 
     internal void Save()
     {
-        if (_saved.Count < MaximumSavedStates) _saved.Push(_state);
+        if (_saved.Count < MaximumSavedStates) _saved.Push(State);
     }
 
     internal void Restore()
     {
-        if (_saved.TryPop(out var state)) _state = state;
+        if (_saved.TryPop(out var state)) State = state;
     }
 
     internal HtmlRendererPixels? GetPixels() => _rgba is null ? null : _published ??= new(Width, Height, (byte[])_rgba.Clone());
@@ -77,11 +86,19 @@ internal sealed class HtmlCanvas(HtmlPage page, IElement element)
         var canvasHeight = Height;
         if (!CanAllocate(canvasWidth, canvasHeight) || !double.IsFinite(x) || !double.IsFinite(y) ||
             !double.IsFinite(width) || !double.IsFinite(height) || width == 0 || height == 0) return;
+        // Preserve unpremultiplied channel precision for the common solid, axis-aligned case.
+        if (!State.Transform.IsIdentity || State.Clip.Length != 0 || !clear &&
+            (State.Fill is not Color || State.Composite != "source-over" || State.HasEffects))
+        {
+            PaintRectangle(x, y, width, height, clear, false);
+            return;
+        }
+        var fill = clear ? default : (Color)State.Fill;
         var left = Math.Clamp(Math.Min(x, x + width), 0, canvasWidth);
         var right = Math.Clamp(Math.Max(x, x + width), 0, canvasWidth);
         var top = Math.Clamp(Math.Min(y, y + height), 0, canvasHeight);
         var bottom = Math.Clamp(Math.Max(y, y + height), 0, canvasHeight);
-        var alpha = _state.Fill.A / 255d * _state.Alpha;
+        var alpha = fill.A / 255d * State.Alpha;
         if (left >= right || top >= bottom || (clear ? _rgba is null : alpha == 0)) return;
         var startX = (int)Math.Floor(left);
         var endX = (int)Math.Ceiling(right);
@@ -99,10 +116,17 @@ internal sealed class HtmlCanvas(HtmlPage page, IElement element)
                 var pixel = _rgba.AsSpan((row * canvasWidth + column) * 4, 4);
                 if (clear)
                 {
-                    pixel[3] = Byte(pixel[3] * (1 - coverage));
-                    if (pixel[3] == 0) pixel.Clear();
+                    if (Opaque)
+                    {
+                        for (var i = 0; i < 3; i++) pixel[i] = Byte(pixel[i] * (1 - coverage));
+                    }
+                    else
+                    {
+                        pixel[3] = Byte(pixel[3] * (1 - coverage));
+                        if (pixel[3] == 0) pixel.Clear();
+                    }
                 }
-                else Blend(pixel, _state.Fill, alpha * coverage);
+                else Blend(pixel, fill, alpha * coverage);
             }
         }
         PixelsChanged();
@@ -130,8 +154,11 @@ internal sealed class HtmlCanvas(HtmlPage page, IElement element)
         Interpreter.ChargeNativeWork((long)columns * rows / 4);
         if (!EnsurePixels(canvasWidth, canvasHeight)) return;
         for (var row = 0; row < rows; row++)
-            source.Slice(((dirtyY + imageY + row) * width + dirtyX + imageX) * 4, columns * 4)
-                .CopyTo(_rgba.AsSpan(((canvasY + row) * canvasWidth + canvasX) * 4));
+        {
+            var target = _rgba.AsSpan(((canvasY + row) * canvasWidth + canvasX) * 4, columns * 4);
+            source.Slice(((dirtyY + imageY + row) * width + dirtyX + imageX) * 4, columns * 4).CopyTo(target);
+            if (Opaque) for (int i = 3; i < target.Length; i += 4) target[i] = 255;
+        }
         PixelsChanged();
     }
 
@@ -156,6 +183,7 @@ internal sealed class HtmlCanvas(HtmlPage page, IElement element)
         if (!page.ReserveCanvas(this, length)) return false;
         Interpreter.ChargeNativeWork(length / 16);
         _rgba = new byte[length];
+        if (Opaque) for (int i = 3; i < length; i += 4) _rgba[i] = 255;
         return true;
     }
 
@@ -178,7 +206,7 @@ internal sealed class HtmlCanvas(HtmlPage page, IElement element)
     }
 
     private static byte Byte(double value) => (byte)Math.Round(Math.Clamp(value, 0, 255), MidpointRounding.AwayFromZero);
-    private readonly record struct DrawState(Color Fill, double Alpha);
+
 }
 
 public sealed partial class HtmlPage
@@ -238,15 +266,17 @@ internal sealed partial class HtmlScriptHost
             var element = CanvasElement(e);
             if (Arg(a, 0).ToJsString() != "2d") return JsValue.Null;
             if (_canvasContexts.TryGetValue(element, out var existing)) return JsValue.From(existing);
-            var readFrequently = Arg(a, 1).Data is JsObject options && options.Get("willReadFrequently").ToBoolean();
-            return JsValue.From(_canvasContexts.GetValue(element, key => new CanvasContext(_page.GetCanvas(key), key, readFrequently)
+            var options = Arg(a, 1).Data as JsObject;
+            var readFrequently = options?.Get("willReadFrequently").ToBoolean() ?? false;
+            var canvas = _page.GetCanvas(element);
+            if (options?.Get("alpha").Data is false) canvas.MakeOpaque();
+            return JsValue.From(_canvasContexts.GetValue(element, key => new CanvasContext(canvas, key, readFrequently)
             {
                 Prototype = _canvasContextPrototype
             }));
         });
         Accessor(_canvasContextPrototype, "canvas", e => Wrap(Context2D(e).Element));
-        Accessor(_canvasContextPrototype, "fillStyle", e => JsValue.From(Context2D(e).Canvas.FillStyle),
-            (e, v) => Context2D(e).Canvas.SetFillStyle(v.ToJsString()));
+        BindCanvasDrawing();
         Accessor(_canvasContextPrototype, "globalAlpha", e => JsValue.From(Context2D(e).Canvas.GlobalAlpha),
             (e, v) => Context2D(e).Canvas.GlobalAlpha = v.ToNumber());
         Method(_canvasContextPrototype, "save", 0, (e, _) => { Context2D(e).Canvas.Save(); return JsValue.Undefined; });
@@ -263,7 +293,7 @@ internal sealed partial class HtmlScriptHost
         {
             var context = Context2D(e);
             var attributes = NewObject();
-            attributes.Set("alpha", JsValue.From(true));
+            attributes.Set("alpha", JsValue.From(!context.Canvas.Opaque));
             attributes.Set("colorSpace", JsValue.From("srgb"));
             attributes.Set("colorType", JsValue.From("unorm8"));
             attributes.Set("desynchronized", JsValue.From(false));

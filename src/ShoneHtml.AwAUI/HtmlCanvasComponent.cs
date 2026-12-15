@@ -2,24 +2,44 @@ using AngleSharp.Dom;
 using AwAUI;
 using AwAUI.Graphics;
 using AwAUI.UI;
-using UiDrawingSurface = AwAUI.UI.DrawingSurface;
 using UiElement = AwAUI.UI.Element;
 using UiNode = AwAUI.UI.Node;
 
 namespace ShoneHtml.AwAUI;
+
+// Internal snapshots are immutable and shared until the next draw. Never retain a stale
+// bitmap after a resize/reset or upload the same pixels again on an unrelated page change.
+internal sealed class HtmlBitmapCache : IDisposable
+{
+    private HtmlRendererPixels? _source;
+    internal Bitmap? Bitmap { get; private set; }
+
+    internal bool Update(HtmlRendererPixels? source)
+    {
+        if (ReferenceEquals(_source, source)) return false;
+        var next = source == null ? null : Bitmap.FromRgbaUnpremultiplied(source.Rgba, new PixelSize(source.Width, source.Height));
+        Bitmap?.Dispose();
+        Bitmap = next;
+        _source = source;
+        return true;
+    }
+
+    public void Dispose() => Update(null);
+}
 
 /// <summary>Canvas projection backed by the core RGBA snapshot and AwAUI's paint-only invalidation path.</summary>
 public sealed class HtmlCanvasComponent : Component
 {
     private readonly HtmlPage _page;
     private readonly IElement _canvas;
-    private Bitmap? _bitmap;
-    private bool _disposed;
+    private readonly HtmlBitmapCache _cache = new();
+    private (int Width, int Height) _size;
 
     public HtmlCanvasComponent(HtmlPage page, IElement canvas)
     {
         _page = page ?? throw new ArgumentNullException(nameof(page));
         _canvas = canvas ?? throw new ArgumentNullException(nameof(canvas));
+        Key = canvas;
     }
 
     public Ref<UiElement> SurfaceRef { get; } = new();
@@ -27,15 +47,14 @@ public sealed class HtmlCanvasComponent : Component
 
     protected override UiNode Build()
     {
-        var width = ParseDimension(_canvas.GetAttribute("width"), 300);
-        var height = ParseDimension(_canvas.GetAttribute("height"), 150);
-        ReplaceBitmap(_page.GetCanvasSnapshot(_canvas), width, height);
-        return new UiDrawingSurface
+        _size = (HtmlCanvas.GetWidth(_canvas), HtmlCanvas.GetHeight(_canvas));
+        _cache.Update(_page.GetCanvasPixels(_canvas));
+        return new DrawingSurface
         {
             Key = "shone-html-canvas",
             Ref = SurfaceRef,
-            Width = width,
-            Height = height,
+            Width = _size.Width,
+            Height = _size.Height,
             PaintVersion = PaintInvalidationCount,
             Draw = Paint
         };
@@ -45,54 +64,26 @@ public sealed class HtmlCanvasComponent : Component
 
     protected override void OnUnmount()
     {
-        if (_disposed) return;
-        _disposed = true;
         _page.Changed -= OnPageChanged;
         SurfaceRef.Current?.ClearStyleOverrides();
-        _bitmap?.Dispose();
-        _bitmap = null;
+        _cache.Dispose();
     }
 
     private void Paint(DrawingSurfacePaintContext context)
     {
-        if (_bitmap is { IsDisposed: false } bitmap)
+        if (_cache.Bitmap is { IsDisposed: false } bitmap)
             context.DrawingContext.DrawImage(bitmap, new Rect(0, 0, context.ContentBox.Width, context.ContentBox.Height));
     }
 
     private void OnPageChanged()
     {
-        if (_disposed) return;
-        PaintInvalidationCount++;
-        var snapshot = _page.GetCanvasSnapshot(_canvas);
-        if (snapshot is not null)
+        if (_size != (HtmlCanvas.GetWidth(_canvas), HtmlCanvas.GetHeight(_canvas)))
         {
-            var next = Bitmap.FromRgbaUnpremultiplied(snapshot.Rgba, new PixelSize(snapshot.Width, snapshot.Height));
-            _bitmap?.Dispose();
-            _bitmap = next;
-        }
-        if (SurfaceRef.Current is DrawingSurfaceElement surface)
-            surface.InvalidatePaint();
-    }
-
-    private void ReplaceBitmap(HtmlRendererPixels? snapshot, float width, float height)
-    {
-        if (snapshot is null) return;
-        if (_bitmap is not null && _bitmap.Width == snapshot.Width && _bitmap.Height == snapshot.Height)
-        {
-            using var next = Bitmap.FromRgbaUnpremultiplied(snapshot.Rgba, new PixelSize(snapshot.Width, snapshot.Height));
-            next.CopyTo(_bitmap);
+            Invalidate();
             return;
         }
-        _bitmap?.Dispose();
-        _bitmap = Bitmap.FromRgbaUnpremultiplied(snapshot.Rgba, new PixelSize(snapshot.Width, snapshot.Height));
-    }
-
-    private static float ParseDimension(string? value, int fallback)
-    {
-        var text = value.AsSpan().TrimStart(" \t\r\n\f");
-        if (!text.IsEmpty && text[0] == '+') text = text[1..];
-        var length = 0;
-        while (length < text.Length && char.IsAsciiDigit(text[length])) length++;
-        return length > 0 && int.TryParse(text[..length], out var result) && result > 0 ? result : fallback;
+        if (!_cache.Update(_page.GetCanvasPixels(_canvas))) return;
+        PaintInvalidationCount++;
+        if (SurfaceRef.Current is DrawingSurfaceElement surface) surface.InvalidatePaint();
     }
 }
