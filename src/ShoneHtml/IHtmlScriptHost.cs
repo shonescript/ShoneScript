@@ -2,7 +2,7 @@ using AngleSharp.Dom;
 
 namespace ShoneHtml;
 
-public enum HtmlScriptEngine
+public enum JsEngineEnum
 {
     ShoneJs,
     /// <summary>Trusted inline scripts only. Requires the platform-specific ClearScript V8 native package.</summary>

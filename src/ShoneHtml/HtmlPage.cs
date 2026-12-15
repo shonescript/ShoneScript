@@ -12,7 +12,7 @@ namespace ShoneHtml;
 /// <summary>Settings for application-supplied HTML and JavaScript.</summary>
 public sealed class HtmlPageOptions
 {
-    public HtmlScriptEngine ScriptEngine { get; init; } = HtmlScriptEngine.ShoneJs;
+    public JsEngineEnum ScriptEngine { get; init; } = JsEngineEnum.ShoneJs;
     public bool EnableScripts { get; init; } = true;
     /// <summary>ShoneJs only. V8 does not count loop iterations.</summary>
     public int MaximumLoopIterations { get; init; } = 1_000_000;
@@ -237,8 +237,8 @@ public sealed partial class HtmlPage : IDisposable
                     continue;
                 page._scripts ??= options.ScriptEngine switch
                 {
-                    HtmlScriptEngine.ShoneJs => new HtmlScriptHost(page, options),
-                    HtmlScriptEngine.ClearScriptV8 => new ClearScriptHtmlHost(page, options),
+                    JsEngineEnum.ShoneJs => new HtmlScriptHost(page, options),
+                    JsEngineEnum.ClearScriptV8 => new HtmlV8ScriptHost(page, options),
                     _ => throw new ArgumentOutOfRangeException(nameof(options.ScriptEngine))
                 };
                 page._scripts.RunInlineScript(scripts[index].TextContent, index + 1);

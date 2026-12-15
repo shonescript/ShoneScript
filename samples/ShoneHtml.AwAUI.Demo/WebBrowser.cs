@@ -9,7 +9,7 @@ using UiText = AwAUI.UI.Text;
 
 namespace ShoneBrowser;
 
-public sealed class BrowserShell : Component
+public sealed class WebBrowser : Component
 {
     private readonly HtmlBrowser _browser;
     private readonly HtmlBrowserView _view;
@@ -95,7 +95,7 @@ public sealed class BrowserShell : Component
     </html>
     """;
 
-    public BrowserShell()
+    public WebBrowser()
     {
         _browser = new HtmlBrowser(new HtmlBrowserOptions
         {
@@ -148,10 +148,14 @@ public sealed class BrowserShell : Component
                 OnSubmit = _ => Navigate()
             },
             new Button("前往") { OnClick = _ => Navigate() },
-            new Button(nativeMode ? "ShoneHtml 轻量模式" : "系统内核模式") { OnClick = _ => SwitchEngine() }
+            new Button(nativeMode ? "ShoneHtml轻量模式" : "WebView系统模式") { OnClick = _ => SwitchWebEngine() }
         };
         if (!nativeMode)
-            toolbarChildren.Add(new Button("内置渲染测试") { OnClick = _ => LoadStartHtml() });
+        {
+            toolbarChildren.Add(new Button("内置网页测试") { OnClick = _ => LoadStartHtml() });
+            toolbarChildren.Add(new Button("切换为ClearScriptV8引擎") { OnClick = _ => _view.SwitchScriptEngine(JsEngineEnum.ClearScriptV8) });
+            toolbarChildren.Add(new Button("切换为ShoneJs引擎") { OnClick = _ => _view.SwitchScriptEngine(JsEngineEnum.ShoneJs) });
+        }
 
         Node content = nativeMode
             ? new WebView
@@ -223,7 +227,7 @@ public sealed class BrowserShell : Component
         else _ = RunNavigationAsync(_browser.RefreshAsync);
     }
 
-    private void SwitchEngine()
+    private void SwitchWebEngine()
     {
         bool useSystemKernel = !_useSystemKernel.Peek();
         _useSystemKernel.Value = useSystemKernel;

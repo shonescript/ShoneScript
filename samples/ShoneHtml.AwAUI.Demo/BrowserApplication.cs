@@ -8,7 +8,7 @@ public sealed class BrowserApplication : Application
 {
     public override void OnFrameworkInitializationCompleted()
     {
-        var shell = new BrowserShell();
+        var shell = new WebBrowser();
         switch (Lifetime)
         {
             case DesktopApplicationLifetime desktop:

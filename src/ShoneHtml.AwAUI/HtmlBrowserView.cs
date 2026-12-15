@@ -15,31 +15,13 @@ public sealed class HtmlBrowserView : Component
     private readonly Action<HtmlScriptError>? _report;
 
     /// <summary>Creates an owned, trusted inline page using the shared drawing surface.</summary>
-    public HtmlBrowserView(string html, HtmlScriptEngine engine, Action<HtmlScriptError>? onScriptError = null)
+    public HtmlBrowserView(string html, JsEngineEnum engine = JsEngineEnum.ShoneJs, Action<HtmlScriptError>? onScriptError = null)
     {
         HtmlCssBridge.EnsureRegistered();
         _inlineHtml = html ?? throw new ArgumentNullException(nameof(html));
         _report = onScriptError;
         _useLayoutSurface = true;
         SwitchScriptEngine(engine);
-    }
-
-    public HtmlScriptEngine? ScriptEngine { get; private set; }
-
-    /// <summary>Replays the original HTML in a new context. Does not take ownership of externally supplied pages.</summary>
-    public void SwitchScriptEngine(HtmlScriptEngine engine)
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_inlineHtml is null) throw new InvalidOperationException("Only inline views can switch engines.");
-        if (ScriptEngine == engine) return;
-        var next = HtmlPage.Parse(_inlineHtml, new() { ScriptEngine = engine, OnScriptError = _report });
-        var previous = _ownedPage;
-        _page = _ownedPage = next;
-        ScriptEngine = engine;
-        _layoutSurface = null;
-        _document = null;
-        previous?.Dispose();
-        if (previous is not null) Invalidate();
     }
 
     public HtmlBrowserView(HtmlPage page)
@@ -59,6 +41,7 @@ public sealed class HtmlBrowserView : Component
         HtmlCssBridge.EnsureRegistered();
     }
 
+    public JsEngineEnum? ScriptEngine { get; private set; }
     public HtmlBrowser? Browser { get; }
     public HtmlPage Page => _page!;
     public Ref<Element> ViewportRef { get; } = new();
@@ -75,6 +58,22 @@ public sealed class HtmlBrowserView : Component
             _useLayoutSurface = value;
             if (!_disposed) Invalidate();
         }
+    }
+
+    /// <summary>Replays the original HTML in a new context. Does not take ownership of externally supplied pages.</summary>
+    public void SwitchScriptEngine(JsEngineEnum engine)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_inlineHtml is null) throw new InvalidOperationException("Only inline views can switch engines.");
+        if (ScriptEngine == engine) return;
+        var next = HtmlPage.Parse(_inlineHtml, new() { ScriptEngine = engine, OnScriptError = _report });
+        var previous = _ownedPage;
+        _page = _ownedPage = next;
+        ScriptEngine = engine;
+        _layoutSurface = null;
+        _document = null;
+        previous?.Dispose();
+        if (previous is not null) Invalidate();
     }
 
     protected override Node Build()

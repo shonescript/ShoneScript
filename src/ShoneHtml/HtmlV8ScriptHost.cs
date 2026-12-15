@@ -6,7 +6,7 @@ using ShoneJs;
 namespace ShoneHtml;
 
 /// <summary>One V8 context per trusted inline document. Only primitive values cross the DOM bridge.</summary>
-internal sealed class ClearScriptHtmlHost : IHtmlScriptHost, IJavaScriptEngine
+internal sealed class HtmlV8ScriptHost : IHtmlScriptHost, IJavaScriptEngine
 {
     private readonly HtmlPage _page;
     private readonly Action<HtmlScriptError>? _report;
@@ -15,7 +15,7 @@ internal sealed class ClearScriptHtmlHost : IHtmlScriptHost, IJavaScriptEngine
     private readonly Dictionary<IElement, int> _ids = new(ReferenceEqualityComparer.Instance);
     private readonly List<IElement> _elements = [];
 
-    public ClearScriptHtmlHost(HtmlPage page, HtmlPageOptions options)
+    public HtmlV8ScriptHost(HtmlPage page, HtmlPageOptions options)
     {
         _page = page;
         _report = options.OnScriptError;

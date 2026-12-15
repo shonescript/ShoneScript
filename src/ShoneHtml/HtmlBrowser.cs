@@ -82,7 +82,7 @@ public sealed class HtmlBrowser : IDisposable
         if (Options.RequestTimeout <= TimeSpan.Zero || Options.RequestTimeout.TotalMilliseconds > int.MaxValue)
             throw new ArgumentOutOfRangeException(nameof(options), "Request timeout must be positive and finite.");
         ArgumentNullException.ThrowIfNull(Options.ScriptOptions);
-        if (Options.ScriptOptions.ScriptEngine != HtmlScriptEngine.ShoneJs)
+        if (Options.ScriptOptions.ScriptEngine != JsEngineEnum.ShoneJs)
             throw new NotSupportedException("ClearScript is available only for trusted HTML via HtmlPage.Parse.");
         ArgumentOutOfRangeException.ThrowIfNegative(Options.ScriptOptions.MaximumLoopIterations);
         Context = context ?? (_ownedContext = new BrowserContext());
