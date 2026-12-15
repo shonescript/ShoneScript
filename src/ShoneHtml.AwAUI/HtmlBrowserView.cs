@@ -17,11 +17,11 @@ public sealed class HtmlBrowserView : Component
     /// <summary>Creates an owned, trusted inline page using the shared drawing surface.</summary>
     public HtmlBrowserView(string html, JsEngineEnum engine = JsEngineEnum.ShoneJs, Action<HtmlScriptError>? onScriptError = null)
     {
-        HtmlCssBridge.EnsureRegistered();
         _inlineHtml = html ?? throw new ArgumentNullException(nameof(html));
         _report = onScriptError;
         _useLayoutSurface = true;
-        SwitchScriptEngine(engine);
+        _page = HtmlPage.Parse(_inlineHtml, new() { ScriptEngine = engine, OnScriptError = _report });
+        HtmlCssBridge.EnsureRegistered();
     }
 
     public HtmlBrowserView(HtmlPage page)
@@ -63,17 +63,9 @@ public sealed class HtmlBrowserView : Component
     /// <summary>Replays the original HTML in a new context. Does not take ownership of externally supplied pages.</summary>
     public void SwitchScriptEngine(JsEngineEnum engine)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_inlineHtml is null) throw new InvalidOperationException("Only inline views can switch engines.");
         if (ScriptEngine == engine) return;
-        var next = HtmlPage.Parse(_inlineHtml, new() { ScriptEngine = engine, OnScriptError = _report });
-        var previous = _ownedPage;
-        _page = _ownedPage = next;
         ScriptEngine = engine;
-        _layoutSurface = null;
-        _document = null;
-        previous?.Dispose();
-        if (previous is not null) Invalidate();
+        if (!_disposed) Invalidate();
     }
 
     protected override Node Build()
