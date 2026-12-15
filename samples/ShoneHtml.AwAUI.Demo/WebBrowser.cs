@@ -24,9 +24,9 @@ public sealed class WebBrowser : Component
     private Timer? _framePump;
     private bool _mounted;
     private bool _lightContextInstalled;
-    private readonly State<string> _address = new("https://cn.bing.com/");
-    private readonly State<string> _status = new("系统内核准备中");
-    private readonly State<bool> _useSystemKernel = new(true);
+    private readonly State<string> _address = new("https://toolshu.com/fishbowl");
+    private readonly State<string> _status = new("ShoneHtml 轻量模式准备中");
+    private readonly State<bool> _useSystemKernel = new(false);
 
     private const string StartHtml = """
     <!doctype html>
@@ -99,7 +99,8 @@ public sealed class WebBrowser : Component
     {
         _browser = new HtmlBrowser(new HtmlBrowserOptions
         {
-            ScriptMode = HtmlBrowserScriptMode.TrustedInProcess
+            ScriptMode = HtmlBrowserScriptMode.TrustedInProcess,
+            ScriptOptions = new HtmlPageOptions { ScriptEngine = JsEngineEnum.ClearScriptV8 }
         }, _browserContext);
         _view = new HtmlBrowserView(_browser)
         {
