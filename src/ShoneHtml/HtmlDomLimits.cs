@@ -91,10 +91,10 @@ internal sealed partial class HtmlScriptHost
             throw BudgetError($"{source} exceeds the page size limit");
     }
 
-    private INode CreateText(string text)
+    private INode CreateText(string text, IDocument? owner = null)
     {
         CheckDomText(text, "Text");
-        return AccountNode(_page.Document.CreateTextNode(text));
+        return AccountNode((owner ?? _page.Document).CreateTextNode(text));
     }
 
     private void SetInnerHtml(IElement element, string html)
@@ -118,7 +118,7 @@ internal sealed partial class HtmlScriptHost
 
         var replacements = new INode[values.Length];
         for (var i = 0; i < values.Length; i++)
-            replacements[i] = values[i] is INode node ? node : CreateText((string)values[i]);
+            replacements[i] = values[i] is INode node ? node : CreateText((string)values[i], element.Owner);
         var moving = new HashSet<INode>(replacements, ReferenceEqualityComparer.Instance);
         var next = element.NextSibling;
         while (next is not null && moving.Contains(next)) next = next.NextSibling;
@@ -151,12 +151,12 @@ internal sealed partial class HtmlScriptHost
         }
         else
         {
-            var fragment = _page.Document.CreateDocumentFragment();
+            var fragment = element.Owner!.CreateDocumentFragment();
             foreach (var replacement in replacements) fragment.AppendChild(replacement);
             if (ReferenceEquals(element.Parent, parent)) parent.ReplaceChild(fragment, element);
             else parent.InsertBefore(fragment, next);
         }
-        _page.MarkDirty();
+        MarkDomDirty(parent);
     }
 
     private void SetOuterHtml(IElement element, string html)
@@ -167,12 +167,12 @@ internal sealed partial class HtmlScriptHost
         CheckDomText(html, "Markup", checkUtf8: true);
 
         // A fragment parent uses an HTML body as its parsing context, not the replaced element.
-        var context = parent as IElement ?? _page.Document.CreateElement("body");
-        var staging = _page.Document.CreateDocumentFragment();
+        var context = parent as IElement ?? element.Owner!.CreateElement("body");
+        var staging = element.Owner!.CreateDocumentFragment();
         foreach (var child in new HtmlParser().ParseFragment(html, context).ToArray()) staging.AppendChild(child);
         CheckInsert(parent, staging);
         AccountNode(staging, includeRoot: false);
         parent.ReplaceChild(staging, element);
-        _page.MarkDirty();
+        MarkDomDirty(parent);
     }
 }

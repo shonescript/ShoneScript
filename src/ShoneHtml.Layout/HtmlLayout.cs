@@ -13,7 +13,10 @@ namespace ShoneHtml.Layout;
 public readonly record struct HtmlDrawItem(Rect Bounds, IElement Element, Color? Background,
     Color BorderColor, double BorderWidth, string? Text, HtmlTextStyle TextStyle,
     Rect? ImageBounds = null, Rect? ControlBounds = null, bool Fixed = false, HtmlScrollRegion? ScrollParent = null,
-    double Opacity = 1, double BorderRadius = 0);
+    double Opacity = 1, double BorderRadius = 0)
+{
+    internal int RootStackLevel { get; init; }
+}
 
 public sealed class HtmlScrollRegion(int index, IElement element, Rect port, HtmlOverflow x, HtmlOverflow y,
     HtmlScrollRegion? parent, bool fixedPosition)
@@ -165,8 +168,11 @@ public sealed class HtmlLayoutResult
         if (!(top < bottom)) yield break;
         foreach (var item in GetVisibleFlowItems(top, bottom)) yield return item;
         for (var i = _flowCount; i < _items.Length; i++)
-            if (CullBounds(_items[i]) is var bounds && bounds.Bottom > top - scrollOffset && bounds.Top < bottom - scrollOffset)
-                yield return _items[i];
+        {
+            var offset = _items[i].Fixed ? scrollOffset : 0;
+            var bounds = CullBounds(_items[i]);
+            if (bounds.Bottom > top - offset && bounds.Top < bottom - offset) yield return _items[i];
+        }
     }
 
     private IEnumerable<HtmlDrawItem> GetVisibleFlowItems(double top, double bottom)
@@ -359,8 +365,14 @@ public sealed class HtmlLayout
             PlacePositioned(_fixed, viewportBox);
             List<HtmlDrawItem> result = [];
             List<HtmlScrollRegion> regions = [];
+            // Fixed and absolutely positioned descendants share the root stacking order.
+            // Keep their coordinate systems separate when computing scroll extent.
             var extent = Flatten(plane, result, regions, false);
-            Flatten(_fixed.Plane, result, regions, true);
+            if (_fixed.Plane.Items.Count != 0)
+            {
+                Flatten(_fixed.Plane, result, regions, true);
+                result = result.OrderBy(item => item.RootStackLevel).ToList();
+            }
             return new(Math.Max(width, extent.X), Math.Max(viewport.Y, extent.Y), [.. result], [.. regions],
                 ViewportOverflow(viewportX), ViewportOverflow(viewportY));
 
@@ -424,7 +436,9 @@ public sealed class HtmlLayout
                 if (entry.Nested is { } nested)
                 {
                     pending.Push(current);
-                    pending.Push(Open(nested, current.X, current.Y, clip));
+                    var child = Open(nested, current.X, current.Y, clip);
+                    child.RootStackLevel = current.RootStackLevel != 0 ? current.RootStackLevel : entry.ZIndex;
+                    pending.Push(child);
                     continue;
                 }
                 var bounds = entry.Item.Bounds;
@@ -434,7 +448,8 @@ public sealed class HtmlLayout
                 {
                     result.Add(entry.Item with
                     {
-                        Bounds = moved, Fixed = fixedPosition, ScrollParent = ownScrollBox ? current.Parent : clip,
+                        Bounds = moved, Fixed = fixedPosition, RootStackLevel = current.RootStackLevel,
+                        ScrollParent = ownScrollBox ? current.Parent : clip,
                         ImageBounds = entry.Item.ImageBounds?.Offset(current.X, current.Y),
                         ControlBounds = entry.Item.ControlBounds?.Offset(current.X, current.Y)
                     });
@@ -566,6 +581,13 @@ public sealed class HtmlLayout
                 isolated, isAtomic, border, forceWidth is null && preferred is null, OnlyChild: closed);
             if (replacement is { } substitute)
             {
+                // Hidden replaced elements participate in layout but have no paint or hit target.
+                if (!style.Visible)
+                {
+                    Leave(frame);
+                    contentPlane.Items[item] = contentPlane.Items[item] with { Item = default };
+                    return false;
+                }
                 var surface = new Rect(content.X, content.Top, content.Width, explicitHeight ?? 0);
                 var paint = contentPlane.Items[item];
                 contentPlane.Items[item] = paint with { Item = paint.Item with
@@ -733,6 +755,9 @@ public sealed class HtmlLayout
         {
             if (HtmlCanvas.IsCanvas(element))
                 return new(new Size(HtmlCanvas.GetWidth(element), HtmlCanvas.GetHeight(element)), null, null, null, false);
+            if (element.LocalName == "iframe")
+                return new(new Size(300, 150), ImageDimension(element.GetAttribute("width")),
+                    ImageDimension(element.GetAttribute("height")), null, false);
             if (element.LocalName == "img")
             {
                 var w = ImageDimension(element.GetAttribute("width"));
@@ -1193,6 +1218,7 @@ public sealed class HtmlLayout
             HtmlScrollRegion? Region, ScrollPlane Scroll)
         {
             internal int Next;
+            internal int RootStackLevel;
             internal double Right = double.NegativeInfinity;
             internal double Bottom = double.NegativeInfinity;
 

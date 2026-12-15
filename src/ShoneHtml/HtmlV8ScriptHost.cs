@@ -53,6 +53,7 @@ internal sealed partial class HtmlV8ScriptHost : IHtmlScriptRuntime
     {
         DefineProperties(Window, ExportObject(Window));
         _bridge.InvokeMethod("installIterators");
+        _bridge.InvokeMethod("installHandlers");
     }
     public void Execute(string documentName, string source) => _engine.Execute(documentName, source);
     public JsValue Invoke(JsFunction function, JsValue receiver, JsValue[] arguments) => function.Call(receiver, arguments);
@@ -268,6 +269,39 @@ internal sealed partial class HtmlV8ScriptHost : IHtmlScriptRuntime
                         return call(host, new.target ? 'new' : 'call', this, args);
                     };
                     return {invoke(...args) { return call(host, 'call', this, args); }}.invoke;
+                },
+                installHandlers() {
+                    // Compile handler content in the page realm, not in the host. Body load
+                    // handlers are reflected on Window, not dispatched as a second load.
+                    const compile = Function, getAttribute = Element.prototype.getAttribute;
+                    const states = new WeakMap();
+                    for (const name of Object.getOwnPropertyNames(Element.prototype)) {
+                        if (!/^on[a-z]+$/.test(name)) continue;
+                        const descriptor = {
+                            configurable: true, enumerable: true,
+                            get() {
+                                const owner = this === globalThis ? (name === 'onload' ? document.body : null) : this;
+                                const source = owner && apply(getAttribute, owner, [name]);
+                                const key = name === 'onload' && owner === document.body ? globalThis : this;
+                                const old = states.get(key)?.[name];
+                                if (old && old.source === source) return old.value;
+                                if (source == null) return null;
+                                const value = compile('event', source);
+                                if (!states.has(key)) states.set(key, create(null));
+                                states.get(key)[name] = {source, value};
+                                return value;
+                            },
+                            set(value) {
+                                const owner = this === globalThis ? (name === 'onload' ? document.body : null) : this;
+                                const key = name === 'onload' && owner === document.body ? globalThis : this;
+                                if (!states.has(key)) states.set(key, create(null));
+                                states.get(key)[name] = {source: owner && apply(getAttribute, owner, [name]),
+                                    value: typeof value === 'function' ? value : null};
+                            }
+                        };
+                        define(Element.prototype, name, descriptor);
+                        if (!(name in globalThis)) define(globalThis, name, descriptor);
+                    }
                 },
                 installIterators() {
                     for (const proto of [NodeList.prototype, HTMLCollection.prototype])

@@ -46,7 +46,7 @@ internal sealed partial class HtmlScriptHost
         Method(_elementPrototype, "getHTML", 0, (e, _) => JsValue.From(Element(e).InnerHtml));
         Method(_elementPrototype, "setHTML", 1, (_, _) => throw new JsException(Error("NotSupportedError", "Sanitizer API is not available")));
 
-        _documentPrototype.DefineOwnProperty("hidden", PropertyDescriptor.Data(JsValue.From(false), writable: false, enumerable: true, configurable: true));
+        Accessor(_documentPrototype, "hidden", e => JsValue.From(Document(e) != _page.Document));
         _documentPrototype.DefineOwnProperty("timeline", PropertyDescriptor.Data(JsValue.From(NewObject()), writable: false, enumerable: true, configurable: true));
         _documentPrototype.DefineOwnProperty("prerendering", PropertyDescriptor.Data(JsValue.From(false), configurable: true));
         _documentPrototype.DefineOwnProperty("pictureInPictureEnabled", PropertyDescriptor.Data(JsValue.From(false), configurable: true));
@@ -258,7 +258,8 @@ internal sealed partial class HtmlScriptHost
     {
         var performance = NewObject();
         BindUserTiming(performance);
-        _window.DefineOwnProperty("performance", PropertyDescriptor.Data(JsValue.From(performance), configurable: true));
+        // Window.performance is [Replaceable]: classic scripts may shadow the native object.
+        _window.DefineOwnProperty("performance", PropertyDescriptor.Data(JsValue.From(performance), writable: true, configurable: true));
         foreach (var name in new[] { "PerformanceObserver", "PerformanceNavigationTiming", "PerformanceResourceTiming", "PerformancePaintTiming", "PerformanceLongTaskTiming", "PerformanceLongAnimationFrameTiming", "PerformanceEventTiming", "LayoutShift", "LargestContentfulPaint", "PerformanceElementTiming", "ElementTiming", "PerformanceMeasure", "PerformanceServerTiming" })
             if (_window.Get(name).Type == JsType.Undefined)
                 Constructor(name, 0, _ => JsValue.From(NewObject()), NewObject());

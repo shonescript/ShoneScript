@@ -100,12 +100,14 @@ public sealed class WebBrowser : Component
         _browser = new HtmlBrowser(new HtmlBrowserOptions
         {
             ScriptMode = HtmlBrowserScriptMode.TrustedInProcess,
-            ScriptOptions = new HtmlPageOptions { ScriptEngine = JsEngineEnum.ClearScriptV8 }
+            ScriptOptions = new HtmlPageOptions { ScriptEngine = JsEngineEnum.ClearScriptV8 },
+            GetLayoutMetrics = GetViewportMetrics
         }, _browserContext);
         _view = new HtmlBrowserView(_browser)
         {
             // Keep the shared layout surface as the lightweight renderer path.
-            UseLayoutSurface = true
+            UseLayoutSurface = true,
+            EnableSameOriginFrames = true
         };
 
         _webViewController = new WebViewController(new WebViewCreationOptions
@@ -129,6 +131,11 @@ public sealed class WebBrowser : Component
         _webViewController.NavigationStarting += _webViewNavigationStartingHandler;
         _webViewController.NavigationCompleted += _webViewNavigationCompletedHandler;
     }
+
+    private readonly Ref<Element> _contentHost = new();
+    private HtmlLayoutMetrics GetViewportMetrics() =>
+        _contentHost.Current?.GetBoundingClientRect() is { Width: > 0, Height: > 0 } bounds
+            ? new(bounds.Width, bounds.Height) : default;
 
     public HtmlPage Page => _view.Page;
     public HtmlBrowserView View => _view;
@@ -181,7 +188,7 @@ public sealed class WebBrowser : Component
                         ? [new UiText(_status.Value), new UiText("系统内核直接联网，不经过 ShoneHtml HtmlPublicNetwork transport")]
                         : [new UiText(_status.Value)]
                 },
-                new Div { Style = "flex: 1; display: flex; flex-direction: column; min-height: 0;", Children = [content] }
+                new Div { Ref = _contentHost, Style = "flex: 1; display: flex; flex-direction: column; min-height: 0; overflow: auto;", Children = [content] }
             ]
         };
     }

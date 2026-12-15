@@ -24,7 +24,7 @@ namespace ShoneHtml.AwAUI;
 /// The legacy <see cref="HtmlDocumentComponent"/> remains the default projection;
 /// this surface is opt-in through <see cref="HtmlBrowserView.UseLayoutSurface"/>.
 /// </summary>
-public sealed class HtmlAwAUILayoutSurface : Component
+public sealed partial class HtmlAwAUILayoutSurface : Component
 {
     private readonly HtmlPage _page;
     private readonly HtmlLayout _layout = new();
@@ -79,6 +79,8 @@ public sealed class HtmlAwAUILayoutSurface : Component
         if (_disposed) return;
         _disposed = true;
         _page.Changed -= OnPageChanged;
+        foreach (var child in _children.Values) child.Dispose();
+        _children.Clear();
         SurfaceRef.Current?.ClearStyleOverrides();
         NativeControlHost?.Clear();
         foreach (var bitmap in _images.Values) bitmap.Dispose();
@@ -115,12 +117,14 @@ public sealed class HtmlAwAUILayoutSurface : Component
         return new UiSize(width, height);
     }
 
-    private void Paint(DrawingSurfacePaintContext context)
+    private void Paint(DrawingSurfacePaintContext context) =>
+        PaintDocument(context, context.ContentBox.Width, context.ContentBox.Height);
+
+    private void PaintDocument(DrawingSurfacePaintContext context, float width, float height)
     {
-        EnsureLayout(context.ContentBox.Width, context.ContentBox.Height, context.TextEngine);
+        EnsureLayout(width, height, context.TextEngine);
         if (_result is null) return;
-        _frame ??= new HtmlScrollFrame(_result,
-            new LayoutRect(0, 0, context.ContentBox.Width, context.ContentBox.Height), _scrollOffset);
+        _frame ??= new HtmlScrollFrame(_result, new LayoutRect(0, 0, width, height), _scrollOffset);
 
         foreach (var item in _frame.VisibleItems())
         {
@@ -137,7 +141,9 @@ public sealed class HtmlAwAUILayoutSurface : Component
                     context.DrawingContext.StrokeRect(rect, ToUiColor(item.BorderColor),
                         new Stroke((float)item.BorderWidth));
 
-                if (item.ImageBounds is { } imageBounds && TryGetBitmap(item.Element) is { } image)
+                if (item.Element.LocalName == "iframe" && item.ImageBounds is { } frameBounds)
+                    PaintChild(context, item.Element, ToUiRect(_frame.Place(item, frameBounds).Bounds));
+                else if (item.ImageBounds is { } imageBounds && TryGetBitmap(item.Element) is { } image)
                     context.DrawingContext.DrawImage(image, ToUiRect(_frame.Place(item, imageBounds).Bounds));
                 else if (item.Element.LocalName == "canvas" && TryGetBitmap(item.Element) is { } canvas)
                     context.DrawingContext.DrawImage(canvas, rect);
@@ -182,12 +188,13 @@ public sealed class HtmlAwAUILayoutSurface : Component
     private void EnsureLayout(float width, float height, TextEngine textEngine)
     {
         if (_textEngine is not null && ReferenceEquals(_textEngine, textEngine) &&
-            Math.Abs(_width - width) < 0.01f && Math.Abs(_height - height) < 0.01f && _result is not null)
+            Math.Abs(_width - width) < 0.01f && Math.Abs(_height - (_page.GetLayoutMetrics().Height is > 0 and var h ? h : height)) < 0.01f && _result is not null)
             return;
 
         _textEngine = textEngine;
         _width = Math.Max(1, width);
-        _height = Math.Max(0, height);
+        var viewport = _page.GetLayoutMetrics();
+        _height = viewport.Height > 0 ? (float)viewport.Height : Math.Max(0, height);
         _result = _layout.Get(_page.Document, _page.Version, _width,
             (text, style) => MeasureText(text, style, textEngine), _height,
             externalStyleSheet: _page.GetExternalStyle,
@@ -246,6 +253,8 @@ public sealed class HtmlAwAUILayoutSurface : Component
     public Task ClickAt(float x, float y)
     {
         var element = HitTest(x, y);
+        if (element is not null && _children.TryGetValue(element, out var child) && child.Surface is { } surface)
+            return surface.ClickAt(x - child.Bounds.X, y - child.Bounds.Y);
         return element is null ? Task.CompletedTask : _page.ActivateAsync(element);
     }
 
@@ -263,6 +272,12 @@ public sealed class HtmlAwAUILayoutSurface : Component
     private void OnPageChanged()
     {
         if (_disposed) return;
+        foreach (var (element, child) in _children.ToArray())
+        {
+            if (FrameAddress(element) == child.Address) continue;
+            _children.Remove(element);
+            child.Dispose();
+        }
         PaintVersion++;
         LayoutVersion++;
         _result = null;

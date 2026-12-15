@@ -5,6 +5,8 @@ namespace ShoneHtml;
 internal static class HtmlRaster
 {
     internal const int MaximumImageDimension = 4096;
+    // PNG sprite sheets can exceed 4096 on one axis. Keep the same decoded pixel budget.
+    internal const int MaximumPngDimension = 8192;
     internal const int MaximumImagePixels = 8_000_000;
 
     private static ReadOnlySpan<byte> PngHeader => [137, 80, 78, 71, 13, 10, 26, 10];
@@ -17,7 +19,12 @@ internal static class HtmlRaster
             return TryGetWebpSize(bytes, out var width, out var height) ? CountPixels(width, height) : 0;
         ReadOnlySpan<byte> pngHeader = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82];
         if (bytes.Length >= 24 && bytes.StartsWith(pngHeader))
-            return CountPixels(BinaryPrimitives.ReadInt32BigEndian(bytes[16..]), BinaryPrimitives.ReadInt32BigEndian(bytes[20..]));
+        {
+            var pngWidth = BinaryPrimitives.ReadInt32BigEndian(bytes[16..]);
+            var pngHeight = BinaryPrimitives.ReadInt32BigEndian(bytes[20..]);
+            return pngWidth is > 0 and <= MaximumPngDimension && pngHeight is > 0 and <= MaximumPngDimension &&
+                pngWidth * pngHeight <= MaximumImagePixels ? pngWidth * pngHeight : 0;
+        }
         if (bytes.Length >= 13 && (bytes.StartsWith("GIF87a"u8) || bytes.StartsWith("GIF89a"u8)))
             return CountPixels(BinaryPrimitives.ReadUInt16LittleEndian(bytes[6..]), BinaryPrimitives.ReadUInt16LittleEndian(bytes[8..]));
         if (bytes.Length >= 26 && bytes.StartsWith("BM"u8) && BinaryPrimitives.ReadInt32LittleEndian(bytes[14..]) >= 40)

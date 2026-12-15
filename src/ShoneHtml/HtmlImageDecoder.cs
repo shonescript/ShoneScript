@@ -47,7 +47,8 @@ internal static class HtmlImageDecoder
             using var image = RasterImage.Load<Rgba32>(source);
             var width = image.Width;
             var height = image.Height;
-            if (width is <= 0 or > HtmlRaster.MaximumImageDimension || height is <= 0 or > HtmlRaster.MaximumImageDimension ||
+            var maxDimension = HtmlRaster.IsPng(bytes) ? HtmlRaster.MaximumPngDimension : HtmlRaster.MaximumImageDimension;
+            if (width <= 0 || width > maxDimension || height <= 0 || height > maxDimension ||
                 (long)width * height != count)
                 return null;
             token.ThrowIfCancellationRequested();

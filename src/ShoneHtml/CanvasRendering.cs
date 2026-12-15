@@ -127,7 +127,7 @@ internal sealed partial class HtmlCanvas
         return Raster(dc, 1, 1)[3] != 0;
     }
 
-    private static byte[] Raster(DrawingContext dc, int width, int height)
+    internal static byte[] Raster(DrawingContext dc, int width, int height)
     {
         using var backend = new SoftwareRenderBackend { RasterThreads = 1 };
         using var target = (BitmapRenderTarget)backend.CreateOffscreenTarget(new AwAUI.PixelSize(width, height), 1);
@@ -138,8 +138,25 @@ internal sealed partial class HtmlCanvas
     internal void DrawImage(HtmlRendererPixels image, Rect source, Rect destination)
     {
         Interpreter.ChargeNativeWork(image.Rgba.Length / 16);
-        using var bitmap = Bitmap.FromRgbaUnpremultiplied(image.Rgba, new(image.Width, image.Height));
-        Render(dc => dc.DrawImage(bitmap, source, destination, State.Smooth ? ImageSampling.Linear : ImageSampling.Nearest));
+        var cached = page.GetDrawingBitmap(image);
+        using var temporary = cached is null ? Bitmap.FromRgbaUnpremultiplied(image.Rgba, new(image.Width, image.Height)) : null;
+        var bitmap = cached ?? temporary!;
+        var sampling = State.Smooth ? ImageSampling.Linear : ImageSampling.Nearest;
+        if (cached is not null && State.Transform.IsIdentity && State.Clip.Length == 0 && !State.HasEffects &&
+            State.Composite is "source-over" or "lighter" or "source-atop" && CanAllocate(Width, Height) &&
+            source == new Rect(0, 0, image.Width, image.Height) && destination.Width >= 128)
+        {
+            // Repeated immutable layers: resample once. Only the source is reusable;
+            // alpha and Porter-Duff compositing must still run on every draw.
+            int width = Width, height = Height;
+            Interpreter.ChargeNativeWork((long)width * height);
+            if (!EnsurePixels(width, height)) return;
+            var pixels = page.GetScaledLayer(bitmap, destination, sampling, width, height);
+            Composite(pixels, null, State.Composite, State.Alpha, width, width, 0, 0);
+            PixelsChanged();
+            return;
+        }
+        Render(dc => dc.DrawImage(bitmap, source, destination, sampling));
     }
 
     private void Render(Action<DrawingContext> draw, CanvasPattern? pattern = null, bool clear = false)
@@ -215,6 +232,7 @@ internal sealed partial class HtmlCanvas
         for (int index = 0, col = 0; index < source.Length; index += 4, i += 4, col++)
         {
             if (col == columns) { i += (stride - columns) * 4; col = 0; }
+            if (source[index + 3] == 0 && op is "source-over" or "source-atop" or "lighter") continue;
             var coverage = clip == null ? 1 : clip[index + 3] / 255d;
             if (coverage == 0) continue;
             var s = source[index + 3] * alpha / 255;

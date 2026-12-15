@@ -45,7 +45,7 @@ internal sealed partial class HtmlScriptHost
         {
             var element = Element(e);
             if (element.GetAttribute("list") is not { Length: > 0 } id) return JsValue.Null;
-            return Wrap(_page.Document.GetElementById(id));
+            return Wrap(element.Owner?.GetElementById(id));
         });
         foreach (var (property, attribute) in new[] { ("autocomplete", "autocomplete"), ("dirName", "dirname"), ("pattern", "pattern") })
             ReflectString(input, property, attribute);
@@ -53,7 +53,7 @@ internal sealed partial class HtmlScriptHost
         {
             var element = Element(e);
             var text = element.GetAttribute("formaction");
-            return JsValue.From(text is null or "" ? _page.Address?.AbsoluteUri ?? "" : _page.ResolveAddress(text)?.AbsoluteUri ?? text);
+            return JsValue.From(text is null or "" ? DocumentUrl(element.Owner!) : ResolveElementAddress(element, text)?.AbsoluteUri ?? text);
         }, (e, v) => SetReflectedString(Element(e), "formaction", v.ToJsString()));
         Method(_htmlElementPrototype, "click", 0, (e, _) =>
         {
@@ -99,6 +99,7 @@ internal sealed partial class HtmlScriptHost
         ReflectString(frame, "srcdoc", "srcdoc");
         var scriptConstructor = (JsObject)_engine.GetGlobal("HTMLScriptElement").Data!;
         Method(scriptConstructor, "supports", 1, (_, a) => JsValue.From(a.Length > 0 && Arg(a, 0).ToJsString() is "classic" or "module" or "importmap" or "speculationrules"));
+        ReflectUrl(RegisterHtmlElement("base", "HTMLBaseElement"), "href");
         var link = _htmlPrototypes["link"];
         foreach (var target in new[] { link, anchor })
         {
@@ -114,7 +115,7 @@ internal sealed partial class HtmlScriptHost
         Method(anchor, "toString", 0, (e, _) => GetWrapper(Element(e)).Get("href"));
         foreach (var part in UrlParts.Skip(1))
         {
-            Accessor(anchor, part, e => _page.ResolveAddress(Element(e).GetAttribute("href") ?? "") is { } url && Element(e).HasAttribute("href")
+            Accessor(anchor, part, e => ResolveElementAddress(Element(e), Element(e).GetAttribute("href") ?? "") is { } url && Element(e).HasAttribute("href")
                 ? JsValue.From(UrlPart(url, part)) : JsValue.From(part == "protocol" ? ":" : ""));
         }
         ReflectEnum(_htmlElementPrototype, "inputMode", "inputmode", ["none", "text", "decimal", "numeric", "tel", "search", "email", "url"]);
@@ -189,7 +190,7 @@ internal sealed partial class HtmlScriptHost
 
     private void ReflectUrl(JsObject prototype, string attribute) =>
         Accessor(prototype, attribute, e => Element(e).GetAttribute(attribute) is { } text
-            ? JsValue.From(_page.ResolveAddress(text)?.AbsoluteUri ?? text) : JsValue.From(""),
+            ? JsValue.From(ResolveElementAddress(Element(e), text)?.AbsoluteUri ?? text) : JsValue.From(""),
             (e, v) => SetReflectedString(Element(e), attribute, v.ToJsString()));
 
     private void ReflectString(JsObject prototype, string property, string attribute) =>
@@ -205,7 +206,7 @@ internal sealed partial class HtmlScriptHost
     {
         CheckDomText(text, "Attribute value");
         element.SetAttribute(attribute, text);
-        _page.MarkDirty();
+        MarkDomDirty(element);
     }
 
     private static string EditableState(IElement element) => element.GetAttribute("contenteditable")?.ToLowerInvariant() switch

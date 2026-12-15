@@ -825,6 +825,7 @@ public sealed partial class HtmlPage : IDisposable
         _renderer = null;
         _scripts?.Dispose();
         _scripts = null;
+        ClearDrawingCache();
     }
 
     public void Dispose()

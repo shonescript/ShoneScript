@@ -75,6 +75,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             BindDomProperties();
             BindHtmlElementSemantics();
             BindDomTree();
+            BindDomImplementation();
             BindListeners(_window);
             _engine.SetGlobal("window", JsValue.From(_window));
             _engine.SetGlobal("document", Wrap(page.Document));
@@ -201,7 +202,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
                 }
             }
             node.TextContent = text;
-            _page.MarkDirty();
+            MarkDomDirty(node);
         });
         Accessor(_nodePrototype, "parentNode", receiver => Wrap(Node(receiver).Parent));
         Accessor(_nodePrototype, "parentElement", receiver => Wrap(Node(receiver).ParentElement));
@@ -210,14 +211,16 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             var parent = Node(receiver);
             var child = Node(Arg(args, 0));
             CheckInsert(parent, child);
+            var previous = child.Parent;
             var result = parent.AppendChild(child);
-            _page.MarkDirty();
+            MarkDomDirty(previous);
+            MarkDomDirty(parent);
             return Wrap(result);
         });
         Method(_nodePrototype, "removeChild", 1, (receiver, args) =>
         {
             var result = Node(receiver).RemoveChild(Node(Arg(args, 0)));
-            _page.MarkDirty();
+            MarkDomDirty(Node(receiver));
             return Wrap(result);
         });
     }
@@ -244,7 +247,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             ResetCanvasDimension(element, name);
             if (element is IHtmlImageElement image && name.Equals("src", StringComparison.OrdinalIgnoreCase))
                 UpdateImageSource(image);
-            _page.MarkDirty();
+            MarkDomDirty(element);
             return JsValue.Undefined;
         });
         Method(_elementPrototype, "removeAttribute", 1, (receiver, args) =>
@@ -259,7 +262,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
                 if (element is IHtmlImageElement image && name.Equals("src", StringComparison.OrdinalIgnoreCase))
                     UpdateImageSource(image);
             }
-            _page.MarkDirty();
+            MarkDomDirty(element);
             return JsValue.Undefined;
         });
         Method(_elementPrototype, "remove", 0, (receiver, _) =>
@@ -268,7 +271,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             if (element.Parent is { } parent)
             {
                 parent.RemoveChild(element);
-                _page.MarkDirty();
+                MarkDomDirty(parent);
             }
             return JsValue.Undefined;
         });
@@ -280,7 +283,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             var text = value.ToJsString();
             if (Renderer is not null) CheckDomText(text, "Attribute value");
             Element(receiver).SetAttribute(attribute, text);
-            _page.MarkDirty();
+            MarkDomDirty(Element(receiver));
         });
 
     private void BindDocument()
@@ -293,12 +296,19 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             var text = value.ToJsString();
             if (Renderer is not null) CheckDomText(text, "Title");
             Document(receiver).Title = text;
-            _page.MarkDirty();
+            MarkDomDirty(Document(receiver));
         });
         Method(_documentPrototype, "getElementById", 1, (receiver, args) => Wrap(Document(receiver).GetElementById(Arg(args, 0).ToJsString())));
         Method(_documentPrototype, "querySelector", 1, (receiver, args) => Wrap(Document(receiver).QuerySelector(Arg(args, 0).ToJsString())));
-        Method(_documentPrototype, "createElement", 1, (receiver, args) => Wrap(AccountNode(Document(receiver).CreateElement(Arg(args, 0).ToJsString()))));
-        Method(_documentPrototype, "createTextNode", 1, (receiver, args) => Wrap(CreateText(Arg(args, 0).ToJsString())));
+        Method(_documentPrototype, "createElement", 1, (receiver, args) =>
+        {
+            var document = Document(receiver);
+            var name = Arg(args, 0).ToJsString();
+            return Wrap(AccountNode(document is DetachedXmlDocument
+                ? CreateNamespacedElement(document, document.ContentType == "application/xhtml+xml" ? "http://www.w3.org/1999/xhtml" : null, name)
+                : document.CreateElement(name)));
+        });
+        Method(_documentPrototype, "createTextNode", 1, (receiver, args) => Wrap(CreateText(Arg(args, 0).ToJsString(), Document(receiver))));
     }
 
     private void DrainJobs(string source)
@@ -350,7 +360,9 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     {
         Prototype = node switch
         {
+            DetachedXmlDocument => _xmlDocumentPrototype,
             IDocument => _documentPrototype,
+            IDocumentType => _documentTypePrototype,
             IElement element when HtmlCanvas.IsCanvas(element) => _canvasPrototype,
             IHtmlImageElement => _imagePrototype,
             IElement element when element.NamespaceUri == "http://www.w3.org/1999/xhtml" => GetHtmlElementPrototype(element),
@@ -405,7 +417,9 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             IHtmlElement => Prototype?.Get("constructor").Data is JsFunction constructor && constructor.Get("name").Data is string { Length: > 0 } name
                 ? name : "HTMLElement",
             IDocumentFragment => "DocumentFragment",
+            DetachedXmlDocument => "XMLDocument",
             IDocument => "Document",
+            IDocumentType => "DocumentType",
             _ => null
         };
     }

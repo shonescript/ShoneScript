@@ -41,7 +41,7 @@ internal sealed partial class HtmlScriptHost
         Accessor(_window, "opener", _ => JsValue.Null);
         Accessor(_window, "closed", _ => JsValue.From(_page.Lifetime.IsCancellationRequested));
 
-        Accessor(_documentPrototype, "visibilityState", _ => JsValue.From("visible")); // Matches document.hidden.
+        Accessor(_documentPrototype, "visibilityState", e => JsValue.From(Document(e) == _page.Document ? "visible" : "hidden"));
         Accessor(_documentPrototype, "compatMode", e => JsValue.From(Document(e).CompatMode));
         Accessor(_documentPrototype, "contentType", e => JsValue.From(Document(e).ContentType));
         foreach (var name in new[] { "characterSet", "charset", "inputEncoding" })
@@ -243,9 +243,10 @@ internal sealed partial class HtmlScriptHost
             Method(location, "reload", 0, (_, _) => { if (browser is not null) _ = browser.RefreshAsync(); return JsValue.Undefined; });
         Method(location, "toString", 0, (_, _) => JsValue.From(Current().AbsoluteUri));
         Accessor(_window, "location", _ => JsValue.From(location), (_, value) => Navigate(value.ToJsString()));
-        Accessor(_documentPrototype, "location", _ => JsValue.From(location), (_, value) => Navigate(value.ToJsString()));
+        Accessor(_documentPrototype, "location", e => Document(e) == _page.Document ? JsValue.From(location) : JsValue.Null,
+            (e, value) => { if (Document(e) == _page.Document) Navigate(value.ToJsString()); });
         Accessor(_window, "origin", _ => JsValue.From(UrlPart(Current(), "origin")));
-        Accessor(_documentPrototype, "documentURI", _ => JsValue.From(Current().AbsoluteUri));
+        Accessor(_documentPrototype, "documentURI", e => JsValue.From(DocumentUrl(Document(e))));
         Accessor(_documentPrototype, "domain", _ => JsValue.From(Current().IdnHost));
 
         // Session history belongs to the browser, not to the renderer document.

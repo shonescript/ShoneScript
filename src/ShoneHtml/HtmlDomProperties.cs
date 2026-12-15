@@ -20,10 +20,12 @@ internal sealed partial class HtmlScriptHost
         Accessor(_nodePrototype, "nodeValue", e => NullableString(Node(e).NodeValue), (e, v) =>
         {
             Node(e).NodeValue = v.Type == JsType.Null ? "" : v.ToJsString();
-            _page.MarkDirty();
+            MarkDomDirty(Node(e));
         });
         Accessor(_nodePrototype, "ownerDocument", e => Node(e) is IDocument ? JsValue.Null : Wrap(Node(e).Owner));
         Method(_nodePrototype, "hasChildNodes", 0, (e, _) => JsValue.From(Node(e).FirstChild is not null));
+        Method(_nodePrototype, "compareDocumentPosition", 1, (e, a) =>
+            JsValue.From((double)Node(e).CompareDocumentPosition(Node(Arg(a, 0)))));
         Method(_nodePrototype, "isSameNode", 1, (e, a) => JsValue.From(ReferenceEquals(Node(e), (Arg(a, 0).Data as NodeObject)?.Node)));
         Method(_nodePrototype, "getRootNode", 0, (e, _) =>
         {
@@ -39,7 +41,7 @@ internal sealed partial class HtmlScriptHost
         Accessor(_nodePrototype, "isConnected", e =>
         {
             for (INode? node = Node(e); node is not null; node = node.Parent)
-                if (ReferenceEquals(node, _page.Document)) return JsValue.From(true);
+                if (node is IDocument) return JsValue.From(true);
             return JsValue.From(false);
         });
         Method(_nodePrototype, "contains", 1, (e, a) =>
@@ -54,8 +56,10 @@ internal sealed partial class HtmlScriptHost
         {
             var child = Node(Arg(a, 0));
             CheckInsert(Node(e), child);
+            var previous = child.Parent;
             Node(e).InsertBefore(child, Arg(a, 1).Type is JsType.Null or JsType.Undefined ? null : Node(Arg(a, 1)));
-            _page.MarkDirty();
+            MarkDomDirty(previous);
+            MarkDomDirty(Node(e));
             return Wrap(child);
         });
         Method(_nodePrototype, "replaceChild", 2, (e, a) =>
@@ -63,19 +67,22 @@ internal sealed partial class HtmlScriptHost
             var old = Node(Arg(a, 1));
             var child = Node(Arg(a, 0));
             CheckInsert(Node(e), child);
+            var previous = child.Parent;
             Node(e).ReplaceChild(child, old);
-            _page.MarkDirty();
+            MarkDomDirty(previous);
+            MarkDomDirty(Node(e));
             return Wrap(old);
         });
         Method(_nodePrototype, "cloneNode", 1, (e, a) => Wrap(AccountNode(Node(e).Clone(Arg(a, 0).ToBoolean()))));
         Accessor(_elementPrototype, "localName", e => JsValue.From(Element(e).LocalName));
         Accessor(_elementPrototype, "namespaceURI", e => NullableString(Element(e).NamespaceUri));
+        Accessor(_elementPrototype, "prefix", e => NullableString(Element(e).Prefix));
         Accessor(_elementPrototype, "nextElementSibling", e => Wrap(Element(e).NextElementSibling));
         Accessor(_elementPrototype, "previousElementSibling", e => Wrap(Element(e).PreviousElementSibling));
         Accessor(_elementPrototype, "innerHTML", e => JsValue.From(Element(e).InnerHtml), (e, v) =>
         {
             SetInnerHtml(Element(e), v.Type == JsType.Null ? "" : v.ToJsString());
-            _page.MarkDirty();
+            MarkDomDirty(Element(e));
         });
         Accessor(_elementPrototype, "outerHTML", e => JsValue.From(Element(e).OuterHtml),
             (e, v) => SetOuterHtml(Element(e), v.Type == JsType.Null ? "" : v.ToJsString()));
@@ -90,7 +97,18 @@ internal sealed partial class HtmlScriptHost
         Accessor(_htmlElementPrototype, "dataset", e => JsValue.From(Properties(Element(e)).Dataset));
         Accessor(_elementPrototype, "style", e => JsValue.From(Properties(Element(e)).Style), (e, v) => SetStyle(Element(e), v.ToJsString()));
         Method(_elementPrototype, "matches", 1, (e, a) => JsValue.From(Element(e).Matches(Arg(a, 0).ToJsString())));
-        Method(_elementPrototype, "getBoundingClientRect", 0, (e, _) => JsValue.From(RectObject(_page.GetBoundingClientRect(Element(e)))));
+        Method(_elementPrototype, "getBoundingClientRect", 0, (e, _) => JsValue.From(RectObject(ElementRect(Element(e)))));
+        Method(_elementPrototype, "getClientRects", 0, (e, _) =>
+        {
+            var element = Element(e);
+            var rects = NewArray();
+            if (_page.Document.Contains(element) && !element.HasAttribute("hidden") &&
+                _page.GetComputedStyle(element).GetValueOrDefault("display") != "none")
+                rects.Add(JsValue.From(RectObject(ElementRect(element))));
+            Method(rects, "item", 1, (_, args) => Arg(args, 0).ToNumber() == 0 && rects.Length > 0
+                ? rects.Get("0") : JsValue.Null);
+            return JsValue.From(rects);
+        });
         Method(_elementPrototype, "closest", 1, (e, a) => Wrap(Element(e).Closest(Arg(a, 0).ToJsString())));
         Method(_elementPrototype, "hasAttribute", 1, (e, a) => JsValue.From(Element(e).HasAttribute(Arg(a, 0).ToJsString())));
         Method(_elementPrototype, "hasAttributes", 0, (e, _) => JsValue.From(Element(e).Attributes.Length != 0));
@@ -100,8 +118,8 @@ internal sealed partial class HtmlScriptHost
             foreach (var attribute in Element(e).Attributes) names.Add(JsValue.From(attribute.Name));
             return JsValue.From(names);
         });
-        Accessor(_htmlElementPrototype, "offsetWidth", e => JsValue.From(Math.Round(_page.GetBoundingClientRect(Element(e)).Width)));
-        Accessor(_htmlElementPrototype, "offsetHeight", e => JsValue.From(Math.Round(_page.GetBoundingClientRect(Element(e)).Height)));
+        Accessor(_htmlElementPrototype, "offsetWidth", e => JsValue.From(Math.Round(ElementRect(Element(e)).Width)));
+        Accessor(_htmlElementPrototype, "offsetHeight", e => JsValue.From(Math.Round(ElementRect(Element(e)).Height)));
         Method(_elementPrototype, "querySelectorAll", 1, (e, a) =>
         {
             var matches = Element(e).QuerySelectorAll(Arg(a, 0).ToJsString()).ToArray();
@@ -112,19 +130,12 @@ internal sealed partial class HtmlScriptHost
             ReplaceWith(Element(e), a);
             return JsValue.Undefined;
         });
-        Method(_elementPrototype, "append", 0, (e, a) =>
+        Method(_elementPrototype, "focus", 0, (e, _) =>
         {
-            var node = Element(e);
-            foreach (var item in a)
-            {
-                var child = item.Data is NodeObject wrapper ? wrapper.Node : CreateText(item.ToJsString());
-                CheckInsert(node, child);
-                node.AppendChild(child);
-            }
-            _page.MarkDirty();
+            var element = Element(e);
+            if (element.Owner == _page.Document) _page.SetFocusedElement(element);
             return JsValue.Undefined;
         });
-        Method(_elementPrototype, "focus", 0, (e, _) => { _page.SetFocusedElement(Element(e)); return JsValue.Undefined; });
         Method(_elementPrototype, "blur", 0, (e, _) =>
         {
             if (ReferenceEquals(Element(e), _page.FocusedElement)) _page.SetFocusedElement(null);
@@ -142,24 +153,31 @@ internal sealed partial class HtmlScriptHost
             CheckDomText(text, "Comment");
             return Wrap(AccountNode(Document(e).CreateComment(text)));
         });
-        Accessor(_documentPrototype, "defaultView", _ => JsValue.From(_window));
-        Accessor(_documentPrototype, "activeElement", e => Wrap(_page.FocusedElement ?? Document(e).Body));
+        Accessor(_documentPrototype, "defaultView", e => Document(e) == _page.Document ? JsValue.From(_window) : JsValue.Null);
+        Accessor(_documentPrototype, "activeElement", e => Wrap(Document(e) == _page.Document ? _page.FocusedElement ?? _page.Document.Body : Document(e).Body));
         Accessor(_documentPrototype, "scrollingElement", e => Wrap(Document(e).DocumentElement ?? Document(e).Body));
-        BindScrollProperties(_documentPrototype, _ => _page.GetLayoutMetrics(), (_, x, y) => SetPageScroll(x, y));
-        Accessor(_documentPrototype, "readyState", _ => JsValue.From(_readyState));
-        Accessor(_documentPrototype, "URL", _ => JsValue.From(_page.Address?.AbsoluteUri ?? "about:blank"));
-        Accessor(_documentPrototype, "baseURI", _ => JsValue.From(_page.BaseAddress?.AbsoluteUri ?? "about:blank"));
+        BindScrollProperties(_documentPrototype, e => Document(e) == _page.Document ? _page.GetLayoutMetrics() : default,
+            (e, x, y) => { if (Document(e) == _page.Document) SetPageScroll(x, y); });
+        Accessor(_documentPrototype, "readyState", e => JsValue.From(Document(e) == _page.Document ? _readyState : "complete"));
+        Accessor(_documentPrototype, "URL", e => JsValue.From(DocumentUrl(Document(e))));
+        Accessor(_nodePrototype, "baseURI", e =>
+        {
+            var document = Node(e) as IDocument ?? Node(e).Owner!;
+            return JsValue.From(DocumentBaseAddress(document)?.AbsoluteUri ?? DocumentUrl(document));
+        });
         Method(_documentPrototype, "querySelectorAll", 1, (e, a) =>
         {
             var matches = Document(e).QuerySelectorAll(Arg(a, 0).ToJsString()).ToArray();
             return NodeList(() => matches);
         });
         Method(_documentPrototype, "createDocumentFragment", 0, (e, _) => Wrap(AccountNode(Document(e).CreateDocumentFragment())));
-        Method(_documentPrototype, "createElementNS", 2, (e, a) => Wrap(AccountNode(Document(e).CreateElement(Arg(a, 1).ToJsString(), Arg(a, 0).ToJsString()))));
+        Method(_documentPrototype, "createElementNS", 2, (e, a) => Wrap(AccountNode(CreateNamespacedElement(Document(e), NamespaceUri(Arg(a, 0)), Arg(a, 1).ToJsString()))));
         BindFormProperties();
         BindImage();
         BindScrollProperties(_elementPrototype, e => ScrollElementMetrics(Element(e)), (e, x, y) => SetElementScroll(Element(e), x, y));
     }
+
+    private HtmlDomRect ElementRect(IElement element) => element.Owner == _page.Document ? _page.GetBoundingClientRect(element) : default;
 
     private JsObject RectObject(HtmlDomRect rect)
     {
@@ -189,6 +207,7 @@ internal sealed partial class HtmlScriptHost
 
     private HtmlLayoutMetrics ScrollElementMetrics(IElement element)
     {
+        if (element.Owner != _page.Document) return default;
         var metrics = _page.GetLayoutMetrics();
         if (element.LocalName is "html" or "body") return metrics;
         var rect = _page.GetBoundingClientRect(element);
@@ -221,7 +240,7 @@ internal sealed partial class HtmlScriptHost
             IHtmlInputElement input => JsValue.From(input.Type),
             IHtmlButtonElement button => JsValue.From(button.Type),
             _ => JsValue.From(Element(e).GetAttribute("type") ?? "")
-        }, (e, v) => { Element(e).SetAttribute("type", v.ToJsString()); _page.MarkDirty(); });
+        }, (e, v) => { Element(e).SetAttribute("type", v.ToJsString()); MarkDomDirty(Element(e)); });
         Accessor(_elementPrototype, "value", e => NullableString(Element(e) switch
         {
             IHtmlInputElement input => input.Value,
@@ -242,15 +261,15 @@ internal sealed partial class HtmlScriptHost
                 case IHtmlOptionElement option: option.Value = value; break;
                 case var element: element.SetAttribute("value", value); break;
             }
-            _page.MarkDirty();
+            MarkDomDirty(Element(e));
         });
         Accessor(_elementPrototype, "checked", e => JsValue.From(Element(e) is IHtmlInputElement { IsChecked: true }), (e, v) =>
         {
-            if (Element(e) is IHtmlInputElement input) { input.IsChecked = v.ToBoolean(); _page.MarkDirty(); }
+            if (Element(e) is IHtmlInputElement input) { input.IsChecked = v.ToBoolean(); MarkDomDirty(input); }
         });
         Accessor(_elementPrototype, "selected", e => JsValue.From(Element(e) is IHtmlOptionElement { IsSelected: true }), (e, v) =>
         {
-            if (Element(e) is IHtmlOptionElement option) { option.IsSelected = v.ToBoolean(); _page.MarkDirty(); }
+            if (Element(e) is IHtmlOptionElement option) { option.IsSelected = v.ToBoolean(); MarkDomDirty(option); }
         });
         Accessor(_elementPrototype, "selectedIndex", e => Element(e) is IHtmlSelectElement select ? JsValue.From((double)select.SelectedIndex) : JsValue.Undefined, (e, v) =>
         {
@@ -258,37 +277,45 @@ internal sealed partial class HtmlScriptHost
             {
                 var selected = (int)v.ToNumber();
                 for (var i = 0; i < select.Options.Length; i++) select.Options[i].IsSelected = i == selected;
-                _page.MarkDirty();
+                MarkDomDirty(select);
             }
         });
         Accessor(_elementPrototype, "options", e => Element(e) is IHtmlSelectElement select ? LiveCollection(select, "options", () => select.Options) : JsValue.Undefined);
         Accessor(_elementPrototype, "elements", e => Element(e) is IHtmlFormElement form ? LiveCollection(form, "elements", () => form.Elements) : JsValue.Undefined);
-        Method(_elementPrototype, "submit", 0, (e, args) => { if (Element(e) is IHtmlFormElement form) _ = _page.SubmitFormAsync(form, dispatch: false); return JsValue.Undefined; });
-        Method(_elementPrototype, "requestSubmit", 0, (e, a) => { if (Element(e) is IHtmlFormElement form) _ = _page.SubmitFormAsync(form, Arg(a, 0).Data is NodeObject target ? target.Node as IElement : null); return JsValue.Undefined; });
-        Method(_elementPrototype, "reset", 0, (e, _) => { if (Element(e) is IHtmlFormElement form) _page.ResetForm(form); return JsValue.Undefined; });
+        Method(_elementPrototype, "submit", 0, (e, args) => { if (Element(e) is IHtmlFormElement form && form.Owner == _page.Document) _ = _page.SubmitFormAsync(form, dispatch: false); return JsValue.Undefined; });
+        Method(_elementPrototype, "requestSubmit", 0, (e, a) => { if (Element(e) is IHtmlFormElement form && form.Owner == _page.Document) _ = _page.SubmitFormAsync(form, Arg(a, 0).Data is NodeObject target ? target.Node as IElement : null); return JsValue.Undefined; });
+        Method(_elementPrototype, "reset", 0, (e, _) =>
+        {
+            if (Element(e) is IHtmlFormElement form)
+            {
+                if (form.Owner == _page.Document) _page.ResetForm(form);
+                else if (DispatchEvent(form, "reset")) form.Reset();
+            }
+            return JsValue.Undefined;
+        });
     }
 
     private void SetBooleanAttribute(IElement element, string attribute, JsValue value)
     {
         if (value.ToBoolean()) element.SetAttribute(attribute, ""); else element.RemoveAttribute(attribute);
-        _page.MarkDirty();
+        MarkDomDirty(element);
     }
 
     private ElementProperties Properties(IElement element) => _properties.GetValue(element, e =>
     {
         var classes = NewObject();
         Accessor(classes, "length", _ => JsValue.From((double)e.ClassList.Length));
-        Accessor(classes, "value", _ => JsValue.From(e.ClassName ?? ""), (_, v) => { e.ClassName = v.ToJsString(); _page.MarkDirty(); });
+        Accessor(classes, "value", _ => JsValue.From(e.ClassName ?? ""), (_, v) => { e.ClassName = v.ToJsString(); MarkDomDirty(e); });
         Method(classes, "item", 1, (_, a) => NullableString(e.ClassList.ElementAtOrDefault((int)Arg(a, 0).ToNumber())));
         Method(classes, "contains", 1, (_, a) => JsValue.From(e.ClassList.Contains(Arg(a, 0).ToJsString())));
-        Method(classes, "add", 0, (_, a) => { e.ClassList.Add(a.Select(Token).ToArray()); _page.MarkDirty(); return JsValue.Undefined; });
-        Method(classes, "remove", 0, (_, a) => { e.ClassList.Remove(a.Select(Token).ToArray()); _page.MarkDirty(); return JsValue.Undefined; });
+        Method(classes, "add", 0, (_, a) => { e.ClassList.Add(a.Select(Token).ToArray()); MarkDomDirty(e); return JsValue.Undefined; });
+        Method(classes, "remove", 0, (_, a) => { e.ClassList.Remove(a.Select(Token).ToArray()); MarkDomDirty(e); return JsValue.Undefined; });
         Method(classes, "toggle", 1, (_, a) =>
         {
             var token = Token(Arg(a, 0));
             var present = a.Length > 1 ? a[1].ToBoolean() : !e.ClassList.Contains(token);
             e.ClassList.Toggle(token, present);
-            _page.MarkDirty();
+            MarkDomDirty(e);
             return JsValue.From(present);
         });
         Method(classes, "replace", 2, (_, a) =>
@@ -298,7 +325,7 @@ internal sealed partial class HtmlScriptHost
             if (!e.ClassList.Contains(old)) return JsValue.From(false);
             var hasNext = e.ClassList.Contains(next);
             if (old != next) e.ClassName = string.Join(' ', e.ClassList.SelectMany(token => token != old ? new[] { token } : hasNext ? [] : new[] { next }));
-            _page.MarkDirty();
+            MarkDomDirty(e);
             return JsValue.From(true);
         });
         Method(classes, "toString", 0, (_, _) => JsValue.From(e.ClassName ?? ""));
@@ -334,7 +361,7 @@ internal sealed partial class HtmlScriptHost
     private void SetStyle(IElement element, string value)
     {
         element.SetAttribute("style", value);
-        _page.MarkDirty();
+        MarkDomDirty(element);
     }
 
     private sealed record ElementProperties(JsObject Classes, JsObject Dataset, JsObject Style);
@@ -352,14 +379,14 @@ internal sealed partial class HtmlScriptHost
             if (Enumerable.Range(0, key.Length - Math.Min(1, key.Length)).Any(i => key[i] == '-' && key[i + 1] is >= 'a' and <= 'z'))
                 throw TypeError("Invalid dataset name");
             element.SetAttribute(DataName(key), value.ToJsString());
-            host._page.MarkDirty();
+            host.MarkDomDirty(element);
             return true;
         }
 
         public override bool Delete(string key)
         {
             element.RemoveAttribute(DataName(key));
-            host._page.MarkDirty();
+            host.MarkDomDirty(element);
             return true;
         }
 

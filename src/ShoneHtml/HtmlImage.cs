@@ -50,7 +50,7 @@ internal sealed partial class HtmlScriptHost
         Accessor(_imagePrototype, "src", e =>
         {
             var value = Image(e).GetAttribute("src");
-            return JsValue.From(value is null ? "" : _page.ResolveAddress(value)?.AbsoluteUri ?? value);
+            return JsValue.From(value is null ? "" : ResolveElementAddress(Image(e), value)?.AbsoluteUri ?? value);
         }, (e, v) => SetImageSource(Image(e), v.ToJsString()));
         Accessor(_imagePrototype, "currentSrc", e => JsValue.From(_page.ImageState(Image(e)).CurrentSrc));
         Accessor(_imagePrototype, "complete", e => JsValue.From(!_page.ImageState(Image(e)).Pending));
@@ -61,7 +61,7 @@ internal sealed partial class HtmlScriptHost
             var text = v.ToJsString();
             if (Renderer is not null) CheckDomText(text, "Attribute value");
             Image(e).SetAttribute("alt", text);
-            _page.MarkDirty();
+            MarkDomDirty(Image(e));
         });
         foreach (var dimension in new[] { "width", "height" })
             Accessor(_imagePrototype, dimension, e =>
@@ -80,7 +80,7 @@ internal sealed partial class HtmlScriptHost
         var number = Math.Truncate(value.ToNumber());
         var size = double.IsFinite(number) ? (uint)((number % 4294967296d + 4294967296d) % 4294967296d) : 0;
         image.SetAttribute(attribute, size.ToString(CultureInfo.InvariantCulture));
-        _page.MarkDirty();
+        MarkDomDirty(image);
     }
 
     private void SetImageSource(IHtmlImageElement image, string value)
@@ -88,7 +88,7 @@ internal sealed partial class HtmlScriptHost
         if (Renderer is not null) CheckDomText(value, "Attribute value");
         image.SetAttribute("src", value);
         UpdateImageSource(image);
-        _page.MarkDirty();
+        MarkDomDirty(image);
     }
 
     private void UpdateImageSource(IHtmlImageElement element)
@@ -98,7 +98,7 @@ internal sealed partial class HtmlScriptHost
         state.Reset();
         var value = element.GetAttribute("src");
         state.Pending = !string.IsNullOrWhiteSpace(value);
-        if (value is null) return;
+        if (value is null || element.Owner != _page.Document) return;
 
         var source = value.Trim();
         var address = source.StartsWith("data:", StringComparison.OrdinalIgnoreCase) ? source
@@ -159,7 +159,7 @@ internal sealed partial class HtmlScriptHost
             _page.CountResourceBytes(resource.Bytes.Length, BrowserOptions?.MaximumPageResourceBytes ?? DefaultImagePageLimit) &&
             _page.DecodePageImage(resource, _page.Lifetime) is { } image)
             state.Load(resource.Bytes, image, address!);
-        _page.MarkDirty();
+        MarkDomDirty(element);
         DispatchImageEvent(element, state.Bytes is not null);
     }
 }

@@ -106,6 +106,12 @@ internal sealed partial class HtmlCanvas(HtmlPage page, IElement element)
         var endY = (int)Math.Ceiling(bottom);
         Interpreter.ChargeNativeWork((long)(endX - startX) * (endY - startY));
         if (!EnsurePixels(canvasWidth, canvasHeight)) return;
+        if (clear && !Opaque && left == 0 && right == canvasWidth && top == 0 && bottom == canvasHeight)
+        {
+            Array.Clear(_rgba!);
+            PixelsChanged();
+            return;
+        }
 
         for (var row = startY; row < endY; row++)
         {
@@ -233,7 +239,9 @@ public sealed partial class HtmlPage
             else
                 _canvasSurfaces.RemoveAt(i);
         }
-        if (bytes > MaximumCanvasBytes - used || _canvasSurfaces.Count >= MaximumCanvasSurfaces) return false;
+        // Layered scenes may use several full-size surfaces. Retain the smaller worker budget.
+        var budget = Browser?.Options.ScriptMode == HtmlBrowserScriptMode.TrustedInProcess ? 2 * MaximumCanvasBytes : MaximumCanvasBytes;
+        if (bytes > budget - used || _canvasSurfaces.Count >= MaximumCanvasSurfaces) return false;
         _canvasSurfaces.Add(new(canvas));
         return true;
     }

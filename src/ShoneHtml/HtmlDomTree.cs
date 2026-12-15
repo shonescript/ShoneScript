@@ -40,7 +40,7 @@ internal sealed partial class HtmlScriptHost
             ResetCanvasDimension(element, name);
             if (element is AngleSharp.Html.Dom.IHtmlImageElement image && name.Equals("src", StringComparison.OrdinalIgnoreCase))
                 UpdateImageSource(image);
-            _page.MarkDirty();
+            MarkDomDirty(element);
             return JsValue.From(force);
         });
         BindTraversal();
@@ -59,7 +59,7 @@ internal sealed partial class HtmlScriptHost
     {
         if (parent is not (IDocumentFragment or IElement)) throw TypeError("Expected a parent node");
         if (args.Length == 0) return JsValue.Undefined;
-        var children = args.Select(arg => arg.Data is NodeObject node ? node.Node : CreateText(arg.ToJsString())).ToArray();
+        var children = args.Select(arg => arg.Data is NodeObject node ? node.Node : CreateText(arg.ToJsString(), parent.Owner)).ToArray();
         foreach (var child in children)
         {
             if (child is IDocument or IDocumentType) throw TypeError("Invalid child node");
@@ -69,10 +69,14 @@ internal sealed partial class HtmlScriptHost
         }
         // Convert the arguments to a single node first, so moving an existing first child
         // does not change which nodes come after the inserted sequence.
-        var fragment = _page.Document.CreateDocumentFragment();
-        foreach (var child in children) fragment.AppendChild(child);
+        var fragment = parent.Owner!.CreateDocumentFragment();
+        foreach (var child in children)
+        {
+            MarkDomDirty(child.Parent);
+            fragment.AppendChild(child);
+        }
         parent.InsertBefore(fragment, prepend ? parent.FirstChild : null);
-        _page.MarkDirty();
+        MarkDomDirty(parent);
         return JsValue.Undefined;
     }
 

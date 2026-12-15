@@ -45,6 +45,8 @@ public sealed class HtmlBrowserView : Component
 
     public JsEngineEnum? ScriptEngine => Browser?.ScriptEngine ?? _inlineEngine;
     public HtmlBrowser? Browser { get; }
+    /// <summary>Allow one level of same-origin frames in the trusted layout surface.</summary>
+    public bool EnableSameOriginFrames { get; init; }
     public HtmlPage Page => Browser?.Page ?? _page;
     public Ref<Element> ViewportRef { get; } = new();
     public HtmlDocumentComponent? DocumentComponent => _document;
@@ -97,7 +99,7 @@ public sealed class HtmlBrowserView : Component
         if (UseLayoutSurface)
         {
             if (_layoutSurface is null || !ReferenceEquals(_layoutSurface.Page, _page))
-                _layoutSurface = new HtmlAwAUILayoutSurface(_page);
+                _layoutSurface = new HtmlAwAUILayoutSurface(_page) { EnableSameOriginFrames = EnableSameOriginFrames };
             _document = null;
             return new Div
             {
