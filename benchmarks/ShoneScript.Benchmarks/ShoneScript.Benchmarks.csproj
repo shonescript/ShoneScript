@@ -14,6 +14,5 @@
     <ProjectReference Include="../../src/ShoneLua/ShoneLua.csproj" />
     <ProjectReference Include="../../src/ShonePy/ShonePy.csproj" />
     <ProjectReference Include="../../src/ShoneHtml/ShoneHtml.csproj" />
-    <ProjectReference Include="../../src/ShoneHtml.MewUI/ShoneHtml.MewUI.csproj" />
   </ItemGroup>
 </Project>
