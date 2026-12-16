@@ -208,21 +208,24 @@ internal sealed partial class HtmlScriptHost
         var metrics = _page.GetLayoutMetrics();
         if (element.LocalName is "html" or "body") return metrics;
         var rect = _page.GetBoundingClientRect(element);
+        if (_page.NestedMetrics?.Invoke(element) is { } nested) return nested;
         var scrollWidth = Math.Max(rect.Width, _page.UsedLayout?.GetBox(element)?.ScrollWidth ?? 0);
         return metrics with { Width = rect.Width, Height = rect.Height, ContentWidth = scrollWidth, ContentHeight = rect.Height, ScrollX = 0, ScrollY = 0 };
     }
 
     private void SetPageScroll(double x, double y)
     {
-        if (double.IsFinite(x) && double.IsFinite(y)) _page.Browser?.UpdateScroll(Math.Max(0, x), Math.Max(0, y));
+        if (!double.IsFinite(x) || !double.IsFinite(y)) return;
+        if (_page.ScrollSurface is { } scroll) scroll(x, y);
+        else _page.Browser?.UpdateScroll(Math.Max(0, x), Math.Max(0, y));
+        QueueGeometryObservation();
     }
 
     private void SetElementScroll(IElement element, double x, double y)
     {
-        // Nested scrolling is host-owned; the core keeps the assignment finite and inert.
-        _ = element;
-        _ = x;
-        _ = y;
+        if (element.Owner != _page.Document || !double.IsFinite(x) || !double.IsFinite(y)) return;
+        if (element.LocalName is "html" or "body") SetPageScroll(x, y);
+        else _page.ScrollNested?.Invoke(element, x, y);
     }
 
     private void BindFormProperties()

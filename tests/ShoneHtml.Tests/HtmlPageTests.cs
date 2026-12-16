@@ -85,6 +85,52 @@ public sealed class HtmlPageTests
     }
 
     [Fact]
+    public void TrustedInlineRmsScriptRunsWhileUnknownMimeDataDoesNot()
+    {
+        List<HtmlScriptError> errors = [];
+        using var page = HtmlPage.Parse("""
+            <script type="text/rms">document.title = 'RMS';</script>
+            <script type="application/json">document.title = 'JSON';</script>
+            """, new HtmlPageOptions { OnScriptError = errors.Add });
+
+        Assert.Equal("RMS", page.Title);
+        Assert.Empty(errors);
+    }
+
+    [Fact]
+    public void TextEditingDispatchesInputThenChangeAndKeyboardEventsInOrder()
+    {
+        List<HtmlScriptError> errors = [];
+        using var page = HtmlPage.Parse("""
+            <input id="search" type="search"><textarea id="notes"></textarea><output id="events"></output>
+            <script>
+              const search = document.getElementById('search');
+              const notes = document.getElementById('notes');
+              const events = document.getElementById('events');
+              search.addEventListener('focus', () => events.textContent += 'focus;');
+              search.addEventListener('input', () => events.textContent += 'input:' + search.value + ';');
+              search.addEventListener('change', () => events.textContent += 'change;');
+              search.addEventListener('keydown', e => events.textContent += 'key:' + e.key + ';');
+              notes.addEventListener('keydown', e => events.textContent += 'area:' + e.key + ';');
+            </script>
+            """, new HtmlPageOptions { OnScriptError = errors.Add });
+        var search = Element(page, "search");
+        var notes = Element(page, "notes");
+        var events = Element(page, "events");
+
+        page.FocusElement(search);
+        page.SetElementValue(search, "bi");
+        page.SetElementValue(search, "bing");
+        page.CommitElementValue(search);
+        page.DispatchKeyboardEvent("keydown", "Enter");
+        page.FocusElement(notes);
+        page.DispatchKeyboardEvent("keydown", "Enter");
+
+        Assert.Equal("focus;input:bi;input:bing;change;key:Enter;area:Enter;", events.TextContent);
+        Assert.Empty(errors);
+    }
+
+    [Fact]
     public void DisabledScriptsLeaveTheDomUnchanged()
     {
         List<HtmlScriptError> errors = [];

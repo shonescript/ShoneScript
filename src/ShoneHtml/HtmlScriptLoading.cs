@@ -19,6 +19,8 @@ internal sealed partial class HtmlScriptHost
         var registration = _page.Lifetime.Register(() => completion.TrySetCanceled(_page.Lifetime));
         _ = completion.Task.ContinueWith(_ => registration.Dispose(), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         if (completion.Task.IsCompleted) return completion.Task;
+        if (_v8 is { } v8 && IsTrustedInProcess && _page.BaseAddress is { } baseAddress)
+            v8.ConfigureImports((parent, specifier) => ResolveDynamicModule(parent ?? baseAddress, specifier));
         Script[] scripts = Renderer is { } renderer && (renderer.HasCsp || _page.Document.QuerySelectorAll("meta[http-equiv]").Any(meta =>
             string.Equals(meta.GetAttribute("http-equiv")?.Trim(), "content-security-policy", StringComparison.OrdinalIgnoreCase)))
             ? [] : _page.Document.QuerySelectorAll("script").Select((element, index) => DescribeScript(element, index + 1))
@@ -114,9 +116,12 @@ internal sealed partial class HtmlScriptHost
         _loadCompletion?.TrySetResult();
     }
 
-    internal static bool IsExecutableScript(IElement element) =>
+    internal static bool IsExecutableScript(IElement element) => IsExecutableScript(element, includeRms: false);
+
+    private static bool IsExecutableScript(IElement element, bool includeRms) =>
         element.NamespaceUri == "http://www.w3.org/1999/xhtml" &&
-        (IsModule(element) || !element.HasAttribute("nomodule") && ClassicTypes.Contains(element.GetAttribute("type")?.Trim() ?? ""));
+        (IsModule(element) || !element.HasAttribute("nomodule") &&
+            IsClassicType(element.GetAttribute("type")?.Trim() ?? "", includeRms));
 
     internal static bool IsJavaScriptMediaType(string? contentType) =>
         contentType?.Split(';', 2)[0].Trim() is { Length: > 0 } media && ClassicTypes.Contains(media);
@@ -124,13 +129,49 @@ internal sealed partial class HtmlScriptHost
     private static bool IsModule(IElement element) =>
         string.Equals(element.GetAttribute("type")?.Trim(), "module", StringComparison.OrdinalIgnoreCase);
 
+    private bool IsTrustedInProcess => Renderer is null && (_page.Browser is null ||
+        _page.Browser.Options.ScriptMode == HtmlBrowserScriptMode.TrustedInProcess);
+
     private Script? DescribeScript(IElement element, int index)
     {
-        if (!IsExecutableScript(element) || Renderer is not null && element.HasAttribute("integrity")) return null;
+        if (!IsExecutableScript(element, IsTrustedInProcess) || Renderer is not null && element.HasAttribute("integrity")) return null;
         var module = IsModule(element);
         var src = element.GetAttribute("src");
         var async = (module || src is not null) && element.HasAttribute("async");
         return new(element, index, module, src, element.TextContent, async, module || src is not null && element.HasAttribute("defer"));
+    }
+
+    // Only createElement scripts are eligible. Moving a parser script or inserting
+    // markup via innerHTML must not execute it a second time.
+    private readonly List<WeakReference<IElement>> _createdScripts = [];
+
+    private void TrackCreatedScript(IElement element)
+    {
+        if (_createdScripts.Count >= MaximumScripts) _createdScripts.RemoveAll(w => !w.TryGetTarget(out _));
+        if (_createdScripts.Count < MaximumScripts) _createdScripts.Add(new(element));
+    }
+
+    private void PrepareInsertedScripts(INode? node)
+    {
+        if (_createdScripts.Count == 0 || node is null || !node.IsConnected()) return;
+        foreach (var candidate in _createdScripts.ToArray())
+        {
+            if (!candidate.TryGetTarget(out var element)) { _createdScripts.Remove(candidate); continue; }
+            if (!element.IsConnected() || element.Owner != _page.Document ||
+                !element.HasAttribute("src") && element.TextContent.Length == 0 ||
+                DescribeScript(element, _nextScriptIndex + 1) is not { } script) continue;
+            if (!_createdScripts.Remove(candidate)) continue;
+            if (++_scriptCount > MaximumScripts) throw BudgetError("Page script limit exceeded.");
+            _nextScriptIndex++;
+            if (!script.External && !script.Module)
+            {
+                var source = $"script[{script.Index}]";
+                Run(source, () => ExecuteClassic(element, source, script.Text, parserBlocking: false));
+                continue;
+            }
+            _asyncScripts++;
+            BeginScript(script with { Async = true, Written = true }, () => { _asyncScripts--; CompleteIfReady(); });
+        }
     }
 
     private void BeginScript(Script script, Action done)
@@ -321,6 +362,18 @@ internal sealed partial class HtmlScriptHost
             return new(address, null, null, size, Jaunt.JsCompiler.CompileModule(text, new() { SourceName = address.AbsoluteUri }, _page.Lifetime));
         if (_v8 is not null) return new(address, null, text, size);
         return new(address, _shoneJs.ParseModule(text, _page.Lifetime), null, size);
+    }
+
+    private async Task<ModuleSource> ResolveDynamicModule(Uri parent, string specifier)
+    {
+        if (!specifier.StartsWith("./", StringComparison.Ordinal) && !specifier.StartsWith("../", StringComparison.Ordinal) &&
+            !specifier.StartsWith('/') && !Uri.TryCreate(specifier, UriKind.Absolute, out _) ||
+            !Uri.TryCreate(parent, specifier, out var url) || !HtmlResources.IsHttpAddress(url))
+            throw new IOException("Invalid dynamic module specifier.");
+        var address = HtmlResources.WithoutFragment(url);
+        if (_moduleSources.Count >= MaximumScripts && !_moduleSources.ContainsKey(address))
+            throw new IOException("Module dependency count exceeded.");
+        return await _moduleSources.GetOrAdd(address, uri => new Lazy<Task<ModuleSource>>(() => DownloadModuleAsync(uri))).Value.ConfigureAwait(false);
     }
 
     private async Task<ModuleSource> DownloadModuleAsync(Uri uri)

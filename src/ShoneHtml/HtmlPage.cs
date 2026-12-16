@@ -104,6 +104,7 @@ public sealed partial class HtmlPage : IDisposable
     private bool _dirty;
     private bool _disposed;
     private bool _executingDefault;
+    private readonly Dictionary<IElement, string> _editingValues = new(ReferenceEqualityComparer.Instance);
 
     private HtmlPage(IDocument document, HtmlBrowser? browser = null, Uri? address = null,
         HtmlPublicNetwork.Scope? publicScope = null, HtmlRendererDocument? rendererContext = null,
@@ -139,6 +140,20 @@ public sealed partial class HtmlPage : IDisposable
     internal SynchronizationContext? Context { get; }
     internal CancellationToken Lifetime { get; }
 
+    internal HtmlLayoutMetrics? SurfaceMetrics { get; private set; }
+    internal Func<IElement, HtmlDomRect?>? ScrollPort { get; set; }
+    internal Func<IElement, HtmlLayoutMetrics?>? NestedMetrics { get; set; }
+    internal Action<IElement, double, double>? ScrollNested { get; set; }
+    internal Func<IElement, HtmlDomRect, HtmlDomRect>? PlaceBox { get; set; }
+    internal Action<double, double>? ScrollSurface { get; set; }
+
+    internal void ReportSurfaceMetrics(HtmlLayoutMetrics? metrics)
+    {
+        if (SurfaceMetrics == metrics) return;
+        SurfaceMetrics = metrics;
+        ScriptHost?.QueueGeometryObservation();
+    }
+
     /// <summary>Returns the current host viewport/layout snapshot.</summary>
     public HtmlLayoutMetrics GetLayoutMetrics()
     {
@@ -148,12 +163,14 @@ public sealed partial class HtmlPage : IDisposable
             var display = Browser?.Options.GetDisplayMetrics?.Invoke() ?? new HtmlDisplayMetrics(0, 0, 1);
             value = new(Math.Max(0, display.Width), Math.Max(0, display.Height));
         }
+        if (SurfaceMetrics is { } surface)
+            value = surface with { Width = value.Width > 0 ? value.Width : surface.Width, Height = value.Height > 0 ? value.Height : surface.Height };
         var width = FiniteNonNegative(value.Width);
         var height = FiniteNonNegative(value.Height);
         var contentWidth = FiniteNonNegative(value.ContentWidth);
         var contentHeight = FiniteNonNegative(value.ContentHeight);
-        var scrollX = FiniteNonNegative(Browser?.ScrollOffsetX ?? value.ScrollX);
-        var scrollY = FiniteNonNegative(Browser?.ScrollOffset ?? value.ScrollY);
+        var scrollX = FiniteNonNegative(SurfaceMetrics?.ScrollX ?? Browser?.ScrollOffsetX ?? value.ScrollX);
+        var scrollY = FiniteNonNegative(SurfaceMetrics?.ScrollY ?? Browser?.ScrollOffset ?? value.ScrollY);
         return new(width, height, contentWidth, contentHeight, scrollX, scrollY);
     }
 
@@ -167,7 +184,7 @@ public sealed partial class HtmlPage : IDisposable
         if (CurrentLayoutBoxes() is { } boxes)
         {
             if (boxes.TryGetValue(element, out var layoutBox))
-                return new(layoutBox.X, layoutBox.Y - metrics.ScrollY, layoutBox.Width, layoutBox.Height);
+                return PlaceBox?.Invoke(element, layoutBox) ?? new(layoutBox.X - metrics.ScrollX, layoutBox.Y - metrics.ScrollY, layoutBox.Width, layoutBox.Height);
             // A complete layout with no generated box (e.g. display:none, including
             // descendants) must not fall through to declared CSS width/height.
             if (UsedLayout is not null) return default;
@@ -175,7 +192,7 @@ public sealed partial class HtmlPage : IDisposable
         if (element.LocalName is "html" or "body")
             return new(0, -metrics.ScrollY, metrics.Width, metrics.EffectiveContentHeight);
         var style = GetComputedStyle(element);
-        var x = CssPixels(style, "left");
+        var x = CssPixels(style, "left") - metrics.ScrollX;
         var y = CssPixels(style, "top") - metrics.ScrollY;
         var width = CssPixels(style, "width");
         var height = CssPixels(style, "height");
@@ -216,6 +233,7 @@ public sealed partial class HtmlPage : IDisposable
             field = value;
             UsedLayout = null;
             StyleRevision++;
+            if (value != null) ScriptHost?.QueueGeometryObservation();
         }
     }
 
@@ -227,6 +245,7 @@ public sealed partial class HtmlPage : IDisposable
             if (ReferenceEquals(field, value)) return;
             field = value;
             StyleRevision++;
+            if (value != null) ScriptHost?.QueueGeometryObservation();
         }
     }
 
@@ -733,6 +752,7 @@ public sealed partial class HtmlPage : IDisposable
 
     internal void SetFocusedElement(IElement? element)
     {
+        if (_disposed || element is not null && !CanInteract(element)) return;
         if (IsRendererMirror) { SendRendererInput(element, HtmlRendererInputKind.Focus); return; }
         if (ReferenceEquals(FocusedElement, element))
             return;
@@ -740,6 +760,8 @@ public sealed partial class HtmlPage : IDisposable
         FocusedElement = element;
         if (previous is not null)
         {
+            if (_editingValues.ContainsKey(previous)) CommitElementValue(previous);
+            if (FocusedElement != element) return;
             DispatchEvent(previous, "blur", bubbles: false);
             DispatchEvent(previous, "focusout");
         }
@@ -861,6 +883,16 @@ public sealed partial class HtmlPage : IDisposable
     internal static bool IsDisclosureSummary(IElement element) => element.LocalName == "summary" &&
         element.ParentElement is { } parent && ReferenceEquals(FirstSummary(parent), element);
 
+    internal static bool IsTextControl(IElement element) => element is IHtmlTextAreaElement || element is IHtmlInputElement input &&
+        input.Type.ToLowerInvariant() is "text" or "search" or "password" or "email" or "url" or "tel" or "number";
+
+    private static string ControlValue(IElement element) => element switch
+    {
+        IHtmlInputElement input => input.Value,
+        IHtmlTextAreaElement area => area.Value,
+        _ => ""
+    };
+
     internal void FormControlChanged(IElement control)
     {
         DispatchEvent(control, "input");
@@ -879,7 +911,7 @@ public sealed partial class HtmlPage : IDisposable
         if (dispatch && !form.HasAttribute("novalidate") && submitter?.HasAttribute("formnovalidate") != true &&
             _scripts?.ValidateForm(form, report: true) == false)
             return Task.CompletedTask;
-        if (Browser is null && RendererContext is null || dispatch && !DispatchEvent(form, "submit", cancelable: true) ||
+        if (dispatch && !DispatchEvent(form, "submit", cancelable: true) || Browser is null && RendererContext is null ||
             HtmlForms.CreateRequest(this, form, submitter) is not { } request)
             return Task.CompletedTask;
         if (RendererContext is { } renderer)
@@ -894,6 +926,7 @@ public sealed partial class HtmlPage : IDisposable
     {
         if (form is IHtmlFormElement htmlForm && DispatchEvent(form, "reset", cancelable: true))
         {
+            foreach (var control in HtmlForms.Controls(form)) _editingValues.Remove(control);
             htmlForm.Reset();
             ScriptHost?.ResetCustomControls(form);
             MarkDirty();
@@ -920,6 +953,11 @@ public sealed partial class HtmlPage : IDisposable
     {
         if (!_dirty || _disposed)
             return;
+        if (FocusedElement is { } focused && !CanInteract(focused))
+        {
+            _editingValues.Remove(focused);
+            FocusedElement = null;
+        }
         _dirty = false;
         Version++;
         Changed?.Invoke();

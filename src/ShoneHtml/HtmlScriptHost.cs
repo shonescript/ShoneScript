@@ -121,9 +121,12 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         script.NamespaceUri == "http://www.w3.org/1999/xhtml" &&
         !script.HasAttribute("src") &&
         !script.HasAttribute("nomodule") &&
-        ClassicTypes.Contains(script.GetAttribute("type")?.Trim() ?? "");
+        IsClassicType(script.GetAttribute("type")?.Trim() ?? "", includeRms: true);
 
     private IElement? _currentScript;
+
+    private static bool IsClassicType(string type, bool includeRms) =>
+        ClassicTypes.Contains(type) || includeRms && type.Equals("text/rms", StringComparison.OrdinalIgnoreCase);
 
     public void RunInlineScript(IElement element, string text, int index)
     {
@@ -148,6 +151,28 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     public bool DispatchEvent(IElement target, string type, bool bubbles = true, bool cancelable = true, bool trustedUserActivation = false) =>
         DispatchHostEvent(GetWrapper(target), NewEvent(type, bubbles, cancelable, trustedUserActivation));
 
+    internal bool DispatchKeyboardEvent(IElement target, string type, string key, bool shiftKey, bool ctrlKey, bool altKey, bool metaKey, bool isComposing)
+    {
+        var evt = NewEvent(type, bubbles: true, cancelable: true, trustedUserActivation: type == "keydown");
+        evt.DefineOwnProperty("key", PropertyDescriptor.Data(JsValue.From(key)));
+        evt.DefineOwnProperty("code", PropertyDescriptor.Data(JsValue.From(key == " " ? "Space" : key)));
+        evt.DefineOwnProperty("repeat", PropertyDescriptor.Data(JsValue.From(false)));
+        evt.DefineOwnProperty("isComposing", PropertyDescriptor.Data(JsValue.From(isComposing)));
+        var keyCode = isComposing ? 229 : key switch
+        {
+            "Enter" => 13, "Backspace" => 8, "Tab" => 9, "Escape" => 27, "Delete" => 46,
+            "ArrowLeft" => 37, "ArrowUp" => 38, "ArrowRight" => 39, "ArrowDown" => 40,
+            _ => key.Length == 1 ? char.ToUpperInvariant(key[0]) : 0
+        };
+        evt.DefineOwnProperty("keyCode", PropertyDescriptor.Data(JsValue.From((double)keyCode)));
+        evt.DefineOwnProperty("which", PropertyDescriptor.Data(JsValue.From((double)keyCode)));
+        evt.DefineOwnProperty("shiftKey", PropertyDescriptor.Data(JsValue.From(shiftKey)));
+        evt.DefineOwnProperty("ctrlKey", PropertyDescriptor.Data(JsValue.From(ctrlKey)));
+        evt.DefineOwnProperty("altKey", PropertyDescriptor.Data(JsValue.From(altKey)));
+        evt.DefineOwnProperty("metaKey", PropertyDescriptor.Data(JsValue.From(metaKey)));
+        return DispatchHostEvent(GetWrapper(target), evt);
+    }
+
     private bool HasTrustedUserActivation => _trustedUserActivationDepth > 0;
 
     private void ShowInputPicker(string type)
@@ -169,6 +194,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     public void PumpTasks()
     {
         ThrowIfRendererFailed();
+        QueueGeometryObservation();
         _tasks.Pump();
     }
 
@@ -221,6 +247,8 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     public void Dispose()
     {
         _tasks.Dispose();
+        DisposeMutationObservers();
+        _geometryObservers.Clear();
         DisposeTimers();
         _engine.Dispose();
     }
@@ -367,9 +395,12 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     private void DrainJobs(string source)
     {
         ThrowIfRendererFailed();
-        if (_checkpointFailed || _loadBudgetExceeded || _projected is not null) return;
-        var success = false;
-        Run($"{source} Promise jobs", () => { _engine.DrainJobs(); success = true; });
+        if (_checkpointFailed || _loadBudgetExceeded) return;
+        var success = _projected is not null;
+        if (_projected is null)
+            Run($"{source} Promise jobs", () => { _engine.DrainJobs(); success = true; });
+        if (success)
+            Run($"{source} MutationObserver", FlushMutationObservers);
         _checkpointFailed = !success;
         if (Renderer is { } renderer && !_page.Lifetime.IsCancellationRequested)
             Measure(_page.Document, renderer.Options.MaximumDocumentDepth, renderer.Options.MaximumDocumentNodes, includeRoot: true);

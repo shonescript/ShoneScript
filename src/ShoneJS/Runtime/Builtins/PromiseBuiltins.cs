@@ -135,6 +135,13 @@ internal sealed class PromiseBuiltins(JsObject objectPrototype, JsObject arrayPr
                 _jobs.Dequeue()();
             }
         }
+        catch (OperationCanceledException)
+        {
+            // Cancellation may land after a runaway job requeues itself but before
+            // the next dequeue. Do not resume that cancelled turn in the next script.
+            _jobs.Clear();
+            throw;
+        }
         finally { _draining = false; }
     }
 

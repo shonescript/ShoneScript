@@ -11,7 +11,7 @@ namespace ShoneHtml;
 /// native JavaScript objects and functions, never AngleSharp nodes or the bridge itself.</summary>
 internal sealed partial class HtmlV8ScriptHost : IProjectedScriptRuntime
 {
-    private readonly V8ScriptEngine _engine = new(V8ScriptEngineFlags.HideHostExceptions);
+    private readonly V8ScriptEngine _engine = new(V8ScriptEngineFlags.HideHostExceptions | V8ScriptEngineFlags.EnableDynamicModuleImports);
     private readonly ScriptObject _bridge;
     private readonly Dictionary<string, JsObject> _prototypes = [];
     private readonly Dictionary<JsFunction, Func<JsValue[], JsValue>> _constructors = [];

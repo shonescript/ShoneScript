@@ -104,15 +104,9 @@ internal sealed partial class HtmlScriptHost
 
     private void BindObserverConstructors()
     {
-        InstallObserver("MutationObserver", "MutationObserver", observeArgs: 2);
-        InstallObserver("IntersectionObserver", "IntersectionObserver", observeArgs: 2);
-        InstallObserver("ResizeObserver", "ResizeObserver", observeArgs: 1);
+        BindMutationObserver();
+        BindGeometryObservers();
         InstallObserver("PerformanceObserver", "PerformanceObserver", observeArgs: 1);
-
-        var intersectionEntry = NewObject();
-        intersectionEntry.DefineOwnProperty("isIntersecting", PropertyDescriptor.Data(JsValue.From(false), configurable: true));
-        intersectionEntry.DefineOwnProperty("isVisible", PropertyDescriptor.Data(JsValue.From(false), configurable: true));
-        Constructor("IntersectionObserverEntry", 1, _ => JsValue.From(new JsObject { Prototype = intersectionEntry }), intersectionEntry);
 
         if (_window.Get("PerformanceObserver").Data is JsObject performanceObserver)
         {
@@ -378,6 +372,26 @@ internal sealed partial class HtmlScriptHost
                 Method(collection, "namedItem", 1, (_, _) => JsValue.Null);
                 if (name == "plugins") Method(collection, "refresh", 0, (_, _) => JsValue.Undefined);
                 navigator.DefineOwnProperty(name, PropertyDescriptor.Data(JsValue.From(collection), writable: false, configurable: true));
+            }
+            if (_page.Address?.Scheme == "https" && IsTrustedInProcess)
+            {
+                // This host has no persistent worker registrations or controlling worker.
+                var workers = new StandaloneEventTarget { Prototype = _eventTargetPrototype };
+                workers.DefineOwnProperty("controller", PropertyDescriptor.Data(JsValue.Null));
+                Method(workers, "getRegistration", 0, (_, _) => ResolvedPromise());
+                Method(workers, "getRegistrations", 0, (_, _) =>
+                {
+                    var promise = _engine.CreatePromise(out var resolve, out _);
+                    resolve(JsValue.From(NewArray()));
+                    return promise;
+                });
+                Method(workers, "register", 1, (_, _) =>
+                {
+                    var promise = _engine.CreatePromise(out _, out var reject);
+                    reject(Error("NotSupportedError", "Service workers are not available"));
+                    return promise;
+                });
+                navigator.DefineOwnProperty("serviceWorker", PropertyDescriptor.Data(JsValue.From(workers), configurable: true));
             }
             navigator.DefineOwnProperty("onLine", PropertyDescriptor.Data(JsValue.From(true), configurable: true));
             navigator.DefineOwnProperty("hardwareConcurrency", PropertyDescriptor.Data(JsValue.From((double)Math.Max(1, Environment.ProcessorCount)), configurable: true));

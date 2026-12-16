@@ -1,0 +1,113 @@
+using static ShoneHtml.Tests.BrowserHttpFixture;
+
+namespace ShoneHtml.Tests;
+
+public sealed class HtmlLightweightTests
+{
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.Jaunt)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
+    public Task GeometryChangesAreQueuedFilteredAndDisconnected(JsEngineEnum engine) => Task.Run(() =>
+    {
+        double y = 110, width = 20;
+        List<HtmlScriptError> errors = [];
+        using var page = HtmlPage.Parse("""
+            <div id=t></div><button id=end></button><script>
+            var t = document.getElementById('t');
+            var io = new IntersectionObserver(function(records, observer) {
+                var e = records[0];
+                if (e.target === t && observer === io) t.setAttribute('seen', (t.getAttribute('seen') || '') + (e.isIntersecting ? e.intersectionRatio : '-') + ';');
+            }, {threshold:[0,0.5,1]});
+            var ro = new ResizeObserver(function(records) {
+                t.setAttribute('size', (t.getAttribute('size') || '') + records[0].contentRect.width + ';');
+            });
+            io.observe(t); ro.observe(t);
+            document.getElementById('end').addEventListener('click',function(){io.disconnect(); ro.unobserve(t);});
+            </script>
+            """, new() { ScriptEngine = engine, GetLayoutMetrics = () => new(100,100), GetBoundingClientRect = _ => new(0,y,width,20), OnScriptError = errors.Add });
+        var target = page.Document.GetElementById("t")!;
+        page.PumpFrame();
+        Assert.Empty(errors);
+        Assert.Equal("-;", target.GetAttribute("seen"));
+        foreach (var top in new[] { 95, 94, 90, 80, 101 }) { y = top; page.PumpFrame(); }
+        width = 30;
+        page.PumpFrame();
+        page.ClickElement(page.Document.GetElementById("end")!);
+        width = 35; y = 0;
+        page.PumpFrame();
+        Assert.Empty(errors);
+        Assert.Equal("-;0.25;0.5;1;-;", target.GetAttribute("seen"));
+        Assert.Equal("20;30;", target.GetAttribute("size"));
+    });
+
+    [Fact]
+    public async Task TrustedV8ImportsModuleGraphAndExecutesInsertedScriptsOnce()
+    {
+        await using var server = new BrowserHttpFixture(req => req.Target switch
+        {
+            "/module.js" => Response.Text("export {message} from './dependency.js'", "text/javascript"),
+            "/dependency.js" => Response.Text("export const message='imported'", "text/javascript"),
+            "/extra.js" => Response.Text("document.body.setAttribute('count', (document.body.getAttribute('count')||'')+'x')", "text/javascript"),
+            _ => Response.Text("""
+                <body><script type=text/rms>
+                const s=document.createElement('script'); s.src='/extra.js';
+                document.body.appendChild(s); document.head.appendChild(s);
+                import('./module.js').then(m=>document.title=m.message).catch(e=>document.title=String(e));
+                </script>
+                """)
+        });
+        using var browser = new HtmlBrowser(new() { ScriptMode = HtmlBrowserScriptMode.TrustedInProcess,
+            ScriptOptions = new() { ScriptEngine = JsEngineEnum.ClearScriptV8 } });
+        await browser.NavigateAsync(server.Root).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal("x", browser.Page!.Document.Body!.GetAttribute("count"));
+        Assert.Equal("imported", browser.Page.Title);
+    }
+
+    [Fact]
+    public async Task RmsUsesClassicScriptOrderAndLoadErrorEvents()
+    {
+        await using var server = new BrowserHttpFixture(req => req.Target switch
+        {
+            "/ok" => Response.Text("document.title += 'B'", "text/javascript"),
+            "/bad" => new Response("text/javascript", [], "404 Not Found"),
+            _ => Response.Text("""
+                <title></title><script type=' Text/RMS '>document.title = 'A';
+                document.getElementById('ok').onload = function(){document.title += 'L'};
+                document.getElementById('bad').onerror = function(){document.title += 'E'};</script>
+                <script id=ok type=text/rms src=/ok></script><script type=text/rms>document.title += 'C'</script>
+                <script id=bad type=text/rms src=/bad></script><script type=text/rms nomodule>document.title += 'X'</script>
+                <script type=application/json>document.title += 'Y'</script>
+                """)
+        });
+        List<HtmlScriptError> errors = [];
+        using var browser = new HtmlBrowser(new() { ScriptMode = HtmlBrowserScriptMode.TrustedInProcess, ScriptOptions = new() { OnScriptError = errors.Add } });
+        await browser.NavigateAsync(server.Root);
+        Assert.Equal("ABLCE", browser.Page!.Title);
+        Assert.Contains("404", Assert.Single(errors).Exception.Message);
+    }
+
+    [Fact]
+    public void OnlyUncancelledNonCompositionEnterCommitsAndActivatesDefaultButton()
+    {
+        using var page = HtmlPage.Parse("""
+            <form><input id=q type=search required><button id=go>Go</button></form>
+            <script>
+            var q = document.getElementById('q');
+            q.onkeydown = function(e){if(e.shiftKey)e.preventDefault()};
+            q.onchange = function(){document.title += 'C'};
+            document.getElementById('go').onclick = function(){document.title += 'B'};
+            document.querySelector('form').onsubmit = function(e){document.title += 'S';e.preventDefault()};
+            </script>
+            """);
+        var q = page.Document.GetElementById("q")!;
+        page.FocusElement(q);
+        page.SetElementValue(q, "hello");
+        Assert.False(page.DispatchKeyboardEvent("keydown", "Enter", shiftKey: true));
+        page.DispatchKeyboardEvent("keydown", "Enter", isComposing: true);
+        Assert.Empty(page.Title);
+        page.DispatchKeyboardEvent("keydown", "Enter");
+        page.FocusElement(null);
+        Assert.Equal("CBS", page.Title);
+    }
+}

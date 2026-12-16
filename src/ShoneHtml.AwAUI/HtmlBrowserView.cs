@@ -106,6 +106,7 @@ public sealed class HtmlBrowserView : Component
                 Key = "shone-html-viewport",
                 Class = "shone-html-viewport",
                 Ref = ViewportRef,
+                OnScroll = _ => _layoutSurface?.UpdateViewportScroll(ViewportRef.Current?.ScrollController),
                 Children = new NodeList
                 {
                     new Div
@@ -187,6 +188,24 @@ public sealed class HtmlBrowserView : Component
     public AngleSharp.Dom.IElement? HitTest(float x, float y) => _layoutSurface?.HitTest(x, y);
 
     public Task ClickAt(float x, float y) => _layoutSurface?.ClickAt(x, y) ?? Task.CompletedTask;
+
+    /// <summary>Sets the focused element through the page's native input interaction path.</summary>
+    public void FocusElement(AngleSharp.Dom.IElement? element) => Page.FocusElement(element);
+
+    /// <summary>Applies a native input or textarea edit and dispatches its input event.</summary>
+    public void SetElementValue(AngleSharp.Dom.IElement element, string value)
+    {
+        Page.FocusElement(element);
+        Page.SetElementValue(element, value);
+    }
+
+    /// <summary>Commits an edited input or textarea and dispatches change once.</summary>
+    public void CommitElementValue(AngleSharp.Dom.IElement element) => Page.CommitElementValue(element);
+
+    /// <summary>Dispatches keyboard input to the focused page element.</summary>
+    public bool DispatchKeyboardEvent(string type, string key, bool shiftKey = false, bool ctrlKey = false,
+        bool altKey = false, bool metaKey = false, bool isComposing = false) =>
+        Page.DispatchKeyboardEvent(type, key, shiftKey, ctrlKey, altKey, metaKey, isComposing);
 
     private void OnBrowserChanged()
     {

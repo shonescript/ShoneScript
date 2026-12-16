@@ -32,6 +32,7 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
     private HtmlLayoutResult? _result;
     private long _layoutRevision;
     private HtmlScrollFrame? _frame;
+    private HtmlScrollFrame? _paintedFrame;
     private UiSize _frameSize;
     private TextEngine? _textEngine;
     private float _width;
@@ -48,6 +49,12 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         HtmlCssBridge.EnsureRegistered();
         // CSSOM 读取（getComputedStyle/getBoundingClientRect）需要实测盒模型：按需排版，等价于浏览器的同步重排。
         _page.LayoutBoxesProvider = EnsureLayoutBoxes;
+        _page.PlaceBox = PlaceBox;
+        _page.ScrollPort = ScrollPort;
+        _page.NestedMetrics = NestedMetrics;
+        _page.ScrollNested = ScrollNested;
+        _page.ScrollSurface = (x, y) => SetScrollOffset((float)x, (float)y);
+        NativeControlHost = new HtmlAwAUIControlHost { Page = page };
     }
 
     internal void UseMeasurementContext(HtmlAwAUILayoutSurface previous)
@@ -72,18 +79,28 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
     /// <summary>Raised when a control overlay needs to be attached or repositioned.</summary>
     public event Action<IElement, UiRect>? ControlOverlayRequested;
 
-    protected override UiNode Build() => new UiDrawingSurface
+    protected override UiNode Build() => new Div
     {
-        Key = "shone-html-layout-surface",
-        Ref = SurfaceRef,
-        Measure = Measure,
-        Draw = Paint,
-        PaintVersion = PaintVersion,
-        LayoutVersion = LayoutVersion,
-        ClipToBounds = true,
-        OnClick = OnSurfaceClick,
-        OnPointerMove = OnSurfacePointerMove,
-        OnPointerLeave = _ => _page.SetHoverTarget(null, 0, 0),
+        Key = "shone-html-layout-root",
+        Class = "shone-html-layout-root",
+        Style = "position:relative; width:100%; height:100%;",
+        Children = new NodeList
+        {
+            new UiDrawingSurface
+            {
+                Key = "shone-html-layout-surface",
+                Ref = SurfaceRef,
+                Measure = Measure,
+                Draw = Paint,
+                PaintVersion = PaintVersion,
+                LayoutVersion = LayoutVersion,
+                ClipToBounds = true,
+                OnClick = OnSurfaceClick,
+                OnPointerMove = OnSurfacePointerMove,
+                OnPointerLeave = _ => _page.SetHoverTarget(null, 0, 0),
+            },
+            (UiNode?)NativeControlHost ?? new Fragment()
+        }
     };
 
     protected override void OnMount()
@@ -106,7 +123,18 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         _animationTimer?.Dispose();
         _page.Changed -= OnPageChanged;
         _page.BackgroundReady -= OnBackgroundReady;
-        _page.LayoutBoxesProvider = null;
+        if (_page.LayoutBoxesProvider == EnsureLayoutBoxes)
+        {
+            _page.LayoutBoxesProvider = null;
+            _page.PlaceBox = null;
+            _page.ScrollPort = null;
+            _page.NestedMetrics = null;
+            _page.ScrollNested = null;
+            _page.ScrollSurface = null;
+            _page.ReportSurfaceMetrics(null);
+        }
+        _boxItems.Clear();
+        _nestedOffsets.Clear();
         foreach (var child in _children.Values) child.Dispose();
         _children.Clear();
         SurfaceRef.Current?.ClearStyleOverrides();
@@ -117,6 +145,7 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         _backgrounds.Clear();
         _inlineSvg.Clear();
         _svgSourceChars = 0;
+        _paintedFrame = null;
         _layout.Clear();
         _result = null;
         _frame = null;
@@ -125,7 +154,9 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
     /// <summary>Updates scrolling without rebuilding the component tree.</summary>
     public void SetScrollOffset(float x, float y)
     {
+        if (_disposed || !float.IsFinite(x) || !float.IsFinite(y)) return;
         _scrollOffset = new LayoutPoint(Math.Max(0, x), Math.Max(0, y));
+        ReportViewport();
         _frame = null;
         PaintVersion++;
         if (SurfaceRef.Current is DrawingSurfaceElement surface) surface.InvalidatePaint();
@@ -169,7 +200,7 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         if (_frame is null || _frameSize.Width != width || _frameSize.Height != height)
         {
             _frameSize = new UiSize(width, height);
-            _frame = new HtmlScrollFrame(_result, new LayoutRect(0, 0, width, height), _scrollOffset);
+            _frame = new HtmlScrollFrame(_result, new LayoutRect(0, 0, width, height), _scrollOffset, NestedOffset);
         }
 
         if (Root?.Clock is { } clock)
@@ -225,7 +256,7 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
                     NativeControlHost?.Place(item.Element, controlRect);
                     ControlOverlayRequested?.Invoke(item.Element, controlRect);
                     // Keep a visible, deterministic fallback when no native host is attached.
-                    if (ControlHost is null && ControlOverlayRequested is null)
+                    if (ControlHost is null && ControlOverlayRequested is null && NativeControlHost?.Editing(item.Element) != true)
                     {
                         if (item.Geometry is { Control: { } sourceControl, Box: var layoutBox })
                             controlRect = ToUiRect(sourceControl.Offset(-layoutBox.X, -layoutBox.Y));
@@ -238,6 +269,8 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
                 context.DrawingContext.Restore();
             }
         }
+        _paintedFrame = _frame;
+        NativeControlHost?.EndFrame();
         if (_frame.NeedsAnimationFrame && _animationTimer is null)
             _animationTimer = Root?.Clock?.Schedule(TimeSpan.FromMilliseconds(16), OnAnimationFrame);
     }
@@ -342,11 +375,14 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
     /// <summary>把最近一次布局的元素盒模型回写给页面，供 getBoundingClientRect / getComputedStyle 使用实测值。</summary>
     private void PublishLayoutBoxes(HtmlLayoutResult result)
     {
+        _boxItems.Clear();
+        foreach (var stale in _nestedOffsets.Keys.Where(e => !result.RegionsByElement.ContainsKey(e)).ToArray()) _nestedOffsets.Remove(stale);
         var boxes = new Dictionary<IElement, HtmlDomRect>(ReferenceEqualityComparer.Instance);
         foreach (var item in result.Items)
         {
             // A block's own border box, not its overflowing glyphs, defines its DOMRect.
             if (item.MarkerType is not null || item.Text is not null && result.UsedLayout.GetBox(item.Element) is not null) continue;
+            _boxItems.TryAdd(item.Element, item);
             var bounds = item.Bounds;
             if (boxes.TryGetValue(item.Element, out var existing))
             {
@@ -360,6 +396,7 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         }
         _page.LayoutBoxes = boxes;
         _page.UsedLayout = result.UsedLayout;
+        ReportViewport();
     }
 
     private static LayoutSize MeasureText(string text, HtmlTextStyle htmlStyle, TextEngine engine)
@@ -428,10 +465,52 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
     /// <summary>Dispatches a trusted click through the page's DOM default-action path.</summary>
     public Task ClickAt(float x, float y)
     {
-        var element = HitTest(x, y);
+        // Native blur may dirty layout between pointer down and click. Resolve against
+        // the frame the user saw, then reject nodes removed by the blur listener.
+        var element = (_frame ?? _paintedFrame)?.HitTest(new LayoutPoint(x, y))?.Element;
+        if (element != null && !element.IsConnected()) return Task.CompletedTask;
         if (element is not null && _children.TryGetValue(element, out var child) && child.Surface is { } surface)
             return surface.ClickAt(x - child.Bounds.X, y - child.Bounds.Y);
-        return element is null ? Task.CompletedTask : _page.ActivateAsync(element);
+        var control = element?.Closest("input,textarea,select,button,a[href]");
+        if (control != null && HtmlForms.IsDisabled(control)) return Task.CompletedTask;
+        var bounds = control == null ? null : GetElementRect(control);
+        _page.FocusElement(control);
+        if (control is AngleSharp.Html.Dom.IHtmlSelectElement select && bounds is { } rect)
+        {
+            var options = select.Options.ToArray();
+            var rows = int.TryParse(select.GetAttribute("size"), out var count) && count > 1 ? count : select.IsMultiple ? 4 : 1;
+            if (rows > 1 && rect.Height > 0)
+            {
+                var index = (int)((y - rect.Y) * rows / rect.Height);
+                if ((uint)index < options.Length) SelectOption(options[index]);
+            }
+            else if (options.Length > 0)
+            {
+                var current = Array.FindIndex(options, option => option.IsSelected);
+                for (var i = 1; i <= options.Length; i++)
+                {
+                    var next = options[(current + i) % options.Length];
+                    if (HtmlForms.IsDisabled(next) || next.HasAttribute("hidden")) continue;
+                    SelectOption(next);
+                    break;
+                }
+            }
+        }
+        return element == null ? Task.CompletedTask : _page.ActivateAsync(element);
+    }
+
+    /// <summary>Selects an option through the native select overlay.</summary>
+    public void SelectOption(AngleSharp.Html.Dom.IHtmlOptionElement option)
+    {
+        ArgumentNullException.ThrowIfNull(option);
+        if (option.ParentElement?.Closest("select") is not AngleSharp.Html.Dom.IHtmlSelectElement select) return;
+        if (HtmlForms.IsDisabled(select) || HtmlForms.IsDisabled(option)) return;
+        if (!select.IsMultiple) _page.SelectElement(select, Array.IndexOf(select.Options.ToArray(), option));
+        else
+        {
+            option.IsSelected = !option.IsSelected;
+            _page.FormControlChanged(select);
+        }
     }
 
     /// <summary>Returns the placed rectangle for a DOM element in the current frame.</summary>
@@ -448,6 +527,7 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
     private void OnPageChanged()
     {
         if (_disposed) return;
+        NativeControlHost?.Sync();
         foreach (var (element, child) in _children.ToArray())
         {
             if (FrameAddress(element) == child.Address) continue;

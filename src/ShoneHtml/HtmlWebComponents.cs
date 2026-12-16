@@ -278,6 +278,8 @@ internal sealed partial class HtmlScriptHost
 
     private JsValue WrapCreatedElement(IElement element)
     {
+        if (element.LocalName == "script" && IsTrustedInProcess && _page.Browser is not null)
+            TrackCreatedScript(element);
         if (_definitions.ContainsKey(element.LocalName)) ReactToTreeChange(CustomCandidates(element));
         return Wrap(element);
     }
