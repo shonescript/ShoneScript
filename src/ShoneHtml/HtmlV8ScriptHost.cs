@@ -347,7 +347,9 @@ internal static class BrowserScriptBindings
                             }
                         };
                         define(Element.prototype, name, descriptor);
-                        if (!(name in globalThis)) define(globalThis, name, descriptor);
+                        // Window already exposes a null onload data property. Replace it so
+                        // window.onload and body.onload share the same reflected handler.
+                        if (name === 'onload' || !(name in globalThis)) define(globalThis, name, descriptor);
                     }
                 },
                 installIterators() {

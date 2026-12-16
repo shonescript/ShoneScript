@@ -705,6 +705,32 @@ public sealed partial class HtmlPage : IDisposable
     internal bool DispatchEvent(IElement node, string type, bool bubbles = true, bool cancelable = false, bool trustedUserActivation = false) =>
         _scripts?.DispatchEvent(node, type, bubbles, cancelable, trustedUserActivation) ?? true;
 
+    private IElement? _hoverTarget;
+
+    internal void SetHoverTarget(IElement? target, double x, double y)
+    {
+        if (_disposed || ReferenceEquals(_hoverTarget, target) || _scripts is not { } scripts) return;
+        var previous = _hoverTarget;
+        _hoverTarget = target;
+        // Snapshot both paths before listeners can detach or move descendants.
+        var exited = Path(previous);
+        var entered = Path(target);
+        var from = exited.Count - 1;
+        var to = entered.Count - 1;
+        while (from >= 0 && to >= 0 && ReferenceEquals(exited[from], entered[to])) { from--; to--; }
+        if (previous is not null) scripts.DispatchMouseBoundary(previous, "mouseout", target, x, y);
+        for (var i = 0; i <= from; i++) scripts.DispatchMouseBoundary(exited[i], "mouseleave", target, x, y);
+        if (target is not null) scripts.DispatchMouseBoundary(target, "mouseover", previous, x, y);
+        for (var i = to; i >= 0; i--) scripts.DispatchMouseBoundary(entered[i], "mouseenter", previous, x, y);
+
+        static List<IElement> Path(IElement? element)
+        {
+            List<IElement> result = [];
+            for (; element is not null; element = element.ParentElement) result.Add(element);
+            return result;
+        }
+    }
+
     internal void SetFocusedElement(IElement? element)
     {
         if (IsRendererMirror) { SendRendererInput(element, HtmlRendererInputKind.Focus); return; }

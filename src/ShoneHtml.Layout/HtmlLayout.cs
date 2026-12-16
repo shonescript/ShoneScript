@@ -55,7 +55,7 @@ public readonly record struct HtmlDrawItem(Rect Bounds, IElement Element, Color?
     /// <summary>Document-space box before CSS transforms. Bounds is the visual AABB.</summary>
     public Rect LayoutBounds => Geometry?.Box ?? Bounds;
 
-    internal sealed record PaintGeometry(CssTransform Matrix, Rect Box, Rect? Image, Rect? Control);
+    internal sealed record PaintGeometry(CssTransform Matrix, Rect Box, Rect? Image, Rect? Control, HtmlMotion? Motion = null);
 
     internal bool Contains(Rect placed, Point point)
     {
@@ -111,7 +111,7 @@ public sealed class HtmlScrollRegion(int index, IElement element, Rect port, Htm
 
 // A projection of the layout for one set of offsets. Painting, hit testing and native controls
 // all share its transforms and clips. Parent indices precede child indices in paint order.
-public sealed class HtmlScrollFrame
+public sealed partial class HtmlScrollFrame
 {
     private readonly HtmlLayoutResult _layout;
     private readonly RegionFrame[] _regions;
@@ -153,8 +153,9 @@ public sealed class HtmlScrollFrame
 
     public IEnumerable<HtmlDrawItem> VisibleItems()
     {
-        foreach (var item in _layout.GetVisibleItems(_offset.Y, _offset.Y + _viewport.Height, _offset.Y))
+        foreach (var source in _layout.GetVisibleItems(_offset.Y, _offset.Y + _viewport.Height, _offset.Y))
         {
+            var item = Sample(source);
             var (bounds, clip) = Place(item, item.PaintBounds);
             if (!Intersect(bounds, clip).IsEmpty) yield return item;
         }
@@ -165,6 +166,7 @@ public sealed class HtmlScrollFrame
 
     public bool Contains(HtmlDrawItem item, Point point)
     {
+        item = Sample(item);
         var (bounds, clip) = Place(item);
         return !clip.IsEmpty && clip.Contains(point) && item.Contains(bounds, point);
     }
@@ -230,7 +232,8 @@ public sealed class HtmlLayoutResult
     public IReadOnlyList<HtmlScrollRegion> ScrollRegions { get; }
     public IReadOnlyDictionary<IElement, HtmlScrollRegion> RegionsByElement { get; }
 
-    private static Rect CullBounds(HtmlDrawItem item) => item.ScrollParent?.VerticalCull ?? item.PaintBounds;
+    private static Rect CullBounds(HtmlDrawItem item) => item.ScrollParent?.VerticalCull ??
+        (item.Geometry?.Motion is null ? item.PaintBounds : new Rect(0, -double.MaxValue / 2, 1, double.MaxValue));
 
     // Keep paint order while skipping batches outside the viewport.
     public IEnumerable<HtmlDrawItem> GetVisibleItems(double top, double bottom, double scrollOffset = 0)
@@ -415,7 +418,8 @@ public sealed partial class HtmlLayout
             var initial = new PositionContext(plane);
             _fixed = new(new Plane());
             var defaults = new HtmlStyle(HtmlTextStyle.Default);
-            var viewport = new Flow(this, plane, 0, 0, width, null, defaults, initial);
+            // The initial containing block supplies a definite height for percentage-sized roots.
+            var viewport = new Flow(this, plane, 0, 0, width, viewportHeight > 0 ? viewportHeight : null, defaults, initial);
             var rootStyle = styles.Compute(root, defaults, _rootFont);
             _viewportOverflowSource = root;
             var (viewportX, viewportY) = (rootStyle.OverflowX, rootStyle.OverflowY);
@@ -523,7 +527,7 @@ public sealed partial class HtmlLayout
                 var clip = current.Region ?? current.Parent;
                 if (entry.Nested is { } nested)
                 {
-                    var child = Open(nested, current.X, current.Y, clip, current.Transform);
+                    var child = Open(nested, current.X, current.Y, clip, current.Transform, current.Motion);
                     // Transforms can extend overflow but never shrink the original layout box.
                     if (nested.Transform != CssTransform.Identity && nested.Items.Count != 0)
                     {
@@ -547,7 +551,7 @@ public sealed partial class HtmlLayout
                     {
                         Bounds = moved, Fixed = fixedPosition, RootStackLevel = current.RootStackLevel,
                         ScrollParent = ownScrollBox ? current.Parent : clip,
-                        Geometry = current.Transform == CssTransform.Identity ? null : new(current.Transform, layout, image, control),
+                        Geometry = current.Transform == CssTransform.Identity && current.Motion is null ? null : new(current.Transform, layout, image, control, current.Motion),
                         ImageBounds = image is { } img ? HtmlDrawItem.Project(img, current.Transform) : null,
                         ControlBounds = control is { } ctrl ? HtmlDrawItem.Project(ctrl, current.Transform) : null
                     });
@@ -558,10 +562,12 @@ public sealed partial class HtmlLayout
             }
             return extent;
 
-            PaintFrame Open(Plane nested, double parentX, double parentY, HtmlScrollRegion? parent, CssTransform transform)
+            PaintFrame Open(Plane nested, double parentX, double parentY, HtmlScrollRegion? parent, CssTransform transform, HtmlMotion? motion = null)
             {
                 var x = parentX + nested.X;
                 var y = parentY + nested.Y;
+                if (nested.Animation is not null || motion is not null && nested.Transform != CssTransform.Identity)
+                    motion = new(motion, transform, nested.Transform, nested.Animation, x, y);
                 // Translate the local plane's pivot into document space before composing ancestors.
                 if (nested.Transform != CssTransform.Identity)
                 {
@@ -579,7 +585,7 @@ public sealed partial class HtmlLayout
                     region = new(regions.Count, item.Element, HtmlDrawItem.Project(port, transform), scroll.X, scroll.Y, parent, fixedPosition);
                     regions.Add(region);
                 }
-                return new(nested.PaintItems, x, y, parent, region, nested.Scroll ?? default, transform);
+                return new(nested.PaintItems, x, y, parent, region, nested.Scroll ?? default, transform, motion);
             }
         }
 
@@ -632,7 +638,7 @@ public sealed partial class HtmlLayout
 
             var isAtomic = style.Display is HtmlDisplay.Inline or HtmlDisplay.InlineBlock or HtmlDisplay.InlineFlex or HtmlDisplay.InlineGrid;
             var scrolls = HasOverflowBox(element, style);
-            var transforms = style.Transform is not null && CssTransform.IsValid(style.Transform);
+            var transforms = style.Animation is not null || style.Transform is not null && CssTransform.IsValid(style.Transform);
             var isolated = floating || transforms || isAtomic || style.Position != HtmlPosition.Static || scrolls;
             if (!isAtomic && !floating)
             {
@@ -669,6 +675,11 @@ public sealed partial class HtmlLayout
                 preferred = limitedWidth;
                 preferredHeight = limitedHeight;
             }
+            // A normal-flow block fills its containing block, but its provisional width
+            // must not force an auto inline-block to fill the entire line as well.
+            if (!_probing && forceWidth is null && preferred is null && style.Display == HtmlDisplay.InlineBlock &&
+                element.FirstElementChild is not null)
+                preferred = Math.Max(0, ProbeShrinkWidth(element, style, flow.Width, flow.ExplicitHeight) - insets.Horizontal);
             var outerWidth = forceWidth is { } forced ? Math.Max(insets.Horizontal, forced) : insets.Horizontal +
                 Limit(preferred ?? Math.Max(0, available - insets.Horizontal), style.MinWidth, style.MaxWidth, flow.Width, font, style.BorderBox, insets.Horizontal);
             if (!isAtomic && !floating && rootStyle is null && available > outerWidth)
@@ -797,9 +808,10 @@ public sealed partial class HtmlLayout
                 naturalHeight = Math.Max(naturalHeight, content.FloatBottom - content.Top);
             var outerHeight = Limit(content.ExplicitHeight ?? Math.Max(0, naturalHeight), style.MinHeight, style.MaxHeight,
                 flow.ExplicitHeight, font, style.BorderBox, frame.Insets.Vertical) + frame.Insets.Vertical;
-            var width = (frame.IsAtomic || frame.Floating) && frame.ShrinkWidth
-                ? Math.Min(frame.Box.Width, Limit(content.MaxUsedWidth, style.MinWidth, style.MaxWidth, flow.Width, font, style.BorderBox,
-                    frame.Insets.Horizontal) + frame.Insets.Horizontal) : frame.Box.Width;
+            var width = (frame.IsAtomic || frame.Floating || _probing) && frame.ShrinkWidth
+                ? Math.Min(_probing && !CanWrap(style.WhiteSpace) ? double.PositiveInfinity : frame.Box.Width,
+                    Limit(content.MaxUsedWidth, style.MinWidth, style.MaxWidth, flow.Width, font, style.BorderBox,
+                        frame.Insets.Horizontal) + frame.Insets.Horizontal) : frame.Box.Width;
             SetBounds(content.Plane, frame.Item, new(frame.Box.X, frame.Box.Y, width, outerHeight));
             if (style.BorderRadius is { } radius)
             {
@@ -807,7 +819,10 @@ public sealed partial class HtmlLayout
                 var resolved = radius.Resolve(Math.Min(width, outerHeight), font, _rootFont);
                 content.Plane.Items[frame.Item] = box with { Item = box.Item with { BorderRadius = Math.Max(0, resolved) } };
             }
-            if (!_probing) _used.SetBox(frame.Element, width, outerHeight, flow.Width, flow.ExplicitHeight, frame.Margin.Left, frame.Margin.Right);
+            if (!_probing) _used.SetBox(frame.Element, width, outerHeight, flow.Width, flow.ExplicitHeight, frame.Margin.Left, frame.Margin.Right,
+                content.MaxUsedWidth + Resolve(style.Padding, flow.Width, font).Horizontal);
+            if (frame.Isolated && style.Animation is { } animation)
+                content.Plane.Animation = new(animation, style.Transform, style.TransformOrigin, width, outerHeight, font, _rootFont);
             if (frame.Isolated && style.Transform is not null)
                 content.Plane.Transform = CssTransform.Resolve(style.Transform, style.TransformOrigin, width, outerHeight, font, _rootFont);
             if (HasOverflowBox(frame.Element, style))
@@ -878,9 +893,7 @@ public sealed partial class HtmlLayout
         {
             if (_probing) return;
             var target = style.Position == HtmlPosition.Fixed ? _fixed : flow.Position;
-            var samePlane = ReferenceEquals(target.Plane, flow.Plane);
-            (target.Pending ??= []).Add(new(element, style, samePlane ? flow.X + flow.Cursor : double.NaN,
-                samePlane ? flow.Y : double.NaN));
+            (target.Pending ??= []).Add(new(element, style, flow.Plane, flow.X + flow.Cursor, flow.Y));
         }
 
         private void PlacePositioned(PositionContext context, Rect box)
@@ -909,16 +922,31 @@ public sealed partial class HtmlLayout
                     if (style.Width is null)
                         width = left is { } x1 && right is { } x2
                             ? Math.Max(0, box.Width - x1 - x2 - margin.Horizontal)
-                            : EstimateWidth(item.Element, style, box.Width);
+                            : !CanWrap(style.WhiteSpace) && item.Element.FirstElementChild is not null && display == HtmlDisplay.Block
+                                ? ProbeShrinkWidth(item.Element, style with { Display = display }, box.Width, box.Height)
+                                : EstimateWidth(item.Element, style, box.Width);
                     double? height = style.Height is null && top is { } y1 && bottom is { } y2
                         ? Math.Max(0, box.Height - y1 - y2 - margin.Vertical) : null;
                     var parent = new Flow(this, new Plane(), box.X, box.Y, box.Width, box.Height, style, context);
                     var rendered = RenderItem(new(item.Element, null, style with { Display = display }, margin), parent, width, height);
+                    // Auto insets use the hypothetical flow position. Isolated ancestors
+                    // (including bottom-aligned panels) only get their offsets after layout.
+                    var (staticX, staticY) = (item.StaticX, item.StaticY);
+                    var stackLevel = style.ZIndex ?? 0;
+                    for (var plane = item.Source; plane != null && plane != context.Plane; plane = plane.Parent)
+                    {
+                        staticX += plane.X;
+                        staticY += plane.Y;
+                        // Fixed descendants paint in viewport space but still participate
+                        // in the outer stacking context, above its in-flow content.
+                        if (style.Position == HtmlPosition.Fixed && plane.StackLevel != 0)
+                            stackLevel = plane.StackLevel;
+                    }
                     rendered.Plane.X = left is { } l ? box.X + l : right is { } r
-                        ? box.Right - r - rendered.Width - margin.Horizontal : double.IsNaN(item.StaticX) ? box.X : item.StaticX;
+                        ? box.Right - r - rendered.Width - margin.Horizontal : staticX;
                     rendered.Plane.Y = top is { } t ? box.Y + t : bottom is { } b
-                        ? box.Bottom - b - rendered.Height - margin.Vertical : double.IsNaN(item.StaticY) ? box.Y : item.StaticY;
-                    context.Plane.AddNested(rendered.Plane, style.ZIndex ?? 0);
+                        ? box.Bottom - b - rendered.Height - margin.Vertical : staticY;
+                    context.Plane.AddNested(rendered.Plane, stackLevel);
                 }
             }
             finally { _specialDepth--; }
@@ -1161,6 +1189,16 @@ public sealed partial class HtmlLayout
             var padding = Resolve(style.Padding, reference, font);
             var border = Resolve(style.BorderWidths, reference, font);
             return vertical ? padding.Vertical + border.Vertical : padding.Horizontal + border.Horizontal;
+        }
+
+        // Reuse the layout walker for padding, replaced content, text metrics and
+        // out-of-flow exclusions. Probes never queue positioned children or publish boxes.
+        private double ProbeShrinkWidth(IElement element, in HtmlStyle style, double width, double? height)
+        {
+            var parent = new Flow(this, new Plane(), 0, 0, width, height, style, _fixed);
+            _probing = true;
+            try { return RenderItem(new(element, null, style, default), parent, null, null).Width; }
+            finally { _probing = false; }
         }
 
         private double EstimateWidth(IElement element, in HtmlStyle style, double reference)
@@ -1526,7 +1564,7 @@ public sealed partial class HtmlLayout
         private readonly record struct PaintEntry(HtmlDrawItem Item, Plane? Nested = null, int ZIndex = 0);
         private readonly record struct ScrollPlane(HtmlOverflow X, HtmlOverflow Y, double IntrinsicRight, double IntrinsicBottom);
         private record struct PaintFrame(IReadOnlyList<PaintEntry> Items, double X, double Y, HtmlScrollRegion? Parent,
-            HtmlScrollRegion? Region, ScrollPlane Scroll, CssTransform Transform)
+            HtmlScrollRegion? Region, ScrollPlane Scroll, CssTransform Transform, HtmlMotion? Motion)
         {
             internal int Next;
             internal int RootStackLevel;
@@ -1552,10 +1590,13 @@ public sealed partial class HtmlLayout
         private sealed class Plane
         {
             internal readonly List<PaintEntry> Items = [];
+            internal Plane? Parent;
+            internal int StackLevel;
             internal double X;
             internal double Y;
             internal ScrollPlane? Scroll;
             internal CssTransform Transform = CssTransform.Identity;
+            internal CssTransform.Animation? Animation;
             private bool _sort;
             internal IReadOnlyList<PaintEntry> PaintItems => !_sort ? Items : Items[0].Nested is null
                 ? Items.Take(1).Concat(Items.Skip(1).OrderBy(entry => entry.ZIndex)).ToArray()
@@ -1563,6 +1604,8 @@ public sealed partial class HtmlLayout
 
             internal void AddNested(Plane nested, int zIndex = 0)
             {
+                nested.Parent = this;
+                nested.StackLevel = zIndex;
                 Items.Add(new(default, nested, zIndex));
                 _sort |= zIndex != 0;
             }
@@ -1574,7 +1617,7 @@ public sealed partial class HtmlLayout
             internal List<Positioned>? Pending;
         }
 
-        private readonly record struct Positioned(IElement Element, HtmlStyle Style, double StaticX, double StaticY);
+        private readonly record struct Positioned(IElement Element, HtmlStyle Style, Plane Source, double StaticX, double StaticY);
         private readonly record struct Replacement(Size? Intrinsic, double? AttributeWidth, double? AttributeHeight, string? Alt, bool Control, bool HasRatio = true)
         {
             internal double ControlRowHeight { get; init; }

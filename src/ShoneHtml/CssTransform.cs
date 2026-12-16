@@ -7,7 +7,7 @@ namespace ShoneHtml;
 
 // CSS column-vector convention: (x', y') = (Ax + Cy + E, Bx + Dy + F).
 // Keep double precision until painting: a transform may be far from the document origin.
-internal readonly record struct CssTransform(double A, double B, double C, double D, double E, double F)
+internal readonly partial record struct CssTransform(double A, double B, double C, double D, double E, double F)
 {
     internal static readonly CssTransform Identity = new(1, 0, 0, 1, 0, 0);
     internal double Determinant => A * D - B * C;
@@ -48,7 +48,7 @@ internal readonly record struct CssTransform(double A, double B, double C, doubl
 
     private static string Format(double value) => value == 0 ? "0" : value.ToString("g6", CultureInfo.InvariantCulture);
 
-    private static bool TryParse(string? transform, ReferenceBox box, out CssTransform matrix)
+    private static bool TryParse(string? transform, ReferenceBox box, out CssTransform matrix, List<Operation>? operations = null)
     {
         matrix = Identity;
         var list = (transform?.ToLowerInvariant()).AsSpan().Trim();
@@ -70,6 +70,11 @@ internal readonly record struct CssTransform(double A, double B, double C, doubl
             var values = list[(open + 1)..end];
             var count = values.Split(args, ',', StringSplitOptions.TrimEntries);
             if (!TryFunction(name, values, args[..count], box, out var next)) return false;
+            if (operations is not null)
+            {
+                double? rotation = name is "rotate" or "rotatez" && Angle(values[args[0]], out var turns) ? turns : null;
+                operations.Add(new(next, rotation));
+            }
             matrix *= next;
             if (!matrix.IsFinite) return false;
             list = list[(end + 1)..].TrimStart();

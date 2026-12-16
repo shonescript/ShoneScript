@@ -24,11 +24,12 @@ public enum HtmlOverflow { Visible, Hidden, Clip, Auto, Scroll }
 internal enum HtmlAlign { Normal, Start, Center, End, Stretch, SpaceBetween, SpaceAround, SpaceEvenly }
 internal readonly record struct CssTrack(CssLength? Length, double Fraction = 0, CssLength? Minimum = null);
 internal enum HtmlWhiteSpace { Normal, NoWrap, Pre, PreWrap }
-internal enum CssUnit { Pixels, Em, Rem, Percent, Auto }
+internal enum CssUnit { Pixels, Em, Rem, Percent, Auto, MinPercentPixels }
 
 internal readonly record struct CssLength(double Value, CssUnit Unit = CssUnit.Pixels, float PixelOffset = 0, float EmOffset = 0, float RemOffset = 0)
 {
-    internal double Resolve(double width, double font, double rootFont) => Math.Clamp(PixelOffset + EmOffset * font + RemOffset * rootFont + (Unit switch
+    internal double Resolve(double width, double font, double rootFont) => Unit == CssUnit.MinPercentPixels
+        ? Math.Min(PixelOffset, Value * width / 100) : Math.Clamp(PixelOffset + EmOffset * font + RemOffset * rootFont + (Unit switch
     {
         CssUnit.Em => Value * font,
         CssUnit.Rem => Value * rootFont,
@@ -71,6 +72,7 @@ internal record struct HtmlStyle(HtmlTextStyle Text)
     internal HtmlClear Clear;
     internal double? AspectRatio;
     internal string? Transform, TransformOrigin;
+    internal CssAnimation? Animation;
     internal string ObjectFit = "fill";
     internal string? BackgroundImage, BackgroundSize, BackgroundPosition, BackgroundRepeat;
     internal bool Ellipsis;
@@ -221,6 +223,7 @@ internal sealed partial class HtmlStyles
 
         _sources = sources;
         _rules.Clear();
+        _keyframes.Clear();
         var order = 0;
         foreach (var source in sources)
             ReadSheet(source.Text, ref order, string.IsNullOrWhiteSpace(source.Media) ? [] : [source.Media]);
@@ -366,6 +369,8 @@ internal sealed partial class HtmlStyles
             }
             var resolved = ResolveViewportUnits(declaration.Name, declaration.Value, _width, _height);
             if (values is not null) values[declaration.Name] = resolved;
+            if (declaration.Name == "animation") style.Animation = ReadAnimation(resolved);
+            if (declaration.Name == "transform" && declaration.Important) style.Animation = null;
             Apply(ref style, declaration with { Value = resolved }, parentStyle, rootFont);
         }
     }
@@ -769,6 +774,8 @@ internal sealed partial class HtmlStyles
                     order++;
                 }
             }
+            else if (selectors.StartsWith("@keyframes", StringComparison.OrdinalIgnoreCase) && selectors.Length > 10 && char.IsWhiteSpace(selectors[10]))
+                ReadKeyframes(selectors[10..].Trim().ToString(), css[..closing], media);
             else if (selectors.StartsWith("@media", StringComparison.OrdinalIgnoreCase) && selectors.Length > 6 &&
                      (char.IsWhiteSpace(selectors[6]) || selectors[6] == '('))
                 ReadRules(css[..closing], ref order, [.. media, selectors[6..].Trim().ToString()], depth + 1);
@@ -845,6 +852,30 @@ internal sealed partial class HtmlStyles
     }
 
     private static string StripComments(string css) => Comments.Replace(css, static match => match.Value[0] == '/' ? "" : match.Value);
+
+    private static string DecodeCssString(string text)
+    {
+        if (!text.Contains('\\')) return text;
+        var result = new System.Text.StringBuilder(text.Length);
+        for (var i = 0; i < text.Length;)
+        {
+            var c = text[i++];
+            if (c != '\\') { result.Append(c); continue; }
+            if (i == text.Length) break;
+            var start = i;
+            while (i < text.Length && i - start < 6 && char.IsAsciiHexDigit(text[i])) i++;
+            if (i > start)
+            {
+                var scalar = int.Parse(text.AsSpan(start, i - start), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture);
+                result.Append(scalar != 0 && System.Text.Rune.IsValid(scalar) ? char.ConvertFromUtf32(scalar) : "\uFFFD");
+                // A hex escape consumes one optional CSS whitespace terminator.
+                if (i >= text.Length || text[i] is not (' ' or '\t' or '\r' or '\n' or '\f')) continue;
+            }
+            else if (text[i] is not ('\r' or '\n' or '\f')) result.Append(text[i]);
+            if (text[i++] == '\r' && i < text.Length && text[i] == '\n') i++;
+        }
+        return result.ToString();
+    }
 
     private static int EndBlock(ReadOnlySpan<char> css)
     {
@@ -1340,7 +1371,7 @@ internal sealed partial class HtmlStyles
                 break;
             case "content":
                 style.GeneratedContent = value.Length >= 2 && value[0] is '\'' or '"' && value[^1] == value[0]
-                    ? value[1..^1] : null;
+                    ? DecodeCssString(value[1..^1]) : null;
                 break;
             case "text-transform":
                 if (keyword is "uppercase" or "lowercase" or "capitalize" or "none") style.TextTransform = keyword;
@@ -1816,6 +1847,18 @@ internal sealed partial class HtmlStyles
         length = default;
         if (value.IsEmpty)
             return false;
+        // Keep the percentage relative to the eventual containing block, not the viewport.
+        if (value.StartsWith("min(", StringComparison.OrdinalIgnoreCase) && value[^1] == ')')
+        {
+            var args = value[4..^1];
+            var comma = args.IndexOf(',');
+            if (comma < 0 || args.Contains('(') || !TryLength(args[..comma].Trim(), false, out var a) ||
+                !TryLength(args[(comma + 1)..].Trim(), false, out var b)) return false;
+            if (b.Unit == CssUnit.Percent) (a, b) = (b, a);
+            if (a.Unit != CssUnit.Percent || b.Unit != CssUnit.Pixels) return false;
+            length = new(a.Value, CssUnit.MinPercentPixels, (float)b.Value);
+            return true;
+        }
         if (value.StartsWith("calc(", StringComparison.OrdinalIgnoreCase) && value[^1] == ')')
         {
             var expression = value[5..^1].Trim();

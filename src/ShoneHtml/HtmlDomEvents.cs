@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using AngleSharp.Dom;
 using ShoneJs.Runtime;
 
 namespace ShoneHtml;
@@ -13,7 +14,7 @@ internal sealed partial class HtmlScriptHost
     {
         BindListeners(_eventTargetPrototype);
         Constructor("EventTarget", 0, _ => JsValue.From(new StandaloneEventTarget { Prototype = _eventTargetPrototype }), _eventTargetPrototype);
-        var eventHandlerNames = new[] { "click", "dblclick", "change", "input", "beforeinput", "submit", "reset", "load", "error", "focus", "blur", "focusin", "focusout", "keydown", "keyup", "mousedown", "mouseup", "mousemove", "pointerdown", "pointerup" };
+        var eventHandlerNames = new[] { "click", "dblclick", "change", "input", "beforeinput", "submit", "reset", "load", "error", "focus", "blur", "focusin", "focusout", "keydown", "keyup", "mousedown", "mouseup", "mousemove", "mouseover", "mouseout", "mouseenter", "mouseleave", "pointerdown", "pointerup" };
         foreach (var type in eventHandlerNames)
             _elementPrototype.DefineOwnProperty("on" + type, PropertyDescriptor.Data(JsValue.Null, writable: true, configurable: true));
         foreach (var type in eventHandlerNames)
@@ -161,6 +162,16 @@ internal sealed partial class HtmlScriptHost
 
     private void DispatchImageEvent(AngleSharp.Dom.IElement image, bool loaded) =>
         Dispatch(GetWrapper(image), NewEvent(loaded ? "load" : "error", bubbles: false, cancelable: false));
+
+    public void DispatchMouseBoundary(IElement target, string type, IElement? relatedTarget, double x, double y)
+    {
+        var bubbles = type is "mouseout" or "mouseover";
+        var evt = NewEvent(type, bubbles, cancelable: bubbles);
+        evt.DefineOwnProperty("relatedTarget", PropertyDescriptor.Data(relatedTarget is null ? JsValue.Null : JsValue.From(GetWrapper(relatedTarget))));
+        evt.DefineOwnProperty("clientX", PropertyDescriptor.Data(JsValue.From(x)));
+        evt.DefineOwnProperty("clientY", PropertyDescriptor.Data(JsValue.From(y)));
+        DispatchHostEvent(GetWrapper(target), evt);
+    }
 
     private bool DispatchHostEvent(JsObject target, DomEvent evt)
     {

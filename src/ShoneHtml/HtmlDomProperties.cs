@@ -208,7 +208,8 @@ internal sealed partial class HtmlScriptHost
         var metrics = _page.GetLayoutMetrics();
         if (element.LocalName is "html" or "body") return metrics;
         var rect = _page.GetBoundingClientRect(element);
-        return metrics with { Width = rect.Width, Height = rect.Height, ContentWidth = rect.Width, ContentHeight = rect.Height, ScrollX = 0, ScrollY = 0 };
+        var scrollWidth = Math.Max(rect.Width, _page.UsedLayout?.GetBox(element)?.ScrollWidth ?? 0);
+        return metrics with { Width = rect.Width, Height = rect.Height, ContentWidth = scrollWidth, ContentHeight = rect.Height, ScrollX = 0, ScrollY = 0 };
     }
 
     private void SetPageScroll(double x, double y)

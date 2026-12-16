@@ -38,6 +38,8 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
     private float _height;
     private LayoutPoint _scrollOffset;
     private bool _disposed;
+    private IDisposable? _animationTimer;
+    private TimeSpan? _animationStart;
 
     public HtmlAwAUILayoutSurface(HtmlPage page)
     {
@@ -80,6 +82,8 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         LayoutVersion = LayoutVersion,
         ClipToBounds = true,
         OnClick = OnSurfaceClick,
+        OnPointerMove = OnSurfacePointerMove,
+        OnPointerLeave = _ => _page.SetHoverTarget(null, 0, 0),
     };
 
     protected override void OnMount()
@@ -99,6 +103,7 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
     {
         if (_disposed) return;
         _disposed = true;
+        _animationTimer?.Dispose();
         _page.Changed -= OnPageChanged;
         _page.BackgroundReady -= OnBackgroundReady;
         _page.LayoutBoxesProvider = null;
@@ -167,6 +172,9 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
             _frame = new HtmlScrollFrame(_result, new LayoutRect(0, 0, width, height), _scrollOffset);
         }
 
+        if (Root?.Clock is { } clock)
+            _frame.AnimationTime = clock.Now - (_animationStart ??= clock.Now);
+        _frame.NeedsAnimationFrame = false;
         foreach (var item in _frame.VisibleItems())
         {
             var placed = _frame.Place(item);
@@ -230,6 +238,14 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
                 context.DrawingContext.Restore();
             }
         }
+        if (_frame.NeedsAnimationFrame && _animationTimer is null)
+            _animationTimer = Root?.Clock?.Schedule(TimeSpan.FromMilliseconds(16), OnAnimationFrame);
+    }
+
+    private void OnAnimationFrame()
+    {
+        _animationTimer = null;
+        if (!_disposed && SurfaceRef.Current is DrawingSurfaceElement surface) surface.InvalidatePaint();
     }
 
     private static void PaintMarker(DrawingContext dc, HtmlDrawItem item, UiRect rect)
@@ -443,6 +459,21 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         _result = null;
         _frame = null;
         if (SurfaceRef.Current is DrawingSurfaceElement surface) surface.InvalidateLayout();
+    }
+
+    /// <summary>Moves the mouse to a surface-local CSS-pixel point, dispatching DOM boundary events.</summary>
+    public void HoverAt(float x, float y)
+    {
+        // A DOM mutation may have invalidated the frame between pointer moves.
+        if (_frame is not null) _page.SetHoverTarget(HitTest(x, y), x, y);
+    }
+
+    private void OnSurfacePointerMove(PointerEvent e)
+    {
+        if (SurfaceRef.Current is not DrawingSurfaceElement surface) return;
+        var bounds = surface.GetBoundingClientRect();
+        var contentBox = surface.LastContentBox;
+        HoverAt(e.Position.X - bounds.X - contentBox.X, e.Position.Y - bounds.Y - contentBox.Y);
     }
 
     private void OnSurfaceClick(PointerEvent e)

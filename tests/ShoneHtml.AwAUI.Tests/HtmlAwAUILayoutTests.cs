@@ -33,6 +33,97 @@ public sealed class HtmlAwAUILayoutTests
     }
 
     [Fact]
+    public void GeneratedContentDecodesCssEscapesAndNowrapReportsOverflow()
+    {
+        using var page = HtmlPage.Parse("""
+            <style>
+              #bar { width:100px; white-space:nowrap }
+              span { display:inline-block; width:80px }
+              i:before { content:"\e61a" }
+              i:after { content:"\01F600\41 B\0 " }
+            </style>
+            <div id="bar"><span><i></i></span><span>More</span></div>
+            <script>
+              var bar = document.getElementById('bar');
+              bar.addEventListener('mouseenter', function() { bar.setAttribute('width', bar.scrollWidth); });
+            </script>
+            """);
+        var surface = new HtmlAwAUILayoutSurface(page);
+        var pipeline = new RenderPipeline(new TestTextEngine());
+        pipeline.SetViewport(new Size(360, 140), 1);
+        var root = new UIRoot { Pipeline = pipeline };
+        root.Mount(surface);
+        try
+        {
+            root.RunFrame();
+            var bar = page.Document.GetElementById("bar")!;
+            var icon = string.Concat(surface.LastLayout!.Items.Where(item => item.Element.LocalName == "i").Select(item => item.Text));
+            Assert.Equal("\uE61A😀AB\uFFFD", icon);
+            var rect = Assert.IsType<Rect>(surface.GetElementRect(bar));
+            surface.HoverAt(rect.X + 4, rect.Y + 4);
+            Assert.Equal("160", bar.GetAttribute("width"));
+        }
+        finally { root.Unmount(); }
+    }
+
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
+    public void InlineBlockMenuShrinksAroundBlockLinksAndTracksMouseBoundaries(JsEngineEnum engine)
+    {
+        using var page = HtmlPage.Parse("""
+            <style>
+              body { margin:0; font-size:12px }
+              .item { display:inline-block; position:relative }
+              a { display:block; padding:0 10px; line-height:28px }
+              #popup { display:none; position:absolute; top:28px; left:0; white-space:nowrap; z-index:10 }
+              #popup.open { display:block }
+            </style>
+            <div class="item" id="menu"><a id="label">One</a><div id="popup"><a id="child">Longer entry</a></div></div><div class="item" id="next"><a>Two</a></div>
+            <script>
+              var menu = document.getElementById('menu'), popup = document.getElementById('popup');
+              var entered = 0;
+              menu.addEventListener('mouseenter', function() { popup.className = 'open'; menu.setAttribute('count', ++entered); });
+              menu.addEventListener('mouseleave', function() { popup.className = ''; });
+              menu.addEventListener('mouseout', function(e) { if (e.relatedTarget) menu.setAttribute('to', e.relatedTarget.id); });
+            </script>
+            """, new() { ScriptEngine = engine });
+        var surface = new HtmlAwAUILayoutSurface(page);
+        var pipeline = new RenderPipeline(new TestTextEngine());
+        pipeline.SetViewport(new Size(360, 140), 1);
+        var root = new UIRoot { Pipeline = pipeline };
+        root.Mount(surface);
+        try
+        {
+            root.RunFrame();
+            var menu = page.Document.GetElementById("menu")!;
+            var popup = page.Document.GetElementById("popup")!;
+            Rect Box(string id) => Assert.IsType<Rect>(surface.GetElementRect(page.Document.GetElementById(id)!));
+            var first = Box("menu");
+            var second = Box("next");
+            Assert.Equal(first.Y, second.Y);
+            Assert.Equal(first.X + first.Width, second.X);
+            Assert.Equal(Box("label").Width + 20, first.Width);
+            Assert.Null(surface.GetElementRect(popup));
+            surface.HoverAt(first.X + 3, first.Y + 5);
+            root.RunFrame();
+            var child = Box("child");
+            Assert.True(Box("popup").Width > first.Width);
+            Assert.Equal(first, Box("menu"));
+            Assert.Equal(second, Box("next"));
+            surface.HoverAt(child.X + 2, child.Y + 2);
+            root.RunFrame();
+            Assert.Equal("child", menu.GetAttribute("to"));
+            Assert.Equal("1", menu.GetAttribute("count"));
+            Assert.NotNull(surface.GetElementRect(popup));
+            surface.HoverAt(second.X + 3, second.Y + 5);
+            root.RunFrame();
+            Assert.Null(surface.GetElementRect(popup));
+        }
+        finally { root.Unmount(); }
+    }
+
+    [Fact]
     public async Task SynthesizedPrimaryPointerClickActivatesBrowserAnchorAfterScroll()
     {
         await using var server = new StaticHtmlServer("<a id='link' href='#here' style='display:block;width:80px;height:28px;margin-top:80px'>Go</a><div id='here'>Target</div>");
