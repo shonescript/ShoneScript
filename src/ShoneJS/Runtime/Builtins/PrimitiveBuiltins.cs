@@ -211,6 +211,11 @@ internal sealed class PrimitiveBuiltins
         InstallMethod(date, "now", 0, (_, _) => JsValue.From((double)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
         InstallMethod(datePrototype, "toISOString", 0, (receiver, _) =>
             JsValue.From(FormatIsoDate(RequireDate(receiver))));
+        InstallMethod(datePrototype, "toUTCString", 0, (receiver, _) =>
+            JsValue.From(FormatUtcString(RequireDate(receiver))));
+        InstallMethod(datePrototype, "toGMTString", 0, (receiver, _) =>
+            JsValue.From(FormatUtcString(RequireDate(receiver))));
+        InstallMethod(datePrototype, "getTime", 0, (receiver, _) => JsValue.From(RequireDate(receiver)));
         InstallMethod(datePrototype, "valueOf", 0, (receiver, _) => JsValue.From(RequireDate(receiver)));
         InstallMethod(datePrototype, "toTemporalInstant", 0, (_, _) => throw JsException.TypeError("Temporal is not available"));
 
@@ -592,6 +597,20 @@ internal sealed class PrimitiveBuiltins
         var yearText = year is >= 0 and <= 9999 ? year.ToString("D4", CultureInfo.InvariantCulture)
             : (year < 0 ? "-" : "+") + Math.Abs(year).ToString("D6", CultureInfo.InvariantCulture);
         return yearText + date.ToString("'-'MM'-'dd'T'HH':'mm':'ss'.'fff'Z'", CultureInfo.InvariantCulture);
+    }
+
+    private static string FormatUtcString(double timestamp)
+    {
+        if (double.IsNaN(timestamp)) return "Invalid Date";
+        const long cycle = 146_097L * 86_400_000;
+        var cycles = Math.DivRem((long)timestamp, cycle, out var remainder);
+        if (remainder < 0) { cycles--; remainder += cycle; }
+        var date = DateTimeOffset.FromUnixTimeMilliseconds(remainder);
+        var year = date.Year + cycles * 400;
+        var yearText = year is >= 0 and <= 9999 ? year.ToString("D4", CultureInfo.InvariantCulture)
+            : (year < 0 ? "-" : "+") + Math.Abs(year).ToString("D6", CultureInfo.InvariantCulture);
+        return date.ToString("ddd, dd MMM ", CultureInfo.InvariantCulture) + yearText +
+            date.ToString(" HH':'mm':'ss 'GMT'", CultureInfo.InvariantCulture);
     }
 
     private sealed class NumberObject : JsObject
