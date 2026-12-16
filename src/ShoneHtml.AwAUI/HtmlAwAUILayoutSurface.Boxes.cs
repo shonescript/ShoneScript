@@ -11,6 +11,7 @@ public sealed partial class HtmlAwAUILayoutSurface
     private void PaintBox(DrawingContext dc, HtmlDrawItem item, UiRect rect)
     {
         var radius = (float)Math.Min(item.BorderRadius, Math.Min(rect.Width, rect.Height) / 2);
+        if (item.Effects?.Shadows is not null) Shadows(false);
         if (item.Background is { A: > 0 } background)
         {
             if (radius > 0) dc.FillRoundRect(new RoundRect(rect, radius), ToUiColor(background));
@@ -25,6 +26,18 @@ public sealed partial class HtmlAwAUILayoutSurface
                 PaintBackground(dc, backdrop, rect);
             }
             finally { dc.Restore(); }
+        }
+        if (item.Effects?.Shadows is not null) Shadows(true);
+        if (item.Effects?.Outline is { } outline && Px(outline.Width) is > 0 and var line)
+        {
+            var distance = Px(outline.Offset) + line / 2;
+            var path = rect.Inflate(distance);
+            var stroke = BorderStroke(outline.Style, line);
+            if (!path.IsEmpty)
+            {
+                if (radius > 0) dc.StrokeRoundRect(new RoundRect(path, Math.Max(0, radius + distance)), Ink(outline.Color), stroke);
+                else dc.StrokeRect(path, Ink(outline.Color), stroke);
+            }
         }
         if (item.Borders is { } borders)
         {
@@ -50,6 +63,19 @@ public sealed partial class HtmlAwAUILayoutSurface
             Ring(width - stripe, stripe);
         }
         else Ring(0, width);
+
+        float Px(CssLength length) => (float)length.Resolve(0, item.TextStyle.FontSize, item.Effects!.RootFont);
+        Color Ink(HtmlColor? color) => ToUiColor(color is { } c ? c with { A = (byte)Math.Round(c.A * item.Opacity) } : item.TextStyle.Color);
+        void Shadows(bool inset)
+        {
+            var shadows = item.Effects!.Shadows!;
+            for (var i = shadows.Length - 1; i >= 0; i--)
+            {
+                var s = shadows[i];
+                if (s.Inset != inset) continue;
+                dc.DrawBoxShadow(new RoundRect(rect, radius), new BoxShadow(Px(s.X), Px(s.Y), Math.Max(0, Px(s.Blur)), Px(s.Spread), Ink(s.Color), inset));
+            }
+        }
 
         void Ring(float inset, float thickness)
         {

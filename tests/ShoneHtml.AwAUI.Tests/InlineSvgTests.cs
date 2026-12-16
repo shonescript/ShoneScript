@@ -101,7 +101,33 @@ public sealed class InlineSvgTests
         Assert.Empty(view.Page.ResourceFailures);
     }
 
-    private sealed class View : IDisposable
+    [Fact]
+    public void FilterLayersDoNotBlurTheirSiblingsAndPreservePaintOrder()
+    {
+        using var view = new View("""
+            <svg width='200' height='80' viewBox='0 0 200 80' style='display:block'>
+              <defs>
+                <filter id='soft'><feGaussianBlur stdDeviation='4'/></filter>
+                <filter id='shade'><feDropShadow dx='6' dy='3' stdDeviation='2' flood-color='#000' flood-opacity='.5'/></filter>
+              </defs>
+              <rect x='10' y='10' width='40' height='40' fill='blue'/>
+              <rect x='70' y='10' width='40' height='40' fill='blue' filter='url(#soft)'/>
+              <g filter='url(#shade)'><rect x='130' y='10' width='40' height='40' fill='blue'/></g>
+              <rect x='90' y='10' width='10' height='40' fill='red'/>
+            </svg>
+            """);
+        Assert.Equal("FFFFFFFF", view.Pixel(51, 30));
+        Assert.Equal("0000FFFF", view.Pixel(49, 30));
+        Assert.NotEqual("FFFFFFFF", view.Pixel(68, 30));
+        Assert.NotEqual("0000FFFF", view.Pixel(71, 30));
+        Assert.Equal("FF0000FF", view.Pixel(95, 30));
+        Assert.Equal("0000FFFF", view.Pixel(150, 30));
+        var shadow = view.Pixel(173, 30);
+        Assert.Equal(shadow[..2], shadow[2..4]);
+        Assert.InRange(Convert.ToInt32(shadow[..2], 16), 110, 200);
+    }
+
+    internal sealed class View : IDisposable
     {
         private const int Width = 240, Height = 180;
         private readonly RenderPipeline _pipeline = new(new TestTextEngine());

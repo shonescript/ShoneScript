@@ -18,11 +18,27 @@ public readonly record struct HtmlDrawItem(Rect Bounds, IElement Element, Color?
     internal int RootStackLevel { get; init; }
     internal PaintGeometry? Geometry { get; init; }
     internal string? ObjectFit { get; init; }
+    internal double ControlRowHeight { get; init; }
     public string? MarkerType { get; init; }
     internal string? TextDecoration { get; init; }
     internal BackgroundPaint? Backdrop { get; init; }
     internal sealed record BackgroundPaint(string Image, string? Size, string? Position, string? Repeat);
     internal BorderPaint? Borders { get; init; }
+    internal BoxEffects? Effects { get; init; }
+    internal sealed record BoxEffects(CssOutline? Outline, CssShadow[]? Shadows, double RootFont, double Outset);
+
+    // Paint overflow is not part of the border box, scroll extent or hit target.
+    internal Rect PaintBounds
+    {
+        get
+        {
+            if (Effects is not { Outset: > 0 } effects) return Bounds;
+            var d = effects.Outset;
+            var box = LayoutBounds;
+            var expanded = new Rect(box.X - d, box.Y - d, box.Width + d * 2, box.Height + d * 2);
+            return Geometry is { } geometry ? Project(expanded, geometry.Matrix) : expanded;
+        }
+    }
     internal sealed record BorderPaint(CssSides<double> Widths, CssSides<Color?> Colors, CssSides<HtmlBorderStyle> Styles);
 
     /// <summary>Document-space box before CSS transforms. Bounds is the visual AABB.</summary>
@@ -57,6 +73,7 @@ public readonly record struct HtmlDrawItem(Rect Bounds, IElement Element, Color?
 public sealed class HtmlScrollRegion(int index, IElement element, Rect port, HtmlOverflow x, HtmlOverflow y,
     HtmlScrollRegion? parent, bool fixedPosition)
 {
+    internal const int BarSize = 15;
     public int Index { get; } = index;
     public IElement Element { get; } = element;
     public Rect Port { get; } = port;
@@ -100,7 +117,12 @@ public sealed class HtmlScrollFrame
         {
             var (translation, parentClip) = ContentSpace(region.Parent, region.Fixed);
             var port = region.Port.Offset(translation.X, translation.Y);
-            var clip = Intersect(parentClip, port, region.X != HtmlOverflow.Visible, region.Y != HtmlOverflow.Visible);
+            var inner = port with
+            {
+                Width = Math.Max(0, port.Width - (region.BarY ? HtmlScrollRegion.BarSize : 0)),
+                Height = Math.Max(0, port.Height - (region.BarX ? HtmlScrollRegion.BarSize : 0))
+            };
+            var clip = Intersect(parentClip, inner, region.X != HtmlOverflow.Visible, region.Y != HtmlOverflow.Visible);
             var scroll = region.Clamp(elementOffset?.Invoke(region.Element) ?? default);
             _regions[region.Index] = new(port, parentClip, clip, new(translation.X - scroll.X, translation.Y - scroll.Y));
         }
@@ -122,7 +144,7 @@ public sealed class HtmlScrollFrame
     {
         foreach (var item in _layout.GetVisibleItems(_offset.Y, _offset.Y + _viewport.Height, _offset.Y))
         {
-            var (bounds, clip) = Place(item);
+            var (bounds, clip) = Place(item, item.PaintBounds);
             if (!Intersect(bounds, clip).IsEmpty) yield return item;
         }
     }
@@ -197,7 +219,7 @@ public sealed class HtmlLayoutResult
     public IReadOnlyList<HtmlScrollRegion> ScrollRegions { get; }
     public IReadOnlyDictionary<IElement, HtmlScrollRegion> RegionsByElement { get; }
 
-    private static Rect CullBounds(HtmlDrawItem item) => item.ScrollParent?.VerticalCull ?? item.Bounds;
+    private static Rect CullBounds(HtmlDrawItem item) => item.ScrollParent?.VerticalCull ?? item.PaintBounds;
 
     // Keep paint order while skipping batches outside the viewport.
     public IEnumerable<HtmlDrawItem> GetVisibleItems(double top, double bottom, double scrollOffset = 0)
@@ -585,7 +607,8 @@ public sealed partial class HtmlLayout
             if (style.Display == HtmlDisplay.Inline && replacement is null && style.Position == HtmlPosition.Static)
             {
                 SpanBox? span = null;
-                if (style.Background is not null || style.BackgroundImage is not null || border > 0 || insets != default || margin.Left != 0 || margin.Right != 0)
+                if (style.Background is not null || style.BackgroundImage is not null || style.BoxShadows is not null ||
+                    style.Outline is { Style: not HtmlBorderStyle.None } || border > 0 || insets != default || margin.Left != 0 || margin.Right != 0)
                 {
                     flow.PlacePendingSpace(insets.Left, CanWrap(style.WhiteSpace));
                     flow.Spacer(margin.Left);
@@ -659,9 +682,25 @@ public sealed partial class HtmlLayout
                     Borders = new(new(borders.Top, borders.Right, borders.Bottom, borders.Left), style.BorderColors, style.BorderStyles)
                 }};
             }
+            var contentWidth = outerWidth - insets.Horizontal;
+            if (scrolls && replacement is null && style.OverflowY is HtmlOverflow.Scroll or HtmlOverflow.Auto)
+            {
+                // Measure a wrapping text block at full width first: auto must not create its own overflow.
+                var gutter = style.OverflowY == HtmlOverflow.Scroll;
+                if (!gutter && explicitHeight is { } limit && first is IText { NextSibling: null } text && CanWrap(style.WhiteSpace))
+                {
+                    var probe = new Flow(this, new Plane(), 0, 0, contentWidth, limit, style, position);
+                    probe.AddText(text.Data, element, style);
+                    probe.FlushLine();
+                    gutter = probe.Y > limit;
+                }
+                if (gutter) contentWidth = Math.Max(0, contentWidth - HtmlScrollRegion.BarSize);
+            }
+            var columns = replacement is null && style.Display is HtmlDisplay.Block or HtmlDisplay.InlineBlock && element.LocalName != "table"
+                ? Columns.Create(style, contentWidth, _rootFont) : null;
             var content = new Flow(this, contentPlane, x + insets.Left, y + insets.Top,
-                outerWidth - insets.Horizontal, explicitHeight, style, position);
-            if (!isolated && !IsContainer(style.Display)) content.InheritFloats(flow);
+                columns?.Width ?? contentWidth, explicitHeight, style, position) { Columns = columns };
+            if (!isolated && columns is null && !IsContainer(style.Display)) content.InheritFloats(flow);
             if (style.Display == HtmlDisplay.ListItem) content.PlaceMarker(element);
             frame = new(element, first, style, flow, content, item, new(x, y, outerWidth, 0), margin, insets, null,
                 isolated, isAtomic, border, forceWidth is null && preferred is null, OnlyChild: closed, Floating: floating);
@@ -680,6 +719,7 @@ public sealed partial class HtmlLayout
                 {
                     ImageBounds = !substitute.Control && substitute.Alt is null && substitute.Intrinsic is not null ? surface : null,
                     ControlBounds = substitute.Control ? surface : null,
+                    ControlRowHeight = substitute.ControlRowHeight,
                     ObjectFit = style.ObjectFit
                 } };
                 if (!substitute.Control && substitute.Alt is not null && element.GetAttribute("alt") != "")
@@ -734,6 +774,7 @@ public sealed partial class HtmlLayout
                 content.AlignWidth = Math.Min(content.Width, Limit(content.MaxUsedWidth, frame.Style.MinWidth, frame.Style.MaxWidth,
                     flow.Width, frame.Style.Text.FontSize, frame.Style.BorderBox, frame.Insets.Horizontal));
             content.FlushLine();
+            content.Columns?.Balance(content, frame.Item + 1);
             var style = frame.Style;
             var font = style.Text.FontSize;
             // A final child's margin can escape an auto-height block, but not a BFC or a padded edge.
@@ -793,6 +834,7 @@ public sealed partial class HtmlLayout
                 }
                 flow.BottomMargin = CollapseMargins(frame.Margin.Bottom, trailing);
                 flow.Y = (frame.Isolated ? flow.Y + frame.Margin.Top : frame.Box.Y) + outerHeight + flow.BottomMargin;
+                flow.Columns?.Break(flow.Plane.Items.Count, flow.Y);
                 flow.MaxUsedWidth = Math.Max(flow.MaxUsedWidth, Math.Max(width + frame.Margin.Horizontal,
                     (content.Plane.Scroll is { X: not HtmlOverflow.Visible } ? 0 : content.MaxUsedWidth) +
                     frame.Insets.Horizontal + frame.Margin.Left));
@@ -915,14 +957,15 @@ public sealed partial class HtmlLayout
                     var columns = PositiveAttribute(element, "cols", 20);
                     var rows = PositiveAttribute(element, "rows", 2);
                     var advance = style.Text.FontFamily == "monospace" ? font * .6 : MeasureText("0", style.Text).Width;
-                    return Control(Math.Ceiling(columns * advance) + ScrollbarWidth, rows * ControlLineHeight(style));
+                    var rowHeight = ControlLineHeight(style);
+                    return Control(Math.Ceiling(columns * advance) + ScrollbarWidth, rows * rowHeight) with { ControlRowHeight = rowHeight };
                 case "select": return MeasureSelect(element, style);
                 case "input": return MeasureInput(element, style);
                 default: return null;
             }
         }
 
-        private const int ScrollbarWidth = 15;
+        private const int ScrollbarWidth = HtmlScrollRegion.BarSize;
 
         private static Replacement Control(double width, double height, string? label = null) =>
             new(new Size(Nonnegative(width), Nonnegative(height)), null, null, label, true);
@@ -943,7 +986,13 @@ public sealed partial class HtmlLayout
                 case "checkbox": case "radio": return Control(13, 13);
                 case "range": return Control(129, 16);
                 case "color": return Control(44, 21);
-                case "file": return Control(Math.Ceiling(MeasureText("0", style.Text).Width * 34), ControlLineHeight(style) + 6);
+                case "date":
+                    // Reserve ten date cells, segment spacing and a calendar indicator, even when empty.
+                    return Control(Math.Ceiling(MeasureText("0", style.Text).Width * 10 + style.Text.FontSize * 2.2),
+                        ControlLineHeight(style) + 1);
+                case "file":
+                    var buttonLine = Math.Max(ControlLineHeight(style), Math.Ceiling(MeasureText("Mg", style.Text).Height));
+                    return Control(Math.Ceiling(MeasureText("0", style.Text).Width * 34), buttonLine + 6);
                 case "button": case "submit": case "reset": case "image":
                     var label = type == "image" ? element.GetAttribute("alt") : element.GetAttribute("value");
                     label ??= type switch { "submit" or "image" => "Submit", "reset" => "Reset", _ => "" };
@@ -972,7 +1021,8 @@ public sealed partial class HtmlLayout
             foreach (var option in element.QuerySelectorAll("option, optgroup"))
             {
                 var group = option.LocalName == "optgroup";
-                if (group && !list || option.HasAttribute("hidden")) continue;
+                if (group && !list || option.HasAttribute("hidden") ||
+                    option.ParentElement is { LocalName: "optgroup" } parent && parent.HasAttribute("hidden")) continue;
                 var label = option.GetAttribute("label");
                 if (string.IsNullOrEmpty(label)) label = group ? "" : option.TextContent.Trim();
                 var measured = MeasureText(label, style.Text with { Bold = group || style.Text.Bold });
@@ -981,7 +1031,8 @@ public sealed partial class HtmlLayout
                 rowHeight = Math.Max(rowHeight, Math.Round(measured.Height));
             }
             // Listboxes reserve a scrollbar; closed menus reserve the disclosure arrow.
-            return list ? Control(width + 4 + ScrollbarWidth, rows * (rowHeight + 2)) : Control(width + 22, line + 2);
+            return list ? Control(width + 4 + ScrollbarWidth, rows * (rowHeight + 2)) with { ControlRowHeight = rowHeight + 2 }
+                : Control(width + 22, line + 2);
         }
 
         private double? SvgDimension(string? value, double? reference, double font)
@@ -1428,12 +1479,28 @@ public sealed partial class HtmlLayout
         private Edges Resolve(CssEdges edges, double width, double font) => new(edges.Top.Resolve(width, font, _rootFont),
             edges.Right.Resolve(width, font, _rootFont), edges.Bottom.Resolve(width, font, _rootFont), edges.Left.Resolve(width, font, _rootFont));
 
-        private static int AddBox(Plane plane, IElement element, in HtmlStyle style, double border)
+        private HtmlDrawItem.BoxEffects? Effects(in HtmlStyle style)
+        {
+            var outline = style.Outline is { Style: not HtmlBorderStyle.None } ? style.Outline : null;
+            if (outline is null && style.BoxShadows is null) return null;
+            var font = style.Text.FontSize;
+            double Px(CssLength length) => length.Resolve(0, font, _rootFont);
+            var outset = outline is null ? 0 : Px(outline.Width) + Px(outline.Offset);
+            if (style.BoxShadows is { } shadows)
+                foreach (var shadow in shadows)
+                    if (!shadow.Inset)
+                        outset = Math.Max(outset, Math.Max(Math.Abs(Px(shadow.X)), Math.Abs(Px(shadow.Y))) +
+                            1.5 * Px(shadow.Blur) + Math.Max(0, Px(shadow.Spread)) + 2);
+            return new(outline, style.BoxShadows, _rootFont, outset);
+        }
+
+        private int AddBox(Plane plane, IElement element, in HtmlStyle style, double border)
         {
             var index = plane.Items.Count;
             plane.Items.Add(new(new(default, element, style.Background, style.BorderColor ?? style.Text.Color, border, null, style.Text,
                 Opacity: style.Opacity, BorderRadius: style.BorderRadius is { Unit: CssUnit.Pixels } radius ? Math.Max(0, radius.Value) : 0)
             {
+                Effects = Effects(style),
                 Backdrop = style.BackgroundImage is { } image ? new(image, style.BackgroundSize, style.BackgroundPosition, style.BackgroundRepeat) : null
             }));
             return index;
@@ -1499,6 +1566,7 @@ public sealed partial class HtmlLayout
         private readonly record struct Positioned(IElement Element, HtmlStyle Style, double StaticX, double StaticY);
         private readonly record struct Replacement(Size? Intrinsic, double? AttributeWidth, double? AttributeHeight, string? Alt, bool Control, bool HasRatio = true)
         {
+            internal double ControlRowHeight { get; init; }
             internal double? AspectRatio => HasRatio && Alt is null && !Control && Intrinsic is { Width: > 0, Height: > 0 } size
                 ? size.Width / size.Height : null;
         }
@@ -1804,7 +1872,7 @@ public sealed partial class HtmlLayout
             private void StartSpan(SpanBox span, double outerTop, double outerBottom)
             {
                 RecordLineItem(TextBaseline(span.Style, owner.LineHeight(span.Style, span.Style.Text.FontSize)));
-                span.Index = AddBox(Plane, span.Element, span.Style, span.Border);
+                span.Index = owner.AddBox(Plane, span.Element, span.Style, span.Border);
                 span.Start = Cursor;
                 span.OuterTop = outerTop;
                 span.OuterBottom = outerBottom;
@@ -1837,6 +1905,7 @@ public sealed partial class HtmlLayout
                 {
                     AlignLine();
                     Y += _lineHeight;
+                    Columns?.Break(Plane.Items.Count, Y);
                     BottomMargin = 0;
                 }
                 Cursor = 0;

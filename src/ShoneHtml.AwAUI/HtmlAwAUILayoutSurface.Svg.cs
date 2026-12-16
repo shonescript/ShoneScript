@@ -4,6 +4,8 @@ using System.Xml;
 using AngleSharp.Dom;
 using AwAUI.Graphics;
 using AwAUI.Svg;
+using AwAUI.Text;
+using AwAUI.UI;
 using ShoneHtml.Layout;
 using UiRect = AwAUI.Rect;
 
@@ -12,12 +14,18 @@ namespace ShoneHtml.AwAUI;
 public sealed partial class HtmlAwAUILayoutSurface
 {
     // Static vector content only. In particular, never install an image resolver or follow external hrefs.
-    private static readonly SvgParseOptions SvgOptions = new()
+    private TextEngine? _svgTextEngine;
+    private SvgParseOptions? _svgOptions;
+    private SvgParseOptions SvgOptions => _svgOptions ??= new()
     {
+        // Without a renderer at parse time AwAUI discards <text> nodes entirely.
+        TextRenderer = new TextEngineSvgTextRenderer(_textEngine!),
         MaxInputLength = 512 * 1024, MaxDepth = 64, MaxElements = 4096, MaxAttributesPerElement = 96,
         MaxUseDepth = 16, MaxRenderNodes = 8192, MaxPathSegments = 65536, MaxFlattenedPoints = 131072,
         MaxDashSegments = 8192, MaxSelectorWork = 500000, MaxImagePixels = 0
     };
+
+    private static SvgRenderOptions SvgPaintOptions(HtmlColor color) => new() { CurrentColor = ToUiColor(color) };
 
     private sealed record SvgCache(int Version, float Width, float Height, HtmlColor Color, string? Source, DisplayList? List);
     private readonly Dictionary<IElement, SvgCache> _inlineSvg = new(ReferenceEqualityComparer.Instance);
@@ -33,6 +41,13 @@ public sealed partial class HtmlAwAUILayoutSurface
         if (item.Opacity <= 0 || bounds.IsEmpty || !bounds.IsFinite || bounds.Width > HtmlRaster.MaximumImageDimension ||
             bounds.Height > HtmlRaster.MaximumImageDimension || bounds.Width * bounds.Height > HtmlRaster.MaximumImagePixels) return;
 
+        if (!ReferenceEquals(_svgTextEngine, _textEngine))
+        {
+            _svgTextEngine = _textEngine;
+            _svgOptions = null;
+            _inlineSvg.Clear();
+            _svgSourceChars = 0;
+        }
         var element = item.Element;
         var color = item.TextStyle.Color;
         if (!_inlineSvg.TryGetValue(element, out var cached) || cached.Version != LayoutVersion ||
@@ -42,18 +57,13 @@ public sealed partial class HtmlAwAUILayoutSurface
             DisplayList? list = null;
             try
             {
-                source = SvgSource(element, bounds);
+                source = SvgSource(element, bounds, item.TextStyle);
                 // The page can change for unrelated reasons. Compare the complete bounded snapshot,
                 // including referenced sprite symbols, before paying for another parse/recording.
                 if (cached is not null && cached.Source == source && cached.Color == color)
                     list = cached.List;
                 else if (source is not null)
-                {
-                    var svg = SvgDocument.Parse(source, SvgOptions);
-                    if (!svg.IsEmpty)
-                        list = svg.ToDisplayList(new UiRect(0, 0, bounds.Width, bounds.Height),
-                            new SvgRenderOptions { CurrentColor = ToUiColor(color) });
-                }
+                    list = RecordSvg(source, new UiRect(0, 0, bounds.Width, bounds.Height), color);
             }
             catch (Exception error) when (error is SvgParseException or XmlException or ArgumentException or
                 InvalidOperationException or OverflowException or FormatException or NotSupportedException)
@@ -71,7 +81,7 @@ public sealed partial class HtmlAwAUILayoutSurface
         drawing.DrawDisplayList(content);
     }
 
-    private string? SvgSource(IElement root, UiRect bounds)
+    private string? SvgSource(IElement root, UiRect bounds, HtmlTextStyle inherited)
     {
         // HTML serialization can omit the xlink namespace, contain non-XML text and include unrelated
         // HTML subtrees. Copy just the supported SVG vocabulary with XML escaping and pre-parse limits.
@@ -103,15 +113,23 @@ public sealed partial class HtmlAwAUILayoutSurface
         {
             if (--remaining < 0 || depth > SvgOptions.MaxDepth || element.Attributes.Length > SvgOptions.MaxAttributesPerElement) return false;
             var name = element.LocalName;
-            if (name is not ("svg" or "g" or "defs" or "symbol" or "use" or "path" or "line" or "circle" or
+            if (name is not ("svg" or "g" or "defs" or "symbol" or "use" or "path" or "line" or "text" or "tspan" or "circle" or
                 "ellipse" or "rect" or "polyline" or "polygon" or "clipPath" or "linearGradient" or "radialGradient" or
-                "stop" or "marker" or "style")) return true;
+                "stop" or "marker" or "style" or "filter" or "feGaussianBlur" or "feDropShadow" or "fedropshadow")) return true;
             xml.WriteStartElement(name);
             if (depth == 1)
             {
                 // Without a viewBox, user units are CSS pixels in the final viewport (not 300x150).
                 xml.WriteAttributeString("width", bounds.Width.ToString(CultureInfo.InvariantCulture));
                 xml.WriteAttributeString("height", bounds.Height.ToString(CultureInfo.InvariantCulture));
+                // The standalone SVG snapshot has no HTML ancestors from which to inherit typography.
+                if (!element.HasAttribute("font-family") && inherited.FontFamily is { Length: > 0 } family)
+                {
+                    if ((chars -= family.Length) < 0) return false;
+                    xml.WriteAttributeString("font-family", family);
+                }
+                if (!element.HasAttribute("font-size") && inherited.FontSize > 0)
+                    xml.WriteAttributeString("font-size", inherited.FontSize.ToString(CultureInfo.InvariantCulture));
             }
             if (element.Id is { Length: > 0 } id) ids.Add(id);
             foreach (var attribute in element.Attributes)
@@ -135,7 +153,7 @@ public sealed partial class HtmlAwAUILayoutSurface
             for (var child = element.FirstChild; child is not null; child = child.NextSibling)
             {
                 if (child is IElement nested && !WriteNode(nested, depth + 1)) return false;
-                if (name == "style" && child is IText text)
+                if (name is "style" or "text" or "tspan" && child is IText text)
                 {
                     if ((chars -= text.Data.Length) < 0) return false;
                     xml.WriteString(text.Data);

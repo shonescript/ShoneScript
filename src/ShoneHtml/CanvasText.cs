@@ -31,6 +31,15 @@ internal static class CanvasSvgPath
 internal sealed partial class HtmlScriptHost
 {
     private DefaultTextEngine? _canvasText;
+
+    private static DefaultTextEngine CreateCanvasTextEngine()
+    {
+        var fonts = SystemFonts.CreateCollection();
+        // Chromium's Windows sans-serif is Arial, not the system UI font.
+        if (OperatingSystem.IsWindows()) fonts.SetGenericFamily("sans-serif", "Arial");
+        return new DefaultTextEngine(fonts);
+    }
+
     private readonly record struct CanvasFont(float Size, string[] Families, bool Bold, bool Italic)
     {
         internal static bool TryParse(string value, out CanvasFont font)
@@ -73,7 +82,7 @@ internal sealed partial class HtmlScriptHost
             LetterSpacing = spacing, WordSpacing = wordSpacing
         };
         var rtl = s.Direction == "rtl";
-        var engine = _canvasText ??= new DefaultTextEngine(SystemFonts.CreateCollection());
+        var engine = _canvasText ??= CreateCanvasTextEngine();
         var layout = engine.CreateLayout(text, new ParagraphStyle { TextStyle = style,
             Direction = rtl ? ParagraphDirection.RightToLeft : ParagraphDirection.LeftToRight });
         var width = layout.Width;
@@ -86,7 +95,9 @@ internal sealed partial class HtmlScriptHost
         var left = s.Align switch { "center" => width / 2, "right" => width, "end" when !rtl => width, "start" when rtl => width, _ => 0 };
         var builder = new PathBuilder();
         using var recording = new DrawingContext();
-        layout.PaintDirect(recording, new(-left, -offset));
+        // PaintDirect records a nonzero origin as a separate translation, not in
+        // DrawGlyphRun. Apply the anchor once to the outlines shared by measure and paint.
+        layout.PaintDirect(recording, default);
         var list = recording.Finish();
         var reader = list.GetReader();
         while (reader.MoveNext())
@@ -98,7 +109,7 @@ internal sealed partial class HtmlScriptHost
             for (int i = 0; i < run.Glyphs.Length; i++)
             {
                 var p = run.Positions[i];
-                var transform = scale * Matrix3x2.CreateTranslation(cmd.Origin.X + p.X, cmd.Origin.Y + p.Y);
+                var transform = scale * Matrix3x2.CreateTranslation(cmd.Origin.X + p.X - left, cmd.Origin.Y + p.Y - offset);
                 run.Face.GetOutline(run.Glyphs[i], run.Variation, builder, transform);
             }
         }

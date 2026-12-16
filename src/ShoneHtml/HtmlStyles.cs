@@ -81,12 +81,15 @@ internal record struct HtmlStyle(HtmlTextStyle Text)
     internal string? GeneratedContent;
     internal CssLength TextIndent, LetterSpacing, WordSpacing;
     internal int ColumnCount;
+    internal CssLength? ColumnWidth;
+    internal bool ColumnFillAuto;
     internal int FontWeight = Text.Bold ? 700 : 400;
     internal string? FontFamilyList = Text.FontFamily;
     internal IReadOnlyDictionary<string, string>? Variables;
     internal HtmlOverflow OverflowX, OverflowY;
     internal int? ZIndex;
-    internal CssLength RowGap, ColumnGap;
+    // A normal column gap is 1em in multicol, but resolves to zero in flex and grid.
+    internal CssLength RowGap, ColumnGap = new(0, CssUnit.Auto);
     internal CssLength? FlexBasis;
     internal double FlexGrow;
     internal double FlexShrink = 1;
@@ -115,6 +118,8 @@ internal record struct HtmlStyle(HtmlTextStyle Text)
     internal readonly Color? BorderColor => BorderStyles.Top != HtmlBorderStyle.None ? BorderColors.Top :
         BorderStyles.Right != HtmlBorderStyle.None ? BorderColors.Right : BorderStyles.Bottom != HtmlBorderStyle.None ? BorderColors.Bottom : BorderColors.Left;
     internal CssLength? BorderRadius;
+    internal CssOutline? Outline;
+    internal CssShadow[]? BoxShadows;
     internal double Opacity = 1;
     internal bool Visible = true;
     internal bool UnitlessLineHeight;
@@ -254,6 +259,8 @@ internal sealed partial class HtmlStyles
         }
         if (!style.Visible)
         {
+            style.BoxShadows = null;
+            style.Outline = null;
             style.Background = null;
             style.Text = style.Text with { Color = style.Text.Color with { A = 0 } };
         }
@@ -862,6 +869,8 @@ internal sealed partial class HtmlStyles
             "opacity" => TryNumber(keyword, out var opacity) && opacity is >= 0 and <= 1,
             "visibility" => keyword is "visible" or "hidden" or "collapse" or "inherit" or "initial" or "unset",
             "border-radius" => TryLength(keyword, false, out _),
+            "columns" or "column-count" or "column-width" => TryColumns(name, keyword, out _, out _),
+            "column-fill" => keyword is "balance" or "auto",
             "gap" or "row-gap" or "column-gap" => ValidGap(name, keyword.Split(HtmlSpace, StringSplitOptions.RemoveEmptyEntries), out _),
             "grid-template-columns" or "grid-template-rows" => TryTracks(keyword, out _),
             _ => false
@@ -923,6 +932,26 @@ internal sealed partial class HtmlStyles
             HtmlOverflow.Clip => HtmlOverflow.Hidden,
             _ => axis
         };
+
+    private static bool TryColumns(string name, string value, out int count, out CssLength? width)
+    {
+        count = 0;
+        width = null;
+        if (value is "initial" or "unset" or "inherit") return true;
+        var parts = CssTokens(value);
+        if (parts.Count is < 1 or > 2 || parts.Count == 2 && name != "columns") return false;
+        foreach (var part in parts)
+        {
+            if (part == "auto") continue;
+            if (name != "column-width" && count == 0 &&
+                int.TryParse(part, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var n) && n > 0)
+                count = Math.Min(128, n);
+            else if (name != "column-count" && width is null && TryLength(part, false, out var length) && length.Unit != CssUnit.Percent)
+                width = length;
+            else return false;
+        }
+        return true;
+    }
 
     private static bool ValidGap(string name, string[] parts, out CssLength first)
     {
@@ -1141,6 +1170,14 @@ internal sealed partial class HtmlStyles
                     _ => style.Visible
                 };
                 break;
+            case "box-shadow":
+                if (inherit) style.BoxShadows = parent.BoxShadows;
+                else if (keyword is "initial" or "unset" or "none") style.BoxShadows = null;
+                else if (ParseBoxShadows(keyword) is { } shadows) style.BoxShadows = shadows;
+                break;
+            case "outline": case "outline-width": case "outline-color": case "outline-style": case "outline-offset":
+                ApplyOutline(ref style, declaration.Name, keyword, parent.Outline);
+                break;
             case "border-radius":
                 if (keyword is "initial" or "unset") style.BorderRadius = null;
                 else if (TryLength(value, false, out var radius)) style.BorderRadius = radius;
@@ -1279,11 +1316,16 @@ internal sealed partial class HtmlStyles
                         if (item is not ("outside" or "inside") && !item.Contains('(')) style.ListStyleType = item;
                 }
                 break;
-            case "column-count":
-                if (inherit) style.ColumnCount = parent.ColumnCount;
-                else if (keyword is "auto" or "initial" or "unset") style.ColumnCount = 0;
-                else if (int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var count) && count > 0)
-                    style.ColumnCount = Math.Min(128, count);
+            case "columns": case "column-count": case "column-width":
+                if (TryColumns(declaration.Name, keyword, out var count, out var columnWidth))
+                {
+                    if (declaration.Name != "column-width") style.ColumnCount = inherit ? parent.ColumnCount : count;
+                    if (declaration.Name != "column-count") style.ColumnWidth = inherit ? parent.ColumnWidth : columnWidth;
+                }
+                break;
+            case "column-fill":
+                if (inherit) style.ColumnFillAuto = parent.ColumnFillAuto;
+                else if (keyword is "auto" or "balance" or "initial" or "unset") style.ColumnFillAuto = keyword == "auto";
                 break;
             case "width":
                 if (keyword is "auto" or "initial" or "unset") style.Width = null;
@@ -1351,7 +1393,8 @@ internal sealed partial class HtmlStyles
                 if (ValidGap(declaration.Name, gaps, out var firstGap))
                 {
                     if (declaration.Name != "column-gap") style.RowGap = firstGap;
-                    if (declaration.Name != "row-gap") style.ColumnGap = gaps.Length == 2 && TryGap(gaps[1], out var secondGap) ? secondGap : firstGap;
+                    if (declaration.Name != "row-gap") style.ColumnGap = gaps[^1] == "normal" ? new(0, CssUnit.Auto) :
+                        gaps.Length == 2 && TryGap(gaps[1], out var secondGap) ? secondGap : firstGap;
                 }
                 break;
             case "flex-flow":

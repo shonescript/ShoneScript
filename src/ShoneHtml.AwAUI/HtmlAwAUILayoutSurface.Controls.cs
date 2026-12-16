@@ -83,13 +83,23 @@ public sealed partial class HtmlAwAUILayoutSurface
                 return;
             }
 
+            if (type == "file")
+            {
+                PaintFileInput(context, item, controlRect, disabled);
+                return;
+            }
             if (name != "input" || type != "range")
             {
                 if (disabled || item.Background is null) dc.FillRect(controlRect, fill);
                 if (item.BorderWidth == 0) dc.StrokeRect(controlRect, border, new Stroke(1));
             }
             var insetX = item.BorderWidth > 0 ? 0f : 2f;
-            var insetY = name == "textarea" ? 0f : (controlRect.Height - (float)MeasureText("Mg", item.TextStyle, context.TextEngine).Height) / 2;
+            if (name == "textarea")
+            {
+                PaintTextArea(context, item, controlRect, disabled);
+                return;
+            }
+            var insetY = (controlRect.Height - (float)MeasureText("Mg", item.TextStyle, context.TextEngine).Height) / 2;
 
             if (name == "input" && type == "range")
             {
@@ -119,30 +129,28 @@ public sealed partial class HtmlAwAUILayoutSurface
                 var input = element as IHtmlInputElement;
                 valueText = input?.Value ?? element.GetAttribute("value") ?? "";
                 if (type == "password") valueText = new string('•', Math.Min(valueText.Length, 256));
+                if (type == "date")
+                {
+                    var zh = ChineseControlLabels(element);
+                    if (valueText.Length == 0) valueText = zh ? "年/月/日" : "mm/dd/yyyy";
+                    else if (DateOnly.TryParseExact(valueText, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
+                        valueText = date.ToString(zh ? "yyyy/MM/dd" : "MM/dd/yyyy", CultureInfo.InvariantCulture);
+                    var side = Math.Min(controlRect.Height, (float)item.TextStyle.FontSize) * .8f;
+                    PaintCalendar(dc, new(controlRect.Right - side - 1, controlRect.Y + (controlRect.Height - side) / 2, side, side), ink);
+                    dc.ClipRect(new UiRect(controlRect.X, controlRect.Y, Math.Max(0, controlRect.Width - side - 4), controlRect.Height));
+                }
                 if (valueText.Length == 0)
                 {
                     valueText = element.GetAttribute("placeholder");
                     placeholder = valueText is { Length: > 0 };
                 }
             }
-            else if (name == "textarea")
-                valueText = (element as IHtmlTextAreaElement)?.Value ?? element.TextContent;
             else if (name == "select")
             {
                 var select = element as IHtmlSelectElement;
                 if (select is not null && (element.HasAttribute("multiple") || int.TryParse(element.GetAttribute("size"), out var rows) && rows > 1))
                 {
-                    var rowHeight = Math.Max(1, (float)item.TextStyle.FontSize * 1.5f);
-                    var top = controlRect.Y;
-                    foreach (var option in select.Options)
-                    {
-                        if (top >= controlRect.Bottom) break;
-                        var row = new UiRect(controlRect.X, top, controlRect.Width, rowHeight);
-                        if (option.IsSelected) dc.FillRect(row, disabled ? ControlDisabledFill : Color.FromRgb(206, 206, 206));
-                        var label = option.TextContent.Trim();
-                        PaintText(context, label[..Math.Min(2048, label.Length)], item.TextStyle, row);
-                        top += rowHeight;
-                    }
+                    PaintListBox(context, item, controlRect, disabled);
                     return;
                 }
                 valueText = select?.Options.FirstOrDefault(option => option.IsSelected)?.TextContent.Trim() ?? "";
@@ -168,6 +176,130 @@ public sealed partial class HtmlAwAUILayoutSurface
             }
         }
         finally { dc.Restore(); }
+    }
+
+    private static bool ChineseControlLabels(IElement element)
+    {
+        var language = element.Closest("[lang]")?.GetAttribute("lang") ?? CultureInfo.CurrentUICulture.Name;
+        return language.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void PaintCalendar(DrawingContext dc, UiRect box, Color ink)
+    {
+        if (box.Width < 4) return;
+        var step = box.Width / 4;
+        var stroke = new Stroke(1);
+        dc.StrokeRoundRect(new RoundRect(box, 1.5f), ink, stroke);
+        dc.DrawLine(new(box.X, box.Y + step), new(box.Right, box.Y + step), ink, stroke);
+        for (var col = 1; col <= 3; col++)
+            for (var row = 2; row <= 3; row++)
+                dc.FillRect(new UiRect(box.X + step * col - .5f, box.Y + step * row - .5f, 1, 1), ink);
+    }
+
+    private void PaintFileInput(DrawingSurfacePaintContext context, HtmlDrawItem item, UiRect box, bool disabled)
+    {
+        var dc = context.DrawingContext;
+        var zh = ChineseControlLabels(item.Element);
+        var caption = zh ? "选择文件" : item.Element.HasAttribute("multiple") ? "Choose Files" : "Choose File";
+        var style = disabled ? item.TextStyle with { Color = HtmlColor.FromRgb(145, 151, 160) } : item.TextStyle;
+        var size = MeasureText(caption, style, context.TextEngine);
+        var width = (float)Math.Ceiling(size.Width) + 16;
+        var button = new RoundRect(new UiRect(box.X + .5f, box.Y + .5f, width - 1, Math.Max(0, box.Height - 1)), 2);
+        dc.FillRoundRect(button, disabled ? ControlDisabledFill : Color.FromRgb(239, 239, 239));
+        dc.StrokeRoundRect(button, disabled ? ControlDisabledInk : Color.FromRgb(118, 118, 118), new Stroke(1));
+        var y = box.Y + (box.Height - (float)size.Height) / 2;
+        PaintText(context, caption, style, new(box.X + 8, y, width - 16, box.Height));
+        if (width + 4 >= box.Width) return;
+        // Never echo a value attribute or a path into the filename label.
+        var files = (item.Element as IHtmlInputElement)?.Files;
+        var status = files?.Length switch
+        {
+            1 => files[0].Name,
+            > 1 => zh ? $"已选择 {files.Length} 个文件" : $"{files.Length} files",
+            _ => zh ? "未选择文件" : "No file chosen"
+        };
+        PaintText(context, status[..Math.Min(2048, status.Length)], style, new(box.X + width + 4, y, box.Width - width - 4, box.Height));
+    }
+
+    private void PaintTextArea(DrawingSurfacePaintContext context, HtmlDrawItem item, UiRect box, bool disabled)
+    {
+        var dc = context.DrawingContext;
+        var element = item.Element;
+        var css = _page.GetComputedStyle(element);
+        var value = (element as IHtmlTextAreaElement)?.Value ?? element.TextContent;
+        var placeholder = value.Length == 0;
+        if (placeholder) value = element.GetAttribute("placeholder") ?? "";
+        if (value.Length > 0)
+        {
+            var style = item.TextStyle;
+            var line = item.ControlRowHeight;
+            var noWrap = string.Equals(element.GetAttribute("wrap"), "off", StringComparison.OrdinalIgnoreCase);
+            var paragraph = new ParagraphStyle
+            {
+                WhiteSpace = noWrap ? WhiteSpace.Pre : WhiteSpace.PreWrap,
+                OverflowWrap = OverflowWrap.BreakWord,
+                LineHeight = LineHeight.Pixels((float)(line > 0 ? line : Math.Max(1, Math.Round(style.FontSize * 1.125)))),
+                TextStyle = new TextStyle
+                {
+                    FontFamilies = style.FontFamily is { Length: > 0 } family ? [family] : [],
+                    FontSize = Math.Clamp((float)style.FontSize, 1, TextStyle.MaxFontSize),
+                    FontWeight = style.Bold ? FontWeight.Bold : FontWeight.Normal,
+                    FontStyle = style.Italic ? FontStyle.Italic : FontStyle.Normal,
+                    Color = disabled ? ControlDisabledInk : placeholder ? Color.FromRgb(135, 142, 153) : ToUiColor(style.Color)
+                }
+            };
+            value = value[..Math.Min(2048, value.Length)];
+            var layout = context.TextEngine.CreateLayout(value, paragraph, box.Width);
+            if (layout.Height > box.Height + .5f && box.Width > HtmlScrollRegion.BarSize)
+            {
+                var width = box.Width - HtmlScrollRegion.BarSize;
+                layout.Layout(width);
+                PaintScrollBar(dc, new(box.X + width, box.Y, HtmlScrollRegion.BarSize, box.Height), true, layout.Height);
+                dc.Save();
+                try
+                {
+                    dc.ClipRect(new UiRect(box.X, box.Y, width, box.Height));
+                    layout.PaintDirect(dc, new UiPoint(box.X, box.Y));
+                }
+                finally { dc.Restore(); }
+            }
+            else layout.PaintDirect(dc, new UiPoint(box.X, box.Y));
+        }
+        if (css.GetValueOrDefault("resize") != "none" && box.Width >= 7 && box.Height >= 7)
+            for (var size = 3; size <= 6; size += 3)
+                dc.DrawLine(new(box.Right - size, box.Bottom), new(box.Right, box.Bottom - size), ControlBorder, new Stroke(1));
+    }
+
+    private void PaintListBox(DrawingSurfacePaintContext context, HtmlDrawItem item, UiRect box, bool disabled)
+    {
+        var dc = context.DrawingContext;
+        var bar = Math.Min(HtmlScrollRegion.BarSize, box.Width);
+        var width = box.Width - bar;
+        // Reuse intrinsic row metrics, including any taller fallback fonts in option labels.
+        var rowHeight = item.ControlRowHeight > 0 ? item.ControlRowHeight : Math.Round(item.TextStyle.FontSize * 1.125) + 2;
+        var count = 0;
+        dc.Save();
+        try
+        {
+            dc.ClipRect(new UiRect(box.X, box.Y, width, box.Height));
+            foreach (var option in item.Element.QuerySelectorAll("option, optgroup"))
+            {
+                if (option.HasAttribute("hidden") || option.ParentElement is { LocalName: "optgroup" } group && group.HasAttribute("hidden")) continue;
+                var y = box.Y + (float)(count++ * rowHeight);
+                if (y >= box.Bottom) continue;
+                var selected = option is IHtmlOptionElement { IsSelected: true };
+                if (selected) dc.FillRect(new UiRect(box.X, y, width, (float)rowHeight), disabled ? ControlDisabledFill : Color.FromRgb(118, 118, 118));
+                var heading = option.LocalName == "optgroup";
+                var style = item.TextStyle with { Bold = heading || item.TextStyle.Bold };
+                if (selected && !disabled) style = style with { Color = HtmlColor.FromRgb(255, 255, 255) };
+                var label = option.GetAttribute("label");
+                if (string.IsNullOrEmpty(label)) label = heading ? "" : option.TextContent.Trim();
+                var indent = option.ParentElement?.LocalName == "optgroup" ? (float)style.FontSize : 0;
+                PaintText(context, label[..Math.Min(2048, label.Length)], style, new(box.X + 2 + indent, y + 1, width, (float)rowHeight));
+            }
+        }
+        finally { dc.Restore(); }
+        PaintScrollBar(dc, new(box.Right - bar, box.Y, bar, box.Height), true, Math.Max(box.Height, count * rowHeight));
     }
 
     private static bool IsControlDisabled(IElement element)
