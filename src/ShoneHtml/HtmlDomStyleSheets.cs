@@ -104,7 +104,13 @@ internal sealed partial class HtmlScriptHost
     {
         private readonly HtmlScriptHost _host;
         private string? _source;
-        private List<string> _rules = [];
+        private sealed class RuleEntry(string text)
+        {
+            public string Text { get; } = text;
+            public JsObject? Wrapper { get; set; }
+        }
+
+        private List<RuleEntry> _rules = [];
         public IElement? Owner { get; }
         public CssRuleList List { get; }
         public override string HostObjectTag => "CSSStyleSheet";
@@ -119,14 +125,14 @@ internal sealed partial class HtmlScriptHost
             Method(List, "item", 1, (_, a) => Item(DomUnsignedLong(Arg(a, 0))));
         }
 
-        private List<string> Rules
+        private List<RuleEntry> Rules
         {
             get
             {
                 if (Owner is not null && HtmlStyles.SheetText(Owner) is var text && text != _source)
                 {
                     Interpreter.ChargeNativeWork(text.Length);
-                    _rules = HtmlStyles.SplitSheet(text);
+                    _rules = HtmlStyles.SplitSheet(text).Select(rule => new RuleEntry(rule)).ToList();
                     _source = text;
                 }
                 return _rules;
@@ -137,8 +143,11 @@ internal sealed partial class HtmlScriptHost
         {
             var rules = Rules;
             if (index >= rules.Count) return JsValue.Null;
-            var text = rules[(int)index];
-            var rule = _host.NewObject();
+            // An insertion shifts indices, not the identity of the other CSSRule objects.
+            var entry = rules[(int)index];
+            if (entry.Wrapper is { } existing) return JsValue.From(existing);
+            var text = entry.Text;
+            var rule = entry.Wrapper = _host.NewObject();
             Accessor(rule, "cssText", _ => JsValue.From(text));
             if (!text.StartsWith('@')) Accessor(rule, "selectorText", _ => JsValue.From(text[..text.IndexOf('{')].Trim()));
             return JsValue.From(rule);
@@ -150,11 +159,11 @@ internal sealed partial class HtmlScriptHost
             if (index > rules.Count || rule is null && index == rules.Count)
                 throw new JsException(Error("IndexSizeError", "CSS rule index out of range"));
             Interpreter.ChargeNativeWork((_source?.Length ?? 0) + (long)(rule?.Length ?? 0));
-            var next = new List<string>(rules);
+            var next = new List<RuleEntry>(rules);
             if (rule is null) next.RemoveAt((int)index);
-            else if (HtmlStyles.SplitSheet(rule, single: true) is [var parsed]) next.Insert((int)index, parsed);
+            else if (HtmlStyles.SplitSheet(rule, single: true) is [var parsed]) next.Insert((int)index, new RuleEntry(parsed));
             else throw new JsException(Error("SyntaxError", "Expected one CSS rule"));
-            var css = string.Join('\n', next);
+            var css = string.Join('\n', next.Select(entry => entry.Text));
             _host.CheckDomText(css, "Stylesheet", checkUtf8: true);
             _source = css;
             _rules = next;

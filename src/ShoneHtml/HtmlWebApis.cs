@@ -129,23 +129,35 @@ internal sealed partial class HtmlScriptHost
     private JsObject ComputedStyleObject(IElement element)
     {
         var values = _page.GetComputedStyle(element);
-        var result = NewObject();
-        foreach (var pair in values)
+        var revision = _page.StyleRevision;
+        IReadOnlyDictionary<string, string> Current()
         {
-            var name = pair.Key.Trim().ToLowerInvariant();
-            if (name.Length == 0) continue;
-            Accessor(result, name, _ => JsValue.From(pair.Value));
-            var camel = string.Concat(name.Split('-').Select((part, index) => index == 0 ? part : part.Length == 0 ? "" : char.ToUpperInvariant(part[0]) + part[1..]));
-            if (camel != name) Accessor(result, camel, _ => JsValue.From(pair.Value));
+            if (revision != _page.StyleRevision)
+            {
+                values = _page.GetComputedStyle(element);
+                revision = _page.StyleRevision;
+            }
+            return values;
         }
-        Method(result, "getPropertyValue", 1, (_, args) => JsValue.From(values.TryGetValue(Arg(args, 0).ToJsString(), out var value) ? value : ""));
+        JsValue Read(string name) => JsValue.From(Current().GetValueOrDefault(name, ""));
+        var result = NewObject();
+        foreach (var key in values.Keys)
+        {
+            var name = key.Trim().ToLowerInvariant();
+            if (name.Length == 0) continue;
+            Accessor(result, name, _ => Read(name));
+            var camel = string.Concat(name.Split('-').Select((part, index) => index == 0 ? part : part.Length == 0 ? "" : char.ToUpperInvariant(part[0]) + part[1..]));
+            if (camel != name) Accessor(result, camel, _ => Read(name));
+        }
+        Method(result, "getPropertyValue", 1, (_, args) => Read(Arg(args, 0).ToJsString()));
         Method(result, "getPropertyPriority", 1, (_, _) => JsValue.From(""));
         Method(result, "item", 1, (_, args) =>
         {
             var index = (int)Arg(args, 0).ToNumber();
-            return index >= 0 && index < values.Count ? JsValue.From(values.Keys.ElementAt(index)) : JsValue.From("");
+            var current = Current();
+            return index >= 0 && index < current.Count ? JsValue.From(current.Keys.ElementAt(index)) : JsValue.From("");
         });
-        Accessor(result, "length", _ => JsValue.From((double)values.Count));
+        Accessor(result, "length", _ => JsValue.From((double)Current().Count));
         return result;
     }
 

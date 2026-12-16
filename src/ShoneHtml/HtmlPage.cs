@@ -805,8 +805,12 @@ public sealed partial class HtmlPage : IDisposable
         }
     }
 
+    // A JS callback can mutate and read styles multiple times before Version is published.
+    internal long StyleRevision { get; private set; }
+
     internal void MarkDirty()
     {
+        StyleRevision++;
         _dirty = true;
         _styleSourcesDirty = true;
     }
