@@ -216,6 +216,11 @@ internal sealed class PrimitiveBuiltins
         InstallMethod(datePrototype, "toGMTString", 0, (receiver, _) =>
             JsValue.From(FormatUtcString(RequireDate(receiver))));
         InstallMethod(datePrototype, "getTime", 0, (receiver, _) => JsValue.From(RequireDate(receiver)));
+        InstallMethod(datePrototype, "getTimezoneOffset", 0, (receiver, _) =>
+        {
+            var timestamp = RequireDate(receiver);
+            return JsValue.From(double.IsNaN(timestamp) ? double.NaN : 0d);
+        });
         InstallMethod(datePrototype, "valueOf", 0, (receiver, _) => JsValue.From(RequireDate(receiver)));
         InstallMethod(datePrototype, "toTemporalInstant", 0, (_, _) => throw JsException.TypeError("Temporal is not available"));
 
