@@ -7,19 +7,33 @@ namespace ShoneHtml;
 internal sealed partial class HtmlScriptHost
 {
     private readonly JsObject _shadowRootPrototype = new();
-    private readonly ConditionalWeakTable<IElement, IShadowRoot> _shadowRoots = new();
+    private readonly JsObject _internalsPrototype = new();
     private readonly Dictionary<string, CustomDefinition> _definitions = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (JsValue Promise, Action<JsValue> Resolve)> _waiting = new(StringComparer.Ordinal);
     private readonly ConditionalWeakTable<IElement, CustomState> _customElements = new();
+    private readonly ConditionalWeakTable<IElement, ElementInternalsState> _internals = new();
     private (NodeObject Wrapper, JsFunction Constructor)? _constructing;
     private int _reactionDepth;
 
-    private sealed record CustomDefinition(JsFunction Constructor, JsObject Prototype, HashSet<string> Observed);
+    private sealed record CustomDefinition(JsFunction Constructor, JsObject Prototype, HashSet<string> Observed, bool FormAssociated);
     private sealed class CustomState(CustomDefinition definition)
     {
         public CustomDefinition Definition => definition;
-        public bool Ready, Connected;
+        public bool Ready, Connected, Disabled;
+        public IElement? Form;
         public readonly Dictionary<string, string?> Values = new(StringComparer.Ordinal);
+    }
+
+    private sealed class ElementInternalsState(IElement host, bool formAssociated) : JsObject
+    {
+        public IElement Host { get; } = host;
+        public bool FormAssociated => formAssociated;
+        public string? FormValue, FormState;
+        public string ValidationMessage = "";
+        public HashSet<string> Flags = new(StringComparer.Ordinal);
+        public JsObject? Validity;
+        public bool WillValidate => !HtmlForms.IsDisabled(Host) && !Host.HasAttribute("readonly") && Host.Closest("datalist") is null;
+        public override string HostObjectTag => "ElementInternals";
     }
 
     private static INode? ComposedParent(INode node) => node is IShadowRoot root ? root.Host : node.Parent;
@@ -31,6 +45,9 @@ internal sealed partial class HtmlScriptHost
 
     private void BindWebComponents()
     {
+        _internalsPrototype.Prototype = _engine.Prototype("Object");
+        Constructor("ElementInternals", 0, _ => throw TypeError("Illegal constructor"), _internalsPrototype);
+        BindElementInternals(_internalsPrototype);
         _shadowRootPrototype.Prototype = _fragmentPrototype;
         Constructor("ShadowRoot", 0, _ => throw TypeError("Illegal constructor"), _shadowRootPrototype);
         static IShadowRoot Shadow(JsValue e) => Node(e) as IShadowRoot ?? throw TypeError("Expected a ShadowRoot");
@@ -51,8 +68,16 @@ internal sealed partial class HtmlScriptHost
             ReactToReplacement(root, previous);
             MarkDomDirty(root);
         });
-        Accessor(_elementPrototype, "shadowRoot", e => Wrap(_shadowRoots.TryGetValue(Element(e), out var root) &&
-            root.Mode == ShadowRootMode.Open ? root : null));
+        Accessor(_elementPrototype, "shadowRoot", e => Wrap(HtmlShadowDom.GetRoot(Element(e)) is { Mode: ShadowRootMode.Open } root ? root : null));
+        Method(_htmlElementPrototype, "attachInternals", 0, (e, args) =>
+        {
+            var element = Element(e);
+            if (!_customElements.TryGetValue(element, out var custom) || _internals.TryGetValue(element, out _))
+                throw new JsException(Error("NotSupportedError", "Internals require a defined custom element without attached internals"));
+            var state = new ElementInternalsState(element, custom.Definition.FormAssociated) { Prototype = _internalsPrototype };
+            _internals.Add(element, state);
+            return JsValue.From(state);
+        });
         Method(_elementPrototype, "attachShadow", 1, (e, a) =>
         {
             var host = Element(e);
@@ -61,12 +86,24 @@ internal sealed partial class HtmlScriptHost
                 "open" => ShadowRootMode.Open, "closed" => ShadowRootMode.Closed,
                 _ => throw TypeError("Expected an open or closed shadow root")
             };
-            if (_shadowRoots.TryGetValue(host, out _) || host.NamespaceUri != "http://www.w3.org/1999/xhtml" ||
+            if (HtmlShadowDom.GetRoot(host) is { } existing)
+            {
+                if (existing.Mode != mode || !HtmlShadowDom.Claim(existing))
+                    throw new JsException(Error("NotSupportedError", "The host already has a shadow root"));
+                var previous = CustomChildren(existing);
+                while (existing.FirstChild is { } child) existing.RemoveChild(child);
+                MarkDomDirty(existing);
+                ReactToTreeChange(previous);
+                return Wrap(existing);
+            }
+            if (host.NamespaceUri != "http://www.w3.org/1999/xhtml" ||
                 !CustomName(host.LocalName) && host.LocalName is not ("article" or "aside" or "blockquote" or "body" or "div" or "footer" or
                 "h1" or "h2" or "h3" or "h4" or "h5" or "h6" or "header" or "main" or "nav" or "p" or "section" or "span"))
                 throw new JsException(Error("NotSupportedError", "Cannot attach a shadow root to this element"));
+            CheckShadowAttachment(host);
             var root = AccountNode(host.AttachShadow(mode));
-            _shadowRoots.Add(host, root);
+            HtmlShadowDom.Register(host, root);
+            MarkDomDirty(host);
             return Wrap(root);
         });
 
@@ -84,9 +121,10 @@ internal sealed partial class HtmlScriptHost
             var observed = new HashSet<string>(StringComparer.Ordinal);
             if (ReadScriptProperty(ctor, "observedAttributes").Data is JsArray attributes)
                 for (int i = 0; i < attributes.Length; i++) observed.Add(attributes.Get(i.ToString()).ToJsString());
+            var formAssociated = ReadScriptProperty(ctor, "formAssociated").ToBoolean();
             if (_definitions.ContainsKey(name) || _definitions.Values.Any(d => d.Constructor == ctor))
                 throw new JsException(Error("NotSupportedError", "Duplicate custom element definition"));
-            _definitions.Add(name, new CustomDefinition(ctor, prototype, observed));
+            _definitions.Add(name, new CustomDefinition(ctor, prototype, observed, formAssociated));
             ReactToTreeChange(CustomCandidates(_page.Document));
             if (_waiting.Remove(name, out var waiter)) waiter.Resolve(JsValue.From(ctor));
             return JsValue.Undefined;
@@ -104,6 +142,111 @@ internal sealed partial class HtmlScriptHost
             else _waiting.Add(name, (promise, resolve));
             return promise;
         });
+    }
+
+    private sealed class CustomStateSet : JsObject
+    {
+        public HashSet<string> Names { get; } = new(StringComparer.Ordinal);
+        public override string HostObjectTag => "CustomStateSet";
+    }
+
+    private static readonly ConditionalWeakTable<IElement, CustomStateSet> StateSets = new();
+    internal static bool HasCustomState(IElement element, string name) =>
+        StateSets.TryGetValue(element, out var states) && states.Names.Contains(name);
+
+    private void BindElementInternals(JsObject prototype)
+    {
+        static ElementInternalsState Target(JsValue value) => value.Data as ElementInternalsState ?? throw TypeError("Expected ElementInternals");
+        static ElementInternalsState State(JsValue value) => Target(value) is { FormAssociated: true } state ? state :
+            throw new JsException(Error("NotSupportedError", "This custom element is not form-associated"));
+        var statesPrototype = NewObject();
+        Constructor("CustomStateSet", 0, _ => throw TypeError("Illegal constructor"), statesPrototype);
+        static CustomStateSet Set(JsValue value) => value.Data as CustomStateSet ?? throw TypeError("Expected a CustomStateSet");
+        Accessor(prototype, "states", e => JsValue.From(StateSets.GetValue(Target(e).Host,
+            _ => new CustomStateSet { Prototype = statesPrototype })));
+        Accessor(statesPrototype, "size", e => JsValue.From((double)Set(e).Names.Count));
+        Method(statesPrototype, "has", 1, (e, a) => JsValue.From(Set(e).Names.Contains(Arg(a, 0).ToJsString())));
+        Method(statesPrototype, "add", 1, (e, a) =>
+        {
+            var states = Set(e);
+            var name = Arg(a, 0).ToJsString();
+            CheckDomText(name, "Custom state", checkUtf8: true);
+            if (states.Names.Add(name)) _page.MarkDirty();
+            return e;
+        });
+        Method(statesPrototype, "delete", 1, (e, a) =>
+        {
+            var removed = Set(e).Names.Remove(Arg(a, 0).ToJsString());
+            if (removed) _page.MarkDirty();
+            return JsValue.From(removed);
+        });
+        Method(statesPrototype, "clear", 0, (e, _) =>
+        {
+            var states = Set(e).Names;
+            if (states.Count > 0) { states.Clear(); _page.MarkDirty(); }
+            return JsValue.Undefined;
+        });
+        Accessor(prototype, "shadowRoot", e => Wrap(HtmlShadowDom.GetRoot(Target(e).Host)));
+        Accessor(prototype, "form", e => Wrap(HtmlForms.FormOwner(State(e).Host)));
+        Accessor(prototype, "labels", e =>
+        {
+            var host = State(e).Host;
+            return NodeList(() => (TreeRoot(host, false) as IParentNode)?.QuerySelectorAll("label")
+                .Where(label => label.GetAttribute("for") is { } id ? id == host.Id : label.Contains(host)).ToArray() ?? []);
+        });
+        Accessor(prototype, "willValidate", e => JsValue.From(State(e).WillValidate));
+        Accessor(prototype, "validationMessage", e => JsValue.From(State(e) is { WillValidate: true } state ? state.ValidationMessage : ""));
+        string[] flagNames = ["badInput", "customError", "patternMismatch", "rangeOverflow", "rangeUnderflow", "stepMismatch", "tooLong", "tooShort", "typeMismatch", "valueMissing"];
+        Accessor(prototype, "validity", e =>
+        {
+            var state = State(e);
+            if (state.Validity is { } existing) return JsValue.From(existing);
+            var validity = state.Validity = NewObject();
+            foreach (var name in flagNames) Accessor(validity, name, _ => JsValue.From(state.Flags.Contains(name)));
+            Accessor(validity, "valid", _ => JsValue.From(state.Flags.Count == 0));
+            return JsValue.From(validity);
+        });
+        Method(prototype, "setFormValue", 1, (e, a) =>
+        {
+            var state = State(e);
+            if (a.Length == 0) throw TypeError("Expected a form value");
+            var value = a[0].Type is JsType.Null or JsType.Undefined ? null : a[0].ToJsString();
+            var restore = Arg(a, 1).Type switch { JsType.Null => null, JsType.Undefined => value, _ => a[1].ToJsString() };
+            if (value is not null) CheckDomText(value, "Form value", checkUtf8: true);
+            if (restore is not null) CheckDomText(restore, "Form state", checkUtf8: true);
+            (state.FormValue, state.FormState) = (value, restore);
+            return JsValue.Undefined;
+        });
+        Method(prototype, "setValidity", 1, (e, a) =>
+        {
+            var state = State(e);
+            var flags = Arg(a, 0).Data as JsObject;
+            var next = flagNames.Where(name => flags?.Get(name).ToBoolean() == true).ToHashSet(StringComparer.Ordinal);
+            var message = next.Count == 0 || Arg(a, 1).Type == JsType.Undefined ? "" : a[1].ToJsString();
+            if (next.Count > 0 && message.Length == 0) throw TypeError("Invalid controls require a message");
+            if (Arg(a, 2).Type is not (JsType.Null or JsType.Undefined))
+            {
+                var anchor = Element(a[2]);
+                INode? parent = ComposedParent(anchor);
+                while (parent is not null && parent != state.Host) parent = ComposedParent(parent);
+                if (parent is null) throw new JsException(Error("NotFoundError", "Anchor is not a descendant of this element"));
+            }
+            CheckDomText(message, "Validation message", checkUtf8: true);
+            (state.Flags, state.ValidationMessage) = (next, message);
+            _page.MarkDirty();
+            return JsValue.Undefined;
+        });
+        foreach (var method in new[] { "checkValidity", "reportValidity" })
+            Method(prototype, method, 0, (e, _) => JsValue.From(ValidateControl(State(e).Host, method == "reportValidity")));
+    }
+
+    internal bool IsFormAssociated(IElement element) => _customElements.TryGetValue(element, out var state) && state.Definition.FormAssociated;
+    internal string? CustomFormValue(IElement element) => _internals.TryGetValue(element, out var state) ? state.FormValue : null;
+
+    internal void ResetCustomControls(IElement form)
+    {
+        foreach (var control in HtmlForms.Controls(form, this).Where(IsFormAssociated).ToArray())
+            InvokeReaction(control, "formResetCallback", []);
     }
 
     private static bool CustomName(string name) => name.Contains('-') && char.IsAsciiLetterLower(name[0]) &&
@@ -150,7 +293,7 @@ internal sealed partial class HtmlScriptHost
         {
             for (var child = node.LastChild; child is not null; child = child.PreviousSibling) stack.Push(child);
             if (node is not IElement element) continue;
-            if (_shadowRoots.TryGetValue(element, out var shadow)) stack.Push(shadow);
+            if (HtmlShadowDom.GetRoot(element) is { } shadow) stack.Push(shadow);
             if (_definitions.ContainsKey(element.LocalName) && element.NamespaceUri == "http://www.w3.org/1999/xhtml" && element.Owner == _page.Document)
                 result.Add(element);
         }
@@ -193,7 +336,9 @@ internal sealed partial class HtmlScriptHost
                     NotifyAttributes(element);
                 }
                 var connected = TreeRoot(element, true) is IDocument;
-                if (!state.Ready || connected == state.Connected) continue;
+                if (!state.Ready) continue;
+                NotifyFormAssociation(element, state);
+                if (connected == state.Connected) continue;
                 state.Connected = connected;
                 InvokeReaction(element, connected ? "connectedCallback" : "disconnectedCallback", []);
             }
@@ -201,9 +346,25 @@ internal sealed partial class HtmlScriptHost
         finally { _reactionDepth--; }
     }
 
+    private void NotifyFormAssociation(IElement element, CustomState state)
+    {
+        if (!state.Definition.FormAssociated) return;
+        var form = HtmlForms.FormOwner(element);
+        if (form != state.Form)
+        {
+            state.Form = form;
+            InvokeReaction(element, "formAssociatedCallback", [Wrap(form)]);
+        }
+        var disabled = HtmlForms.IsDisabled(element);
+        if (disabled == state.Disabled) return;
+        state.Disabled = disabled;
+        InvokeReaction(element, "formDisabledCallback", [JsValue.From(disabled)]);
+    }
+
     private void NotifyAttributes(IElement element)
     {
         if (!_customElements.TryGetValue(element, out var state) || !state.Ready) return;
+        NotifyFormAssociation(element, state);
         foreach (var name in state.Definition.Observed)
         {
             var value = element.GetAttribute(name);

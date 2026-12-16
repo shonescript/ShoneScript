@@ -95,10 +95,15 @@ public sealed class HtmlDocumentComponent : Component
     {
         var hash = new HashCode();
         hash.Add(_page.Title, StringComparer.Ordinal);
-        foreach (var node in _page.Document.All)
+        var pending = new Stack<INode>();
+        if (_page.Document.DocumentElement is { } root) pending.Push(root);
+        while (pending.TryPop(out var current))
         {
+            if (current is IText text) hash.Add(text.Data, StringComparer.Ordinal);
+            if (current is not IElement node) continue;
+            hash.Add(node);
             hash.Add(node.LocalName, StringComparer.Ordinal);
-            hash.Add(node.TextContent, StringComparer.Ordinal);
+            foreach (var child in HtmlShadowDom.Children(node)) pending.Push(child);
             if (node.LocalName == "img") hash.Add(_page.GetPixels(node));
             foreach (var attribute in node.Attributes)
             {
@@ -177,7 +182,7 @@ public sealed class HtmlDocumentComponent : Component
         if (tag is "a" or "button" || result is UiInput)
             result.OnClick = _ => _page.ClickElement(element);
 
-        foreach (var child in element.ChildNodes)
+        foreach (var child in HtmlShadowDom.Children(element))
             result.Children.Add(ProjectNode(child));
         return result;
     }

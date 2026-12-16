@@ -17,6 +17,15 @@ internal sealed partial class HtmlScriptHost
         return root;
     }
 
+    private void CheckShadowAttachment(IElement host)
+    {
+        if (BrowserOptions is not { } options) return;
+        if (_createdNodes >= options.MaximumDocumentNodes) throw BudgetError("Page DOM size limit exceeded");
+        var depth = 0;
+        for (INode? node = host; node is not null; node = ComposedParent(node))
+            if (++depth > options.MaximumDocumentDepth) throw BudgetError("Page DOM depth limit exceeded");
+    }
+
     private void CheckInsert(INode parent, INode child, bool includeRoot = true)
     {
         if (child is IShadowRoot) throw new JsException(Error("HierarchyRequestError", "Cannot insert a shadow root"));
@@ -77,7 +86,7 @@ internal sealed partial class HtmlScriptHost
             if ((long)count + stack.Count + node.ChildNodes.Length + (template?.ChildNodes.Length ?? 0) > sizeLimit)
                 throw BudgetError("Page DOM size limit exceeded");
             foreach (var child in node.ChildNodes) stack.Push((child, depth));
-            if (node is IElement host && _shadowRoots.TryGetValue(host, out var shadow)) stack.Push((shadow, depth));
+            if (node is IElement host && HtmlShadowDom.GetRoot(host) is { } shadow) stack.Push((shadow, depth));
             if (template is not null)
                 foreach (var child in template.ChildNodes) stack.Push((child, depth));
         }

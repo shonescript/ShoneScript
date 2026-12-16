@@ -16,6 +16,8 @@ internal sealed partial class HtmlScriptHost
         BindNavigation();
         if (_projected is null) BindDynamicFunction();
         BindUrl();
+        BindStreams();
+        BindCompressionStreams();
         BindFetch();
         BindScheduling();
         BindCompatibilityApis();

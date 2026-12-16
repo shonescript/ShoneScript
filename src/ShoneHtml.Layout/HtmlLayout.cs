@@ -469,7 +469,7 @@ public sealed partial class HtmlLayout
                     Leave(frame);
                     continue;
                 }
-                frames.Push(frame with { Next = frame.OnlyChild ? null : child.NextSibling });
+                frames.Push(frame with { Next = frame.OnlyChild ? null : HtmlShadowDom.NextSibling(frame.Element, child) });
                 if (child is IText text)
                     frame.Content.AddText(text.Data, frame.Element, frame.Style);
                 else if (child is IElement element && Enter(element, frame.Style, frame.Content, out var childFrame))
@@ -603,7 +603,7 @@ public sealed partial class HtmlLayout
             }
 
             var closed = IsClosedDisclosure(element);
-            var first = closed ? HtmlPage.FirstSummary(element) : element.FirstChild;
+            var first = closed ? HtmlPage.FirstSummary(element) : HtmlShadowDom.FirstChild(element);
             var font = style.Text.FontSize;
             var margin = Resolve(style.Margin, flow.Width, font);
             var padding = Resolve(style.Padding, flow.Width, font);
@@ -1114,7 +1114,7 @@ public sealed partial class HtmlLayout
         {
             List<LayoutChild> children = [];
             var closed = IsClosedDisclosure(element);
-            for (var node = closed ? HtmlPage.FirstSummary(element) : element.FirstChild; node is not null; node = closed ? null : node.NextSibling)
+            for (var node = closed ? HtmlPage.FirstSummary(element) : HtmlShadowDom.FirstChild(element); node is not null; node = closed ? null : HtmlShadowDom.NextSibling(element, node))
             {
                 if (node is IText text && !string.IsNullOrWhiteSpace(text.Data))
                     children.Add(new(element, text.Data, new HtmlStyle(style.Text) { WhiteSpace = style.WhiteSpace, LineHeight = style.LineHeight }, default));

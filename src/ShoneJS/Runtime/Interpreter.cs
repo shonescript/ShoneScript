@@ -105,6 +105,8 @@ public sealed partial class Interpreter
         Builtins.CompatibilityBuiltins.Install(SetGlobal, _objectPrototype);
         InstallIterators();
         Builtins.TypedArrayBuiltins.Install(SetGlobal, _objectPrototype);
+        Builtins.TextCodecBuiltins.Install(SetGlobal, _objectPrototype,
+            GetGlobal("Uint8Array").ObjectValue!.Get("prototype").ObjectValue!);
         foreach (var name in new[] { "Error", "TypeError", "ReferenceError", "RangeError", "SyntaxError", "EvalError", "URIError" })
         {
             var prototype = new JsObject { Prototype = _errorPrototypes.GetValueOrDefault("Error") ?? _objectPrototype };

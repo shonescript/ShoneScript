@@ -57,6 +57,18 @@ internal sealed partial class HtmlScriptHost
         Accessor(template, "content", e => Wrap((Element(e) as IHtmlTemplateElement ?? throw TypeError("Expected a template")).Content));
         Accessor(datalist, "options", e => Element(e) is IHtmlDataListElement list
             ? LiveCollection(list, "options", () => list.Options) : throw TypeError("Expected a datalist"));
+        Method(input, "showPicker", 0, (e, _) =>
+        {
+            var element = Element(e);
+            if (element is not IHtmlInputElement inputElement) throw TypeError("Expected an input element");
+            var type = inputElement.Type.ToLowerInvariant();
+            if (type is not ("date" or "month" or "week" or "time" or "datetime-local" or "color" or "file"))
+                throw new JsException(Error("NotSupportedError", "This input type does not support a picker"));
+            if (!HasTrustedUserActivation)
+                throw new JsException(Error("NotAllowedError", "Input picker requires a user gesture"));
+            ShowInputPicker(type);
+            return JsValue.Undefined;
+        });
         Accessor(input, "list", e =>
         {
             var element = Element(e);
@@ -267,7 +279,11 @@ internal sealed partial class HtmlScriptHost
 
     private bool ValidateControl(IElement element, bool report)
     {
-        if (!WillValidate(element) || ((IValidation)element).Validity.IsValid) return true;
+        if (_internals.TryGetValue(element, out var state))
+        {
+            if (!state.WillValidate || state.Flags.Count == 0) return true;
+        }
+        else if (!WillValidate(element) || ((IValidation)element).Validity.IsValid) return true;
         if (Dispatch(GetWrapper(element), NewEvent("invalid", false, true)) && report) _page.SetFocusedElement(element);
         return false;
     }
@@ -277,7 +293,7 @@ internal sealed partial class HtmlScriptHost
         if (element is not IHtmlFormElement form) throw TypeError("Expected a form");
         var valid = true;
         // AngleSharp's form.Elements overlooks controls in a detached form.
-        foreach (var control in HtmlForms.Controls(form).ToArray())
+        foreach (var control in HtmlForms.Controls(form, this).ToArray())
             if (!ValidateControl(control, report && valid)) valid = false;
         return valid;
     }

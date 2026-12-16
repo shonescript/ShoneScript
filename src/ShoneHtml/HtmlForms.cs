@@ -71,18 +71,22 @@ internal static class HtmlForms
                      string.Equals(enctype, "text/plain", StringComparison.OrdinalIgnoreCase)))
             return null;
 
-        var data = Encode(Entries(form, submitter));
+        var data = Encode(Entries(form, submitter, page.ScriptHost));
         return post ? new(address!, HttpMethod.Post, Encoding.ASCII.GetBytes(data)) :
             new(new UriBuilder(address!) { Query = data }.Uri, HttpMethod.Get, null, data);
     }
 
-    internal static IEnumerable<IElement> Controls(IElement form) =>
-        (form.IsConnected() ? (IParentNode)form.Owner! : form).QuerySelectorAll("input, button, select, textarea")
-            .Where(control => ReferenceEquals(FormOwner(control), form));
-
-    private static IEnumerable<KeyValuePair<string, string>> Entries(IElement form, IElement? submitter)
+    internal static IEnumerable<IElement> Controls(IElement form, HtmlScriptHost? scripts = null)
     {
-        foreach (var control in Controls(form))
+        var scope = (IParentNode?)HtmlShadowDom.Scope(form) ?? (form.IsConnected() ? (IParentNode)form.Owner! : form);
+        foreach (var control in scope.QuerySelectorAll(scripts is null ? "input, button, select, textarea" : "*"))
+            if ((control.LocalName is "input" or "button" or "select" or "textarea" || scripts?.IsFormAssociated(control) == true) &&
+                ReferenceEquals(FormOwner(control), form)) yield return control;
+    }
+
+    private static IEnumerable<KeyValuePair<string, string>> Entries(IElement form, IElement? submitter, HtmlScriptHost? scripts)
+    {
+        foreach (var control in Controls(form, scripts))
         {
             if (IsDisabled(control) || control.Closest("datalist") is not null)
                 continue;
@@ -124,6 +128,7 @@ internal static class HtmlForms
                     yield return new(name, control.GetAttribute("value") ?? "");
                     break;
             }
+            if (scripts?.CustomFormValue(control) is { } custom) yield return new(name, custom);
         }
     }
 

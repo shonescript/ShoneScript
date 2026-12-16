@@ -32,11 +32,6 @@ public static class CompatibilityBuiltins
         DefineOwn(webAssembly, "instantiateStreaming", JsValue.From(new JsFunction(_ => throw JsException.TypeError("WebAssembly is not available"), 1)));
         setGlobal("WebAssembly", JsValue.From(webAssembly));
 
-        var textEncoder = CreateConstructor("TextEncoder", objectPrototype);
-        DefineOwn(textEncoder, "prototype", JsValue.From(new JsObject { Prototype = objectPrototype }));
-        setGlobal("TextEncoder", JsValue.From(textEncoder));
-        setGlobal("TextDecoder", JsValue.From(CreateConstructor("TextDecoder", objectPrototype)));
-
         if (setGlobal is not null)
         {
             // The host exposes a declaration for the newer ArrayBuffer helpers;

@@ -22,6 +22,7 @@ public sealed partial class HtmlPage
             if (node.HasAttribute("disabled")) continue;
             result.Add(new(node.GetAttribute("href"), GetExternalStyle(node) ?? "", false, node.GetAttribute("media")));
         }
+        foreach (var css in HtmlScriptHost.AdoptedStylesheetText(Document)) result.Add(new(null, css, true, null));
         return result;
     }
 

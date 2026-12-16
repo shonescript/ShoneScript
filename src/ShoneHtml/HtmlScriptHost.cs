@@ -27,6 +27,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     private JsEngine _shoneJs => ((HtmlShoneScriptRuntime)_engine).Engine;
     private readonly HtmlTaskQueue _tasks;
     private int _dispatchDepth;
+    private int _trustedUserActivationDepth;
     private bool _checkpointFailed;
     private readonly Action<HtmlScriptError>? _report;
     private readonly HtmlPageOptions _options;
@@ -144,8 +145,17 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
 
     public bool DispatchClick(IElement target) => DispatchEvent(target, "click");
 
-    public bool DispatchEvent(IElement target, string type, bool bubbles = true, bool cancelable = true) =>
-        DispatchHostEvent(GetWrapper(target), NewEvent(type, bubbles, cancelable));
+    public bool DispatchEvent(IElement target, string type, bool bubbles = true, bool cancelable = true, bool trustedUserActivation = false) =>
+        DispatchHostEvent(GetWrapper(target), NewEvent(type, bubbles, cancelable, trustedUserActivation));
+
+    private bool HasTrustedUserActivation => _trustedUserActivationDepth > 0;
+
+    private void ShowInputPicker(string type)
+    {
+        var callback = _page.Browser?.Options.ShowInputPicker;
+        if (callback is null) throw new JsException(Error("NotSupportedError", "Input picker is not available"));
+        callback(type);
+    }
 
     public void DispatchWindowEvent(string type, string? oldUrl = null, string? newUrl = null)
     {

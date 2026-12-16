@@ -239,6 +239,7 @@ public sealed class JsArray : JsObject
 
     public int Length => checked((int)ArrayLength);
     public uint ArrayLength => (uint)GetOwnProperty("length")!.Value!.Value.ToNumber();
+    public event Action? Mutated;
 
     public void Add(JsValue value)
     {
@@ -252,7 +253,11 @@ public sealed class JsArray : JsObject
     public override bool DefineOwnProperty(string key, PropertyDescriptor descriptor)
     {
         if (key == "length")
-            return DefineLength(descriptor);
+        {
+            var changed = DefineLength(descriptor);
+            if (changed) Mutated?.Invoke();
+            return changed;
+        }
         if (!TryArrayIndex(key, out var index))
             return base.DefineOwnProperty(key, descriptor);
 
@@ -265,7 +270,15 @@ public sealed class JsArray : JsObject
             return false;
         if (index >= length)
             base.DefineOwnProperty("length", new PropertyDescriptor { Value = JsValue.From(index + 1d) });
+        Mutated?.Invoke();
         return true;
+    }
+
+    public override bool Delete(string key)
+    {
+        var deleted = base.Delete(key);
+        if (deleted) Mutated?.Invoke();
+        return deleted;
     }
 
     private bool DefineLength(PropertyDescriptor descriptor)

@@ -117,6 +117,32 @@ public static class TypedArrayBuiltins
         return new ViewObject(buffer, length, Kind.Uint8Clamped, viewPrototype);
     }
 
+    /// <summary>Creates a Uint8Array view containing a copy of host-provided bytes.</summary>
+    public static ViewObject CreateBytes(byte[] bytes, JsObject viewPrototype, JsObject bufferPrototype)
+    {
+        ArgumentNullException.ThrowIfNull(bytes);
+        var buffer = new BufferObject(bytes.Length) { Prototype = bufferPrototype };
+        bytes.CopyTo(buffer.Bytes, 0);
+        return new ViewObject(buffer, bytes.Length, Kind.Uint8, viewPrototype);
+    }
+
+    /// <summary>Copies the addressed bytes from an ArrayBuffer or byte typed-array view.</summary>
+    public static byte[] CopyBytes(JsValue value, int maximumLength = int.MaxValue)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(maximumLength);
+        if (value.Data is BufferObject buffer)
+        {
+            if (buffer.ByteLength > maximumLength) throw JsException.RangeError("Byte input exceeds the configured limit");
+            return (byte[])buffer.Bytes.Clone();
+        }
+        if (value.Data is ViewObject view && view.ElementKind is Kind.Uint8 or Kind.Uint8Clamped)
+        {
+            if (view.Length > maximumLength) throw JsException.RangeError("Byte input exceeds the configured limit");
+            return view.Buffer.Bytes.AsSpan(view.ByteOffset, view.Length).ToArray();
+        }
+        throw JsException.TypeError("Expected an ArrayBuffer or byte typed-array view");
+    }
+
     public static JsObject Install(Action<string, JsValue> setGlobal, JsObject objectPrototype)
     {
         var prototypes = new Dictionary<Kind, JsObject>();

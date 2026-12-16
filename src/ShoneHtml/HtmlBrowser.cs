@@ -53,6 +53,8 @@ public sealed class HtmlBrowserOptions
     public Func<AngleSharp.Dom.IElement, HtmlDomRect?>? GetBoundingClientRect { get; init; }
     /// <summary>Optional host computed-style lookup for <c>getComputedStyle</c>.</summary>
     public Func<AngleSharp.Dom.IElement, IReadOnlyDictionary<string, string>?>? GetComputedStyle { get; init; }
+    /// <summary>Optional host input picker callback. Receives only the input type; selected paths are never exposed to page scripts.</summary>
+    public Action<string>? ShowInputPicker { get; init; }
     /// <summary>Optional host frame scheduler used by <c>requestAnimationFrame</c>.</summary>
     public Action<Action>? ScheduleFrame { get; init; }
 }

@@ -7,6 +7,69 @@ namespace ShoneHtml.Tests;
 public sealed class HtmlWebApiTests
 {
     [Fact]
+    public async Task InputShowPickerRequiresTrustedActivationAndDelegatesOnlyInputType()
+    {
+        var errors = new ConcurrentQueue<HtmlScriptError>();
+        var selectedTypes = new List<string>();
+        await using var server = new BrowserHttpFixture(_ => BrowserHttpFixture.Response.Text("""
+            <input id=color type=color><input id=text type=text><button id=pick>Pick</button>
+            <script>
+              const color = document.getElementById('color');
+              const text = document.getElementById('text');
+              const button = document.getElementById('pick');
+              const capture = action => { try { action(); return ''; } catch (error) { return error.name; } };
+              document.title = capture(() => color.showPicker());
+              color.addEventListener('click', () => { color.dataset.synthetic = capture(() => color.showPicker()); });
+              document.title += ':' + capture(() => button.dispatchEvent(new Event('click')));
+              button.addEventListener('click', event => {
+                button.dataset.trusted = String(event.isTrusted);
+                document.title += ':' + capture(() => color.showPicker());
+                document.title += ':' + capture(() => text.showPicker());
+              });
+              color.click();
+            </script>
+            """));
+        using var browser = new HtmlBrowser(new HtmlBrowserOptions
+        {
+            EnableTrustedScripts = true,
+            ShowInputPicker = selectedTypes.Add,
+            ScriptOptions = new() { OnScriptError = errors.Enqueue }
+        });
+        await browser.NavigateAsync(server.Root).WaitAsync(TimeSpan.FromSeconds(8));
+        var page = browser.Page!;
+        Assert.Empty(errors);
+        Assert.Equal("NotAllowedError:", page.Title);
+
+        await page.ActivateAsync(page.Document.GetElementById("pick")!);
+
+        Assert.Empty(errors);
+        Assert.Equal("NotAllowedError:::NotSupportedError", page.Title);
+        Assert.Equal("true", page.Document.GetElementById("pick")!.GetAttribute("data-trusted"));
+        Assert.Equal("NotAllowedError", page.Document.GetElementById("color")!.GetAttribute("data-synthetic"));
+        Assert.Equal(["color"], selectedTypes);
+    }
+
+    [Fact]
+    public async Task InputShowPickerReportsNotSupportedWhenHostPickerIsUnavailable()
+    {
+        await using var server = new BrowserHttpFixture(_ => BrowserHttpFixture.Response.Text("""
+            <input id=color type=color><button id=pick>Pick</button>
+            <script>
+              const input = document.getElementById('color');
+              document.getElementById('pick').onclick = () => {
+                try { input.showPicker(); } catch (error) { document.title = error.name; }
+              };
+            </script>
+            """));
+        using var browser = new HtmlBrowser(new HtmlBrowserOptions { EnableTrustedScripts = true });
+        await browser.NavigateAsync(server.Root).WaitAsync(TimeSpan.FromSeconds(8));
+
+        await browser.Page!.ActivateAsync(browser.Page.Document.GetElementById("pick")!);
+
+        Assert.Equal("NotSupportedError", browser.Page.Title);
+    }
+
+    [Fact]
     public void BrowserDomConstructorsSemanticsAndAbortCombinatorsAreAvailable()
     {
         var errors = new List<HtmlScriptError>();

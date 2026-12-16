@@ -255,6 +255,7 @@ public sealed partial class HtmlPage : IDisposable
     public IReadOnlyList<HtmlResourceFailure> ResourceFailures => _resourceFailures;
     internal string ResourceStatus { get; private set; } = "";
     internal IElement? FocusedElement { get; private set; }
+    internal HtmlScriptHost? ScriptHost => _scripts as HtmlScriptHost;
     /// <summary>Monotonically increasing version published after a DOM or resource change.</summary>
     public long Version { get; private set; }
     /// <summary>Raised on the page owner dispatcher after <see cref="Version"/> changes.</summary>
@@ -279,7 +280,9 @@ public sealed partial class HtmlPage : IDisposable
         options ??= new HtmlPageOptions();
         if (!Enum.IsDefined(options.ScriptEngine)) throw new ArgumentOutOfRangeException(nameof(options.ScriptEngine));
         options.ValidateLimits();
-        var page = new HtmlPage(new HtmlParser().ParseDocument(html), pageOptions: options);
+        var document = new HtmlParser().ParseDocument(html);
+        HtmlShadowDom.ApplyDeclarativeRoots(document);
+        var page = new HtmlPage(document, pageOptions: options);
         if (!options.EnableScripts) return page;
         try
         {
@@ -328,6 +331,7 @@ public sealed partial class HtmlPage : IDisposable
             return parser.ParseDocument(html ? text : "<!doctype html><pre>" + WebUtility.HtmlEncode(text) + "</pre>");
         }, token);
         token.ThrowIfCancellationRequested();
+        HtmlShadowDom.ApplyDeclarativeRoots(document, token);
         ValidateTree(document, options, token);
         var page = new HtmlPage(document, browser, resource.Address, publicScope, renderer, context,
             renderer is null ? default : token, options.ScriptOptions);
@@ -366,6 +370,10 @@ public sealed partial class HtmlPage : IDisposable
                 throw new InvalidDataException("Document exceeds the configured DOM size or depth limit.");
             foreach (var child in item.Node.ChildNodes)
                 nodes.Push((child, item.Depth + 1));
+            if (item.Node is IElement element && HtmlShadowDom.GetRoot(element) is { } shadow)
+                nodes.Push((shadow, item.Depth + 1));
+            if (item.Node is IHtmlTemplateElement template)
+                foreach (var child in template.Content.ChildNodes) nodes.Push((child, item.Depth + 1));
         }
     }
 
@@ -694,8 +702,8 @@ public sealed partial class HtmlPage : IDisposable
         else if (ids.TryGetValue(node, out var id)) renderer.Send(new(kind, id, text, index));
     }
 
-    internal bool DispatchEvent(IElement node, string type, bool bubbles = true, bool cancelable = false) =>
-        _scripts?.DispatchEvent(node, type, bubbles, cancelable) ?? true;
+    internal bool DispatchEvent(IElement node, string type, bool bubbles = true, bool cancelable = false, bool trustedUserActivation = false) =>
+        _scripts?.DispatchEvent(node, type, bubbles, cancelable, trustedUserActivation) ?? true;
 
     internal void SetFocusedElement(IElement? element)
     {
@@ -718,14 +726,17 @@ public sealed partial class HtmlPage : IDisposable
         PublishChanges();
     }
 
-    internal void Click(IElement target) => _ = ActivateAsync(target);
+    internal void Click(IElement target) => _ = Browser is { } browser
+        ? browser.RunAsync(() => ActivateCore(target, trustedUserActivation: false))
+        : ActivateCore(target, trustedUserActivation: false);
 
     internal Task ActivateAsync(IElement target) => Browser is { } browser
-        ? browser.RunAsync(() => ActivateCore(target)) : ActivateCore(target);
+        ? browser.RunAsync(() => ActivateCore(target, trustedUserActivation: true))
+        : ActivateCore(target, trustedUserActivation: true);
 
-    private Task ActivateCore(IElement target)
+    private Task ActivateCore(IElement target, bool trustedUserActivation)
     {
-        if (_disposed || !Document.Contains(target))
+        if (_disposed || target.Owner != Document || !target.IsConnected())
             return Task.CompletedTask;
         if (IsRendererMirror)
         {
@@ -758,7 +769,7 @@ public sealed partial class HtmlPage : IDisposable
                 input.IsChecked = !wasChecked;
         }
 
-        if (!DispatchEvent(target, "click", cancelable: true))
+        if (!DispatchEvent(target, "click", cancelable: true, trustedUserActivation: trustedUserActivation))
         {
             if (checkable is not null)
                 checkable.IsChecked = wasChecked;
@@ -793,7 +804,7 @@ public sealed partial class HtmlPage : IDisposable
             {
                 SetFocusedElement(associated);
                 _executingDefault = true;
-                try { return ActivateCore(associated); }
+                try { return ActivateCore(associated, trustedUserActivation); }
                 finally { _executingDefault = false; }
             }
         }
@@ -858,6 +869,7 @@ public sealed partial class HtmlPage : IDisposable
         if (form is IHtmlFormElement htmlForm && DispatchEvent(form, "reset", cancelable: true))
         {
             htmlForm.Reset();
+            ScriptHost?.ResetCustomControls(form);
             MarkDirty();
             PublishChanges();
         }

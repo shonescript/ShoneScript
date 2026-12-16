@@ -98,6 +98,134 @@ public sealed class HtmlWebComponentsTests
         document.title = [upgraded, log, child.isConnected, root.children.length].join(':');
         """, "true:SyntaxErrorNotSupportedErrorcdcd:false:0");
 
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
+    public void DeclarativeShadowDomExistsBeforeFirstScript(JsEngineEnum engine)
+    {
+        var errors = new List<HtmlScriptError>();
+        using var page = HtmlPage.Parse("<div id='host'><template shadowrootmode='open'><span>ready</span></template></div><script>var host=document.getElementById('host'); document.title=[host.shadowRoot.mode,host.shadowRoot.textContent,host.querySelector('template')===null].join(':');</script>",
+            new() { ScriptEngine = engine, OnScriptError = errors.Add });
+        Assert.Empty(errors);
+        Assert.NotNull(HtmlShadowDom.GetRoot(page.Document.GetElementById("host")!));
+        Assert.Equal("open:ready:true", page.Title);
+    }
+
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
+    public void ConstructedSheetsCanBeAdoptedAndReplaced(JsEngineEnum engine) => Check(engine, """
+        var sheet = new CSSStyleSheet();
+        sheet.replaceSync('#host { width: 31px }');
+        document.adoptedStyleSheets = [sheet];
+        var list = document.adoptedStyleSheets;
+        sheet.replaceSync('#host { width: 47px }');
+        document.title = [list.length, getComputedStyle(document.getElementById('host')).width,
+            document.adoptedStyleSheets[0] === sheet].join(':');
+        """, "1:47px:true");
+
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
+    public void ElementInternalsContributesCustomFormValue(JsEngineEnum engine) => Check(engine, """
+        class Control extends HTMLElement { static get formAssociated() { return true; } }
+        customElements.define('x-control', Control);
+        var form = document.createElement('form'), control = document.createElement('x-control');
+        control.setAttribute('name', 'answer'); form.appendChild(control); document.body.appendChild(form);
+        var internals = control.attachInternals(); internals.setFormValue('custom');
+        document.title = [internals.form === form, internals.checkValidity(), internals.willValidate].join(':');
+        """, "true:true:true");
+
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
+    public void ClosedRootAndFormInternalsParticipateInLifecycle(JsEngineEnum engine)
+    {
+        var errors = new List<HtmlScriptError>();
+        using var page = HtmlPage.Parse("""
+            <form action="https://example.org/submit"><label for="c">Answer</label><input name="first" value="1">
+            <x-control id="c" name="answer"><template shadowrootmode="closed"><span>ready</span></template></x-control>
+            <input name="last" value="2"></form>
+            <script>
+            var log = '', result = [];
+            class Control extends HTMLElement {
+                static get formAssociated() { return true; }
+                formAssociatedCallback(form) { if (form) log += 'a'; }
+                formDisabledCallback(value) { log += value ? 'd' : 'e'; }
+                formResetCallback() { log += 'r'; }
+            }
+            customElements.define('x-control', Control);
+            var control = document.getElementById('c'), i = control.attachInternals(), form = i.form, v = i.validity;
+            result.push(control.shadowRoot === null, i.shadowRoot && i.shadowRoot.textContent, i.labels.length);
+            i.setFormValue('value here', 'restore');
+            i.setValidity({valueMissing:true}, 'required');
+            result.push(v.valueMissing, i.validationMessage, form.checkValidity());
+            control.disabled = true; result.push(i.willValidate, form.checkValidity());
+            control.disabled = false; i.setValidity({}); form.reset(); result.push(v.valid, log);
+            document.title = result.join('|');
+            </script>
+            """, new() { ScriptEngine = engine, OnScriptError = errors.Add });
+        Assert.Empty(errors);
+        Assert.Equal("true|ready|1|true|required|false|false|true|true|ader", page.Title);
+        Assert.Equal("first=1&answer=value+here&last=2", HtmlForms.CreateRequest(page, page.Document.QuerySelector("form")!, null)?.EncodedQuery);
+    }
+
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
+    public void CustomStatesInvalidateStylesAndGuardFormApis(JsEngineEnum engine) => Check(engine, """
+        class Status extends HTMLElement {}
+        customElements.define('x-status', Status);
+        var statusNode = document.createElement('x-status'); document.body.appendChild(statusNode);
+        var sheet = new CSSStyleSheet(); sheet.replaceSync('x-status { width:11px } x-status:state(ready) { width:22px }');
+        document.adoptedStyleSheets = [sheet];
+        var i = statusNode.attachInternals(), s = i.states, style = getComputedStyle(statusNode);
+        var values = [i instanceof ElementInternals, s === i.states, style.width];
+        s.add('ready'); values.push(s.size, s.has('ready'), style.width, s.delete('ready'), style.width);
+        try { i.setFormValue('no'); } catch (e) { values.push(e.name); }
+        try { statusNode.attachInternals(); } catch (e) { values.push(e.name); }
+        document.title = values.join('|');
+        """, "true|true|11px|1|true|22px|true|11px|NotSupportedError|NotSupportedError");
+
+    [Theory]
+    [InlineData(8, 96)]
+    [InlineData(200, 5)]
+    public async Task InitialShadowTreesCountTowardsDocumentLimits(int nodes, int depth)
+    {
+        using var browser = new HtmlBrowser(new HtmlBrowserOptions
+        {
+            ScriptMode = HtmlBrowserScriptMode.Disabled, MaximumDocumentNodes = nodes, MaximumDocumentDepth = depth
+        });
+        await browser.LoadHtmlAsync("<div><template shadowrootmode='closed'><div><span>too deep</span></div><i></i></template></div>");
+        Assert.Null(browser.Page);
+        Assert.Contains("DOM size or depth limit", browser.Status);
+    }
+
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
+    public void NestedDeclarativeRootsUpgradeAndCanOnlyBeClaimedOnce(JsEngineEnum engine)
+    {
+        var errors = new List<HtmlScriptError>();
+        using var page = HtmlPage.Parse("""
+            <div id='host'><template shadowrootmode='open'><x-child><template shadowrootmode='open'><b>ready</b></template></x-child></template></div>
+            <script>
+            var host = document.getElementById('host'), root = host.shadowRoot, log = [];
+            class Child extends HTMLElement {
+                connectedCallback() { log.push(this.shadowRoot.textContent); }
+                disconnectedCallback() { log.push('gone'); }
+            }
+            customElements.define('x-child', Child);
+            try { host.attachShadow({mode:'closed'}); } catch(e) { log.push(e.name); }
+            log.push(host.attachShadow({mode:'open'}) === root, root.children.length);
+            try { host.attachShadow({mode:'open'}); } catch(e) { log.push(e.name); }
+            document.title = log.join('|');
+            </script>
+            """, new() { ScriptEngine = engine, OnScriptError = errors.Add });
+        Assert.Empty(errors);
+        Assert.Equal("ready|NotSupportedError|gone|true|0|NotSupportedError", page.Title);
+    }
+
     [Fact]
     public void NativeSubclassConstructorReceivesTheUpgradedNodeInV8() => Check(JsEngineEnum.ClearScriptV8, """
         class Counter extends HTMLElement {

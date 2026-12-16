@@ -24,6 +24,7 @@ internal sealed partial class HtmlScriptHost
         Accessor(_eventPrototype, "currentTarget", e => Event(e).Current);
         Accessor(_eventPrototype, "bubbles", e => JsValue.From(Event(e).Bubbles));
         Accessor(_eventPrototype, "cancelable", e => JsValue.From(Event(e).Cancelable));
+        Accessor(_eventPrototype, "isTrusted", e => JsValue.From(Event(e).TrustedUserActivation));
         Accessor(_eventPrototype, "defaultPrevented", e => JsValue.From(Event(e).Prevented));
         Accessor(_eventPrototype, "eventPhase", e => JsValue.From((double)Event(e).Phase));
         Method(_eventPrototype, "preventDefault", 0, (e, _) =>
@@ -153,7 +154,8 @@ internal sealed partial class HtmlScriptHost
     private static string RequiredEventType(JsValue[] args) => args.Length != 0 ? args[0].ToJsString() : throw TypeError("Expected an event type");
     private sealed class StandaloneEventTarget : JsObject;
 
-    private DomEvent NewEvent(string type, bool bubbles, bool cancelable) => new(type, bubbles, cancelable) { Prototype = _eventPrototype };
+    private DomEvent NewEvent(string type, bool bubbles, bool cancelable, bool trustedUserActivation = false) =>
+        new(type, bubbles, cancelable) { Prototype = _eventPrototype, TrustedUserActivation = trustedUserActivation };
     private static DomEvent Event(JsValue value) => value.Data as DomEvent ?? throw TypeError("Expected an Event");
     private static bool Option(JsValue options, string name) => options.Data is JsObject obj && obj.Get(name).ToBoolean();
 
@@ -188,6 +190,7 @@ internal sealed partial class HtmlScriptHost
         evt.Target = JsValue.From(target);
         evt.Dispatching = true;
         _dispatchDepth++;
+        if (evt.TrustedUserActivation) _trustedUserActivationDepth++;
         try
         {
             for (var i = path.Count - 1; i > 0 && !evt.Stopped; i--)
@@ -206,6 +209,7 @@ internal sealed partial class HtmlScriptHost
         finally
         {
             _dispatchDepth--;
+            if (evt.TrustedUserActivation) _trustedUserActivationDepth--;
             evt.Current = JsValue.Null;
             evt.Phase = 0;
             evt.Passive = evt.Stopped = evt.Immediate = evt.Dispatching = false;
@@ -284,6 +288,6 @@ internal sealed partial class HtmlScriptHost
         public JsValue Target = JsValue.Null;
         public JsValue Current = JsValue.Null;
         public int Phase;
-        public bool Dispatching, Stopped, Immediate, Prevented, Passive;
+        public bool Dispatching, Stopped, Immediate, Prevented, Passive, TrustedUserActivation;
     }
 }

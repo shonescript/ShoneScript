@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Text;
 using ShoneJs.Runtime;
+using ShoneJs.Runtime.Builtins;
 
 namespace ShoneHtml;
 
@@ -59,16 +60,18 @@ internal sealed partial class HtmlScriptHost
         BindBody(_responsePrototype);
         Constructor("Response", 0, a =>
         {
-            var data = ReadBody(Arg(a, 0));
+            var input = Arg(a, 0);
+            var data = ReadBody(input);
+            var bytes = input.Data is TypedArrayBuiltins.ViewObject or TypedArrayBuiltins.BufferObject ? ReadChunkBytes(input) : data.Text is null ? null : Encoding.UTF8.GetBytes(data.Text);
             var init = Arg(a, 1).Data as JsObject;
             var status = (int)(init?.Get("status") is { Type: not JsType.Undefined } value ? value.ToNumber() : 200);
             if (status is < 200 or > 599) throw new JsException(Error("RangeError", "Invalid response status"));
-            if (data.Text is not null && status is 204 or 205 or 304) throw TypeError("Response status cannot have a body");
+            if (bytes is not null && status is 204 or 205 or 304) throw TypeError("Response status cannot have a body");
             var statusText = init?.Get("statusText") is { Type: not JsType.Undefined } text ? text.ToJsString() : "";
             if (statusText.IndexOfAny(['\r', '\n', '\0']) >= 0) throw TypeError("Invalid HTTP status text");
             var headers = CreateHeaders(init?.Get("headers") ?? JsValue.Undefined);
             if (data.Type is { } media) headers.Fields.TryAdd("content-type", media);
-            return JsValue.From(new ResponseObject(data.Text, headers, "", status, statusText, false, "default") { Prototype = _responsePrototype });
+            return JsValue.From(new ResponseObject(bytes, headers, "", status, statusText, false, "default") { Prototype = _responsePrototype });
         }, _responsePrototype);
 
         Global("fetch", 1, (receiver, args) =>
@@ -124,8 +127,10 @@ internal sealed partial class HtmlScriptHost
     {
         Accessor(prototype, "headers", e => JsValue.From(AsBody(e).Headers));
         Accessor(prototype, "bodyUsed", e => JsValue.From(AsBody(e).Used));
-        Method(prototype, "text", 0, (e, _) => Consume(AsBody(e), json: false));
-        Method(prototype, "json", 0, (e, _) => Consume(AsBody(e), json: true));
+        Accessor(prototype, "body", e => BodyStream(AsBody(e)));
+        Method(prototype, "arrayBuffer", 0, (e, _) => Consume(AsBody(e), "buffer"));
+        Method(prototype, "text", 0, (e, _) => Consume(AsBody(e), "text"));
+        Method(prototype, "json", 0, (e, _) => Consume(AsBody(e), "json"));
         Method(prototype, "clone", 0, (e, _) =>
         {
             var body = AsBody(e);
@@ -134,17 +139,65 @@ internal sealed partial class HtmlScriptHost
         });
     }
 
-    private JsValue Consume(BodyObject body, bool json)
+    private JsValue Consume(BodyObject body, string kind)
     {
         var promise = _engine.CreatePromise(out var resolve, out var reject);
-        if (body.Used) reject(Error("TypeError", "Body has already been consumed"));
+        if (body.Used || body is ResponseObject { BodyStream.Locked: true }) reject(Error("TypeError", "Body has already been consumed"));
         else
         {
-            if (body.Text is not null) body.Used = true;
-            try { resolve(json ? Json("parse", JsValue.From(body.Text ?? "")) : JsValue.From(body.Text ?? "")); }
+            body.Used = true;
+            if (body is ResponseObject { BodyStream: { } stream }) stream.Controller.Error(Error("TypeError", "Body has already been consumed"));
+            try
+            {
+                var bytes = body.Bytes ?? [];
+                var value = kind switch
+                {
+                    "buffer" => CreateArrayBuffer(bytes),
+                    "json" => Json("parse", JsValue.From(Encoding.UTF8.GetString(bytes))),
+                    _ => JsValue.From(Encoding.UTF8.GetString(bytes))
+                };
+                resolve(value);
+            }
             catch (JsException error) { reject(error.Value); }
         }
         return promise;
+    }
+
+    private JsValue BodyStream(BodyObject body)
+    {
+        if (body is RequestObject) return JsValue.Null;
+        var response = (ResponseObject)body;
+        if (response.Bytes is null) return JsValue.Null;
+        if (response.BodyStream is not null) return JsValue.From(response.BodyStream);
+        var source = NewObject();
+        var emitted = false;
+        source.DefineOwnProperty("pull", PropertyDescriptor.Data(JsValue.From(new JsFunction((_, a) =>
+        {
+            var controller = (ReadableControllerObject)Arg(a, 0).Data!;
+            if (!emitted)
+            {
+                emitted = true;
+                if (body.Used) { controller.Error(Error("TypeError", "Body has already been consumed")); return JsValue.Undefined; }
+                body.Used = true;
+                if (body.Bytes is { Length: > 0 } bytes) controller.Enqueue(CreateUint8Array(bytes));
+                controller.Close();
+            }
+            return JsValue.Undefined;
+        }, 1))));
+        response.BodyStream = NewReadable(JsValue.From(source));
+        return JsValue.From(response.BodyStream);
+    }
+
+    private JsValue CreateArrayBuffer(byte[] bytes)
+    {
+        var values = new JsArray();
+        for (var i = 0; i < bytes.Length; i++) values.DefineOwnProperty(i.ToString(CultureInfo.InvariantCulture), PropertyDescriptor.Data(JsValue.From((double)bytes[i]), enumerable: true));
+        var temp = "__shoneResponseBuffer" + Guid.NewGuid().ToString("N");
+        _engine.SetGlobal(temp, JsValue.From(values));
+        _engine.Execute("response-array-buffer", $"globalThis.{temp}=new Uint8Array(globalThis.{temp}).buffer;");
+        var result = _engine.GetGlobal(temp);
+        _engine.SetGlobal(temp, JsValue.Undefined);
+        return result;
     }
 
     private static void ValidateRendererFetch(RequestObject request, Dictionary<string, string> headers)
@@ -197,7 +250,7 @@ internal sealed partial class HtmlScriptHost
             }
             var exposed = enforceCors && response.Headers.TryGetValue("Access-Control-Expose-Headers", out var names)
                 ? names.Split(',').Select(n => n.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase) : null;
-            var data = opaque || request.Method == "HEAD" || (int)response.Status is 204 or 205 or 304 ? null : response.DecodeUtf8();
+            var data = opaque || request.Method == "HEAD" || (int)response.Status is 204 or 205 or 304 ? null : response.Bytes.ToArray();
             Post(() =>
             {
                 var outputHeaders = new HeadersObject { Prototype = _headersPrototype, Immutable = true };
@@ -334,6 +387,7 @@ internal sealed partial class HtmlScriptHost
     private abstract class BodyObject(string? text, HeadersObject headers) : JsObject
     {
         public string? Text { get; } = text;
+        public virtual byte[]? Bytes { get; init; } = text is null ? null : Encoding.UTF8.GetBytes(text);
         public HeadersObject Headers { get; } = headers;
         public bool Used;
     }
@@ -345,8 +399,11 @@ internal sealed partial class HtmlScriptHost
         public string Redirect { get; } = redirect;
         public AbortSignal Signal { get; } = signal;
     }
-    private sealed class ResponseObject(string? text, HeadersObject headers, string url, int status, string statusText, bool redirected, string type) : BodyObject(text, headers)
+    private sealed class ResponseObject(byte[]? bytes, HeadersObject headers, string url, int status, string statusText, bool redirected, string type) : BodyObject(null, headers)
     {
+        public override byte[]? Bytes { get; init; } = bytes;
+        public new string? Text => Bytes is null ? null : Encoding.UTF8.GetString(Bytes);
+        public ReadableStreamObject? BodyStream;
         public string Url { get; } = url;
         public int Status { get; } = status;
         public string StatusText { get; } = statusText;
@@ -356,7 +413,7 @@ internal sealed partial class HtmlScriptHost
         {
             var copy = new HeadersObject { Prototype = Headers.Prototype, Immutable = Headers.Immutable };
             foreach (var (name, value) in Headers.Fields) copy.Fields.Add(name, value);
-            return new ResponseObject(Text, copy, Url, Status, StatusText, Redirected, Type) { Prototype = Prototype };
+            return new ResponseObject(Bytes?.ToArray(), copy, Url, Status, StatusText, Redirected, Type) { Prototype = Prototype };
         }
     }
     private sealed class AbortController(AbortSignal signal) : JsObject { public AbortSignal Signal { get; } = signal; }

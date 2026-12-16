@@ -136,6 +136,7 @@ internal sealed partial class HtmlStyles
     private readonly Dictionary<Rule, Dictionary<(IElement Element, int Part), bool>> _matches = new(ReferenceEqualityComparer.Instance);
     private readonly Stack<(IElement Element, int Part, bool Expanded)> _selectorStack = new();
     private List<(string Text, string Media)> _sources = [];
+    private readonly Dictionary<IShadowRoot, HtmlStyles> _shadowStyles = new(ReferenceEqualityComparer.Instance);
     private double _width;
     private double _height;
     private IElement? _focused;
@@ -155,6 +156,7 @@ internal sealed partial class HtmlStyles
 
     internal void EndLayout()
     {
+        foreach (var scoped in _shadowStyles.Values) scoped.EndLayout();
         _matching.Clear();
         _matches.Clear();
         _selectorStack.Clear();
@@ -164,19 +166,56 @@ internal sealed partial class HtmlStyles
 
     internal void Update(IDocument document, Func<IElement, string?>? externalStyleSheet)
     {
-        List<(string Text, string Media)> sources = [];
-        for (var node = document.FirstChild; node is not null; node = NextNode(node, document))
+        _shadowStyles.Clear();
+        // Equal sheet sequences share a rule index. Match caches key on actual DOM nodes,
+        // so one constructed sheet adopted by many roots need not be parsed per component.
+        var indexes = new Dictionary<List<(string Text, string Media)>, HtmlStyles>(new SourceComparer());
+        var pending = new Stack<INode>();
+        pending.Push(document);
+        while (pending.TryPop(out var scope))
         {
-            if (node is not IElement element) continue;
-            var text = element.LocalName switch
+            List<(string Text, string Media)> sources = [];
+            for (var node = scope.FirstChild; node is not null; node = NextNode(node, scope))
             {
-                "style" => SheetText(element),
-                "link" when IsStyleSheet(element) => externalStyleSheet?.Invoke(element),
-                _ => null
-            };
-            if (text is not null) sources.Add((text, element.GetAttribute("media") ?? ""));
+                if (node is not IElement element) continue;
+                if (HtmlShadowDom.GetRoot(element) is { } shadow) pending.Push(shadow);
+                var text = element.LocalName switch
+                {
+                    "style" => SheetText(element),
+                    "link" when IsStyleSheet(element) => externalStyleSheet?.Invoke(element),
+                    _ => null
+                };
+                if (text is not null) sources.Add((text, element.GetAttribute("media") ?? ""));
+            }
+            foreach (var css in HtmlScriptHost.AdoptedStylesheetText(scope)) sources.Add((css, ""));
+            if (scope is IShadowRoot root)
+            {
+                if (!indexes.TryGetValue(sources, out var scoped))
+                {
+                    scoped = new HtmlStyles();
+                    scoped.UpdateRules(sources);
+                    indexes.Add(sources, scoped);
+                }
+                _shadowStyles.Add(root, scoped);
+            }
+            else UpdateRules(sources);
         }
+    }
 
+    private sealed class SourceComparer : IEqualityComparer<List<(string Text, string Media)>>
+    {
+        public bool Equals(List<(string, string)>? x, List<(string, string)>? y) =>
+            ReferenceEquals(x, y) || x is not null && y is not null && x.SequenceEqual(y);
+        public int GetHashCode(List<(string, string)> sources)
+        {
+            var hash = new HashCode();
+            foreach (var source in sources) hash.Add(source);
+            return hash.ToHashCode();
+        }
+    }
+
+    private void UpdateRules(List<(string Text, string Media)> sources)
+    {
         if (sources.SequenceEqual(_sources))
             return;
 
@@ -194,7 +233,7 @@ internal sealed partial class HtmlStyles
             !rel.Contains("alternate", StringComparer.OrdinalIgnoreCase);
     }
 
-    private static INode? NextNode(INode node, IDocument root)
+    private static INode? NextNode(INode node, INode root)
     {
         if (node.FirstChild is { } child)
             return child;
@@ -208,6 +247,12 @@ internal sealed partial class HtmlStyles
 
     internal HtmlStyle Compute(IElement element, in HtmlStyle parent, double rootFont, Dictionary<string, string>? values = null, bool forPaint = true, string? pseudo = null)
     {
+        if (_shadowStyles.Count != 0 && HtmlShadowDom.Scope(element) is { } root && _shadowStyles.TryGetValue(root, out var scoped))
+        {
+            // Match in the node's own tree, but inherit through the composed parent.
+            scoped.BeginLayout(_width, _height, _focused, _hovered, _active, _dark);
+            return scoped.Compute(element, parent, rootFont, values, forPaint, pseudo);
+        }
         var parentStyle = parent;
         if (parentStyle.UnpaintedTextColor is { } inheritedColor)
             parentStyle.Text = parentStyle.Text with { Color = inheritedColor };
@@ -334,12 +379,12 @@ internal sealed partial class HtmlStyles
     internal HtmlStyle ComputeInherited(IElement element, double rootFont, Dictionary<string, string>? values, out double actualRootFont)
     {
         List<IElement> ancestors = [];
-        for (var parent = element.ParentElement; parent is not null; parent = parent.ParentElement) ancestors.Add(parent);
+        for (var parent = HtmlShadowDom.StyleParent(element); parent is not null; parent = HtmlShadowDom.StyleParent(parent)) ancestors.Add(parent);
         var style = new HtmlStyle(HtmlTextStyle.Default);
         for (var i = ancestors.Count - 1; i >= 0; i--)
         {
             style = Compute(ancestors[i], style, rootFont, forPaint: false);
-            if (ancestors[i].ParentElement is null) rootFont = style.Text.FontSize;
+            if (i == ancestors.Count - 1) rootFont = style.Text.FontSize;
         }
         var result = Compute(element, style, rootFont, values, forPaint: false);
         actualRootFont = ancestors.Count == 0 ? result.Text.FontSize : rootFont;
@@ -406,6 +451,7 @@ internal sealed partial class HtmlStyles
         "active" => Contains(element, _active),
         "link" or "any-link" => element.LocalName is "a" or "area" && element.HasAttribute("href"),
         "root" => element.Parent is IDocument,
+        _ when pseudo.StartsWith("state(", StringComparison.Ordinal) => HtmlScriptHost.HasCustomState(element, pseudo[6..^1]),
         "first-child" => element.PreviousElementSibling is null,
         "last-child" => element.NextElementSibling is null,
         "only-child" => element.PreviousElementSibling is null && element.NextElementSibling is null,
@@ -2145,6 +2191,15 @@ internal sealed partial class HtmlStyles
                 if (name is null) return false;
                 if (prefix == '#') (ids ??= []).Add(name);
                 else if (prefix == '.') (classes ??= []).Add(name);
+                else if (name.Equals("state", StringComparison.OrdinalIgnoreCase) && text.StartsWith("("))
+                {
+                    text = text[1..].TrimStart();
+                    var state = ReadName(ref text);
+                    text = text.TrimStart();
+                    if (state is null || !text.StartsWith(")")) return false;
+                    text = text[1..];
+                    (pseudos ??= []).Add($"state({state})");
+                }
                 else (pseudos ??= []).Add(name.ToLowerInvariant());
             }
             compound = new(tag, ids?.ToArray() ?? [], classes?.ToArray() ?? [], attributes?.ToArray() ?? [], pseudos?.ToArray() ?? []);

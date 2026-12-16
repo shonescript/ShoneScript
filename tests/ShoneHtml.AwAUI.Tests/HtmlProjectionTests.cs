@@ -23,6 +23,32 @@ public sealed class HtmlProjectionTests
     }
 
     [Fact]
+    public void ProjectsClosedShadowTreeWithAssignedAndFallbackSlots()
+    {
+        using var page = HtmlPage.Parse("""
+            <div id="host"><template shadowrootmode="closed"><div id="inside"><slot name="title"><b id="unused">fallback</b></slot><slot><i id="fallback">fallback</i></slot></div></template><span id="shown" slot="title">hello</span><span id="hidden" slot="other">hidden</span></div>
+            <script>var sheet = new CSSStyleSheet(); sheet.replaceSync('#shown { color: teal }'); document.adoptedStyleSheets = [sheet];</script>
+            """);
+        var pipeline = new RenderPipeline(new TestTextEngine());
+        pipeline.SetViewport(new Size(240, 100), 1);
+        var root = new UIRoot { Pipeline = pipeline };
+        root.Mount(new HtmlDocumentComponent(page));
+        try
+        {
+            var ids = Descendants(root.RootElement).Select(element => element.Id).ToArray();
+            Assert.Contains("inside", ids);
+            Assert.Contains("shown", ids);
+            Assert.Contains("fallback", ids);
+            Assert.DoesNotContain("unused", ids);
+            Assert.DoesNotContain("hidden", ids);
+            Assert.Contains("#shown { color: teal }", HtmlCssBridge.BuildCssText(page));
+            Assert.Null(page.Document.GetElementById("inside"));
+            Assert.NotNull(page.Document.GetElementById("hidden"));
+        }
+        finally { root.Unmount(); }
+    }
+
+    [Fact]
     public void ProjectsDecodedPixelsIntoAwAuiImage()
     {
         const string encoded = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=";
