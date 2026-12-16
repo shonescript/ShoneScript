@@ -190,6 +190,15 @@ public sealed class HtmlBrowserView : Component
 
     private void OnBrowserChanged()
     {
-        if (!_disposed) Invalidate();
+        if (_disposed) return;
+        // Navigation publishes the new page before running its inline scripts. Install
+        // its lazy layout provider now, rather than waiting for the next UI frame.
+        if (UseLayoutSurface && Browser?.Page is { } page && _layoutSurface is { } previous &&
+            !ReferenceEquals(previous.Page, page))
+        {
+            _layoutSurface = new HtmlAwAUILayoutSurface(page) { EnableSameOriginFrames = EnableSameOriginFrames };
+            _layoutSurface.UseMeasurementContext(previous);
+        }
+        Invalidate();
     }
 }

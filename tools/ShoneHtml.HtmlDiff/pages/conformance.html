@@ -955,6 +955,8 @@
     } catch (e) { return null; }
   }
 
+  // 两端都在变更 DOM、绘制画布和定时器触发后采样，避免只比较初始空白画布。
+  function collect() {
   // ---- 1. 通用探针：位置 / 实测样式 / 文本 ----
   var probes = [];
   try { probes = document.querySelectorAll("[data-probe]"); } catch (e) { report.errors.push("querySelectorAll: " + e.message); }  for (var i = 0; i < probes.length; i++) {
@@ -1096,6 +1098,9 @@
     scrollTo: can(function () { return typeof window.scrollTo === "function"; }),
     dataset: can(function () { var d = document.createElement("div"); d.dataset.k = "v"; return d.getAttribute("data-k") === "v"; })
   };
+
+  publish();
+  }
 
   // ===================== 用例自身的动态行为 =====================
   function $(id) { try { return document.getElementById(id); } catch (e) { return null; } }
@@ -1280,6 +1285,10 @@
     }
   } catch (e) { report.errors.push("canvas-composite:" + (e && e.message ? e.message : e)); }
 
+  if (typeof setTimeout === "function") setTimeout(collect, 100);
+  else collect();
+
+  function publish() {
   // 输出：JSON 写入 #report 的文本，两个引擎读取同一份结果
   try {
     var node = $("report");
@@ -1296,6 +1305,7 @@
     var source = $("report");
     if (mirror && source) mirror.textContent = encodeURIComponent(source.textContent);
   } catch (e) { }
+  }
 })();
 </script>
 </body>

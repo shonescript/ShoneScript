@@ -16,28 +16,41 @@ public readonly record struct HtmlTextStyle(string? FontFamily, double FontSize,
 
 internal enum HtmlDisplay { Inline, Block, InlineBlock, None, Flex, InlineFlex, Grid, InlineGrid }
 internal enum HtmlBorderStyle { None, Solid, Dashed, Dotted, Double, Groove, Ridge, Inset, Outset }
-internal enum HtmlPosition { Static, Relative, Absolute, Fixed }
+internal enum HtmlPosition { Static, Relative, Absolute, Fixed, Sticky }
+internal enum HtmlFloat { None, Left, Right }
+internal enum HtmlClear { None, Left, Right, Both }
+internal enum HtmlVerticalAlign { Baseline, Middle, Top, Bottom, TextTop, TextBottom, Sub, Super, Length }
 public enum HtmlOverflow { Visible, Hidden, Clip, Auto, Scroll }
 internal enum HtmlAlign { Normal, Start, Center, End, Stretch, SpaceBetween, SpaceAround, SpaceEvenly }
 internal readonly record struct CssTrack(CssLength? Length, double Fraction = 0, CssLength? Minimum = null);
 internal enum HtmlWhiteSpace { Normal, NoWrap, Pre, PreWrap }
 internal enum CssUnit { Pixels, Em, Rem, Percent, Auto }
 
-internal readonly record struct CssLength(double Value, CssUnit Unit = CssUnit.Pixels)
+internal readonly record struct CssLength(double Value, CssUnit Unit = CssUnit.Pixels, float PixelOffset = 0, float EmOffset = 0, float RemOffset = 0)
 {
-    internal double Resolve(double width, double font, double rootFont) => Math.Clamp(Unit switch
+    internal double Resolve(double width, double font, double rootFont) => Math.Clamp(PixelOffset + EmOffset * font + RemOffset * rootFont + (Unit switch
     {
         CssUnit.Em => Value * font,
         CssUnit.Rem => Value * rootFont,
         CssUnit.Percent => Value * width / 100,
         CssUnit.Auto => 0,
         _ => Value
-    }, -1_000_000, 1_000_000);
+    }), -1_000_000, 1_000_000);
 }
 
 internal readonly record struct CssEdges(CssLength Top, CssLength Right, CssLength Bottom, CssLength Left)
 {
     internal CssEdges(CssLength all) : this(all, all, all, all) { }
+}
+
+internal readonly record struct CssSides<T>(T Top, T Right, T Bottom, T Left)
+{
+    internal CssSides(T all) : this(all, all, all, all) { }
+    internal CssSides<T> Set(ReadOnlySpan<char> side, T value) => side switch
+    {
+        "top" => this with { Top = value }, "right" => this with { Right = value },
+        "bottom" => this with { Bottom = value }, "left" => this with { Left = value }, _ => new(value)
+    };
 }
 
 internal record struct HtmlStyle(HtmlTextStyle Text)
@@ -54,6 +67,21 @@ internal record struct HtmlStyle(HtmlTextStyle Text)
     internal CssLength? MaxHeight;
     internal CssLength? Top, Right, Bottom, Left;
     internal HtmlPosition Position;
+    internal HtmlFloat Float;
+    internal HtmlClear Clear;
+    internal double? AspectRatio;
+    internal string? Transform, TransformOrigin;
+    internal string ObjectFit = "fill";
+    internal string? BackgroundImage, BackgroundSize, BackgroundPosition, BackgroundRepeat;
+    internal bool Ellipsis;
+    internal HtmlVerticalAlign VerticalAlign;
+    internal CssLength VerticalAlignOffset;
+    internal string TextAlign = "start", TextDecorationLine = "none", TextTransform = "none", ListStyleType = "disc";
+    internal CssLength TextIndent, LetterSpacing, WordSpacing;
+    internal int ColumnCount;
+    internal int FontWeight = Text.Bold ? 700 : 400;
+    internal string? FontFamilyList = Text.FontFamily;
+    internal IReadOnlyDictionary<string, string>? Variables;
     internal HtmlOverflow OverflowX, OverflowY;
     internal int? ZIndex;
     internal CssLength RowGap, ColumnGap;
@@ -66,15 +94,29 @@ internal record struct HtmlStyle(HtmlTextStyle Text)
     internal CssTrack[]? GridColumns, GridRows;
     internal int GridColumn, GridRow, GridColumnSpan = 1, GridRowSpan = 1;
     internal CssLength? LineHeight;
-    internal bool BorderBox;
+    internal bool BorderBox, BorderCollapse, CaptionBottom;
+    internal CssLength BorderSpacingX, BorderSpacingY;
     internal Color? Background;
-    internal Color? BorderColor;
-    internal CssLength BorderWidth = new(3);
-    internal HtmlBorderStyle BorderStyle = HtmlBorderStyle.Solid;
+    internal CssSides<Color?> BorderColors;
+    internal CssSides<HtmlBorderStyle> BorderStyles;
+    internal CssEdges SpecifiedBorderWidths = new(new CssLength(3));
+    internal readonly CssEdges BorderWidths => new(
+        BorderStyles.Top == HtmlBorderStyle.None ? default : SpecifiedBorderWidths.Top,
+        BorderStyles.Right == HtmlBorderStyle.None ? default : SpecifiedBorderWidths.Right,
+        BorderStyles.Bottom == HtmlBorderStyle.None ? default : SpecifiedBorderWidths.Bottom,
+        BorderStyles.Left == HtmlBorderStyle.None ? default : SpecifiedBorderWidths.Left);
+    internal readonly bool HasBorder => BorderStyles != default;
+    internal readonly HtmlBorderStyle BorderStyle => BorderStyles.Top != HtmlBorderStyle.None ? BorderStyles.Top :
+        BorderStyles.Right != HtmlBorderStyle.None ? BorderStyles.Right : BorderStyles.Bottom != HtmlBorderStyle.None ? BorderStyles.Bottom : BorderStyles.Left;
+    internal readonly CssLength BorderWidth => BorderStyles.Top != HtmlBorderStyle.None ? BorderWidths.Top :
+        BorderStyles.Right != HtmlBorderStyle.None ? BorderWidths.Right : BorderStyles.Bottom != HtmlBorderStyle.None ? BorderWidths.Bottom : BorderWidths.Left;
+    internal readonly Color? BorderColor => BorderStyles.Top != HtmlBorderStyle.None ? BorderColors.Top :
+        BorderStyles.Right != HtmlBorderStyle.None ? BorderColors.Right : BorderStyles.Bottom != HtmlBorderStyle.None ? BorderColors.Bottom : BorderColors.Left;
     internal CssLength? BorderRadius;
     internal double Opacity = 1;
     internal bool Visible = true;
-    internal bool HasBorder;
+    internal bool UnitlessLineHeight;
+    internal Color? UnpaintedTextColor;
 }
 
 internal sealed partial class HtmlStyles
@@ -155,9 +197,11 @@ internal sealed partial class HtmlStyles
         return null;
     }
 
-    internal HtmlStyle Compute(IElement element, in HtmlStyle parent, double rootFont, Dictionary<string, string>? values = null)
+    internal HtmlStyle Compute(IElement element, in HtmlStyle parent, double rootFont, Dictionary<string, string>? values = null, bool forPaint = true)
     {
         var parentStyle = parent;
+        if (parentStyle.UnpaintedTextColor is { } inheritedColor)
+            parentStyle.Text = parentStyle.Text with { Color = inheritedColor };
         var style = DefaultStyle(element, parentStyle, _dark);
         if (_rules.Count > 0)
         {
@@ -173,28 +217,52 @@ internal sealed partial class HtmlStyles
 
         var inlineText = element.GetAttribute("style");
         Declaration[] inline = string.IsNullOrEmpty(inlineText) ? [] : ReadDeclarations(StripComments(inlineText).AsSpan());
-        ApplyRules(false);
-        ApplyRules(true);
+        Dictionary<string, string>? localVariables = null;
+        ApplyRules(false, true);
+        ApplyRules(true, true);
+        if (localVariables is not null) style.Variables = ResolveVariables(localVariables, parentStyle.Variables);
+        if (values is not null && style.Variables is not null)
+            foreach (var pair in style.Variables) values[pair.Key] = pair.Value;
+        ApplyRules(false, false);
+        ApplyRules(true, false);
+        // Only unitless numbers are inherited as multipliers. Relative lengths compute
+        // against the final font size here, irrespective of declaration order.
+        var font = style.Text.FontSize;
+        if (!style.UnitlessLineHeight && style.LineHeight is { } height)
+            style.LineHeight = new(height.Resolve(font, font, rootFont));
+        style.LetterSpacing = ResolveFontUnits(style.LetterSpacing);
+        style.WordSpacing = ResolveFontUnits(style.WordSpacing);
+        style.TextIndent = ResolveFontUnits(style.TextIndent);
+        style.BorderSpacingX = ResolveFontUnits(style.BorderSpacingX);
+        style.BorderSpacingY = ResolveFontUnits(style.BorderSpacingY);
+        CssLength ResolveFontUnits(CssLength length) => length.Unit is CssUnit.Em or CssUnit.Rem ? new(length.Resolve(0, font, rootFont)) : length;
         _matching.Clear();
         var (overflowX, overflowY) = (style.OverflowX, style.OverflowY);
         style.OverflowX = ComputeOverflow(overflowX, overflowY);
         style.OverflowY = ComputeOverflow(overflowY, overflowX);
         if (element.LocalName is "head" or "script" or "style" or "template" or "link" ||
             element is IHtmlInputElement { Type: "hidden" }) style.Display = HtmlDisplay.None;
+        if (!forPaint) return style;
+        style.Opacity *= parentStyle.Opacity;
+        if (!style.Visible || style.Opacity < 1) style.UnpaintedTextColor = style.Text.Color;
         if (style.Opacity < 1)
         {
             style.Background = style.Background is { } background ? background with { A = ScaleAlpha(background.A, style.Opacity) } : null;
-            style.BorderColor = style.BorderColor is { } border ? border with { A = ScaleAlpha(border.A, style.Opacity) } : null;
             style.Text = style.Text with { Color = style.Text.Color with { A = ScaleAlpha(style.Text.Color.A, style.Opacity) } };
         }
         if (!style.Visible)
         {
             style.Background = null;
-            style.BorderColor = style.BorderColor is { } border ? border with { A = 0 } : null;
             style.Text = style.Text with { Color = style.Text.Color with { A = 0 } };
+        }
+        if (style.HasBorder && (!style.Visible || style.Opacity < 1))
+        {
+            var colors = style.BorderColors;
+            style.BorderColors = new(Fade(colors.Top), Fade(colors.Right), Fade(colors.Bottom), Fade(colors.Left));
         }
         return style;
 
+        Color? Fade(Color? color) => color is { } c ? c with { A = ScaleAlpha(c.A, style.Visible ? style.Opacity : 0) } : null;
         static byte ScaleAlpha(byte alpha, double opacity) => (byte)Math.Clamp(Math.Round(alpha * opacity), 0, 255);
 
         void AddMatches(string key)
@@ -208,21 +276,31 @@ internal sealed partial class HtmlStyles
             }
         }
 
-        void ApplyRules(bool important)
+        void ApplyRules(bool important, bool variables)
         {
             foreach (var rule in _matching)
                 foreach (var declaration in rule.Declarations)
-                    if (declaration.Important == important)
+                    if (declaration.Important == important && declaration.IsVariable == variables)
                         ApplyDeclaration(declaration);
             foreach (var declaration in inline)
-                if (declaration.Important == important)
+                if (declaration.Important == important && declaration.IsVariable == variables)
                     ApplyDeclaration(declaration);
         }
 
         void ApplyDeclaration(Declaration declaration)
         {
+            if (declaration.IsVariable)
+            {
+                (localVariables ??= new(StringComparer.Ordinal))[declaration.Name] = declaration.Value;
+                return;
+            }
+            if (declaration.Value.Contains("var(", StringComparison.OrdinalIgnoreCase))
+            {
+                var expanded = ExpandVariables(declaration.Value, name => style.Variables?.GetValueOrDefault(name));
+                declaration = declaration with { Value = expanded ?? "unset" };
+            }
             if (values is not null) values[declaration.Name] = declaration.Value;
-            else Apply(ref style, declaration, parentStyle, rootFont);
+            Apply(ref style, declaration, parentStyle, rootFont);
         }
     }
 
@@ -230,17 +308,21 @@ internal sealed partial class HtmlStyles
     /// 按真实祖先链计算元素的级联样式（含 UA 默认值与继承），供 CSSOM 使用。
     /// 与布局调用 <see cref="Compute"/> 的路径一致，但不依赖布局结果，脚本在排版前调用也成立。
     /// </summary>
-    internal HtmlStyle ComputeInherited(IElement element, double rootFont)
+    internal HtmlStyle ComputeInherited(IElement element, double rootFont) => ComputeInherited(element, rootFont, null, out _);
+
+    internal HtmlStyle ComputeInherited(IElement element, double rootFont, Dictionary<string, string>? values, out double actualRootFont)
     {
         List<IElement> ancestors = [];
         for (var parent = element.ParentElement; parent is not null; parent = parent.ParentElement) ancestors.Add(parent);
         var style = new HtmlStyle(HtmlTextStyle.Default);
         for (var i = ancestors.Count - 1; i >= 0; i--)
         {
-            style = Compute(ancestors[i], style, rootFont);
+            style = Compute(ancestors[i], style, rootFont, forPaint: false);
             if (ancestors[i].ParentElement is null) rootFont = style.Text.FontSize;
         }
-        return Compute(element, style, rootFont);
+        var result = Compute(element, style, rootFont, values, forPaint: false);
+        actualRootFont = ancestors.Count == 0 ? result.Text.FontSize : rootFont;
+        return result;
     }
 
     private bool Matches(Rule rule, IElement element)
@@ -339,12 +421,25 @@ internal sealed partial class HtmlStyles
     {
         var style = new HtmlStyle(parent.Text)
         {
+            Variables = parent.Variables,
+            BorderCollapse = parent.BorderCollapse,
+            BorderSpacingX = parent.BorderSpacingX,
+            BorderSpacingY = parent.BorderSpacingY,
+            CaptionBottom = parent.CaptionBottom,
+            FontFamilyList = parent.FontFamilyList,
+            FontWeight = parent.FontWeight,
+            TextAlign = parent.TextAlign,
+            TextTransform = parent.TextTransform,
+            TextIndent = parent.TextIndent,
+            LetterSpacing = parent.LetterSpacing,
+            WordSpacing = parent.WordSpacing,
+            ListStyleType = parent.ListStyleType,
             WhiteSpace = parent.WhiteSpace,
             LineHeight = parent.LineHeight,
-            Visible = parent.Visible,
-            Opacity = parent.Opacity
+            UnitlessLineHeight = parent.UnitlessLineHeight,
+            Visible = parent.Visible
         };
-        if (element.LocalName is "html" or "body")
+        if (element.LocalName == "html")
         {
             style.Background = dark ? Color.FromRgb(30, 30, 30) : Color.FromRgb(255, 255, 255);
             style.Text = style.Text with { Color = dark ? Color.FromRgb(232, 232, 232) : Color.FromRgb(0, 0, 0) };
@@ -352,26 +447,54 @@ internal sealed partial class HtmlStyles
         switch (element.LocalName)
         {
             case "html": case "main": case "section": case "article": case "aside": case "nav": case "header":
-            case "footer": case "div": case "form": case "fieldset": case "ul": case "ol": case "li": case "dl": case "dt":
-            case "dd": case "figure": case "figcaption": case "address": case "details": case "summary":
+            case "footer": case "div": case "form": case "li": case "dt":
+            case "dd": case "figcaption": case "address": case "details": case "summary":
             case "table": case "thead": case "tbody": case "tfoot": case "tr": case "caption":
                 style.Display = HtmlDisplay.Block;
-                if (element.LocalName == "html") style.Background = dark ? Color.FromRgb(30, 30, 30) : Color.FromRgb(255, 255, 255);
-                if (element.LocalName == "ol")
-                    style.Padding = new(default, default, default, new CssLength(40));
+                if (element.LocalName == "dd") style.Margin = default(CssEdges) with { Left = new(40) };
+                if (element.LocalName == "address") style.Text = style.Text with { Italic = true };
+                if (element.LocalName == "caption") style.TextAlign = "center";
+                if (element.LocalName == "table")
+                {
+                    style.BorderBox = true;
+                    style.BorderCollapse = false;
+                    style.BorderSpacingX = style.BorderSpacingY = AttributeLength(element, "cellspacing") ?? new(2);
+                }
+                if (element.LocalName is "tr" or "thead" or "tbody" or "tfoot")
+                    style.VerticalAlign = element.LocalName == "tr" ? parent.VerticalAlign : HtmlVerticalAlign.Middle;
+                break;
+            case "th":
+                style.FontWeight = 700;
+                style.Text = style.Text with { Bold = true };
+                style.TextAlign = "center";
+                break;
+            case "ul": case "ol": case "dl":
+                style.Display = HtmlDisplay.Block;
+                var depth = 0;
+                for (var ancestor = element.ParentElement; ancestor is not null && depth < 2; ancestor = ancestor.ParentElement)
+                    if (ancestor.LocalName is "ul" or "ol" or "dl") depth++;
+                if (depth == 0) style.Margin = new(new(1, CssUnit.Em), default, new(1, CssUnit.Em), default);
+                if (element.LocalName != "dl")
+                {
+                    style.Padding = new(default, default, default, new(40));
+                    style.ListStyleType = element.LocalName == "ol" ? element.GetAttribute("type") switch
+                    {
+                        "i" => "lower-roman", "I" => "upper-roman", "a" => "lower-alpha", "A" => "upper-alpha", _ => "decimal"
+                    } : depth switch { 0 => "disc", 1 => "circle", _ => "square" };
+                }
                 break;
             case "body":
                 style.Display = HtmlDisplay.Block;
                 style.Margin = new(new CssLength(8));
-                style.Background = dark ? Color.FromRgb(30, 30, 30) : Color.FromRgb(255, 255, 255);
                 break;
-            case "p": case "blockquote": case "pre":
+            case "p": case "blockquote": case "pre": case "figure":
                 style.Display = HtmlDisplay.Block;
                 var vertical = new CssLength(1, CssUnit.Em);
-                var horizontal = element.LocalName == "blockquote" ? new CssLength(40) : default;
+                var horizontal = element.LocalName is "blockquote" or "figure" ? new CssLength(40) : default;
                 style.Margin = new(vertical, horizontal, vertical, horizontal);
                 if (element.LocalName == "pre")
                 {
+                    style.FontFamilyList = "monospace";
                     style.Text = style.Text with { FontFamily = "monospace" };
                     style.WhiteSpace = HtmlWhiteSpace.Pre;
                 }
@@ -383,50 +506,141 @@ internal sealed partial class HtmlStyles
                     "h1" => (2, .67), "h2" => (1.5, .83), "h3" => (1.17, 1),
                     "h4" => (1, 1.33), "h5" => (.83, 1.67), _ => (.67, 2.33)
                 };
+                style.FontWeight = 700;
                 style.Text = style.Text with { Bold = true, FontSize = Math.Clamp(parent.Text.FontSize * scale, 1, 512) };
                 var headingMargin = new CssLength(margin, CssUnit.Em);
                 style.Margin = new(headingMargin, default, headingMargin, default);
                 break;
             case "b": case "strong":
-                style.Text = style.Text with { Bold = true };
+                style.FontWeight = RelativeWeight(parent.FontWeight, true);
+                style.Text = style.Text with { Bold = style.FontWeight >= 600 };
                 break;
             case "i": case "em": case "cite": case "var":
                 style.Text = style.Text with { Italic = true };
                 break;
-            case "small":
-                style.Text = style.Text with { FontSize = Math.Max(1, parent.Text.FontSize * .8) };
+            case "small": case "sub": case "sup":
+                style.Text = style.Text with { FontSize = Math.Max(1, parent.Text.FontSize / 1.2) };
+                if (element.LocalName == "sub") style.VerticalAlign = HtmlVerticalAlign.Sub;
+                if (element.LocalName == "sup") style.VerticalAlign = HtmlVerticalAlign.Super;
+                break;
+            case "u": case "ins": style.TextDecorationLine = "underline"; break;
+            case "s": case "strike": case "del": style.TextDecorationLine = "line-through"; break;
+            case "mark":
+                style.Text = style.Text with { Color = Color.FromRgb(0, 0, 0) };
+                style.Background = Color.FromRgb(255, 255, 0);
                 break;
             case "code": case "kbd": case "samp":
+                style.FontFamilyList = "monospace";
                 style.Text = style.Text with { FontFamily = "monospace" };
                 break;
             case "a" when element.HasAttribute("href"):
-                style.Text = style.Text with { Color = Color.FromRgb(104, 179, 255) };
+                style.TextDecorationLine = "underline";
+                style.Text = style.Text with { Color = dark ? Color.FromRgb(104, 179, 255) : Color.FromRgb(0, 0, 238) };
                 break;
             case "input" when string.Equals(element.GetAttribute("type"), "hidden", StringComparison.OrdinalIgnoreCase):
                 style.Display = HtmlDisplay.None;
                 break;
-            case "img": case "input": case "select": case "textarea":
-                style.Display = HtmlDisplay.InlineBlock;
+            case "datalist": case "template": case "source": case "track":
+                style.Display = HtmlDisplay.None;
                 break;
-            case "button":
+            case "img": case "meter": case "progress":
                 style.Display = HtmlDisplay.InlineBlock;
-                style.Padding = new(new CssLength(3), new CssLength(8), new CssLength(3), new CssLength(8));
-                style.Background = Color.FromRgb(239, 239, 239);
-                style.BorderColor = Color.FromRgb(118, 118, 118);
-                style.BorderWidth = new(1);
-                style.HasBorder = true;
+                if (element.LocalName == "progress")
+                {
+                    style.VerticalAlign = HtmlVerticalAlign.Length;
+                    style.VerticalAlignOffset = new(-.2, CssUnit.Em);
+                }
+                break;
+            case "legend":
+                style.Display = HtmlDisplay.Block;
+                style.Padding = new(default, new(2), default, new(2));
+                break;
+            case "fieldset":
+                style.Display = HtmlDisplay.Block;
+                style.Margin = new(default, new(2), default, new(2));
+                style.Padding = new(new(.35, CssUnit.Em), new(.75, CssUnit.Em), new(.625, CssUnit.Em), new(.75, CssUnit.Em));
+                SetBorder(ref style, default, new(2), HtmlBorderStyle.Groove, Color.FromRgb(192, 192, 192));
+                break;
+            case "input": case "select": case "textarea": case "button":
+                SetControlDefaults(ref style, element);
                 break;
             case "hr":
                 style.Display = HtmlDisplay.Block;
-                style.Height = new(1);
-                style.Background = Color.FromRgb(128, 128, 128);
+                SetBorder(ref style, default, new(1), HtmlBorderStyle.Inset, Color.FromRgb(128, 128, 128));
                 var halfEm = new CssLength(.5, CssUnit.Em);
                 style.Margin = new(halfEm, default, halfEm, default);
                 break;
         }
+        if (element.LocalName is "table" or "td" or "th" or "tr" or "col" or "colgroup" or "thead" or "tbody" or "tfoot")
+        {
+            style.Width = AttributeLength(element, "width", true);
+            style.Height = AttributeLength(element, "height", true);
+            if (element.LocalName is "table" or "td" or "th")
+            {
+                var table = element;
+                while (table is not null && table.LocalName != "table") table = table.ParentElement;
+                if (element != table)
+                {
+                    style.Padding = new(AttributeLength(table, "cellpadding") ?? new CssLength(1));
+                    style.VerticalAlign = element.ParentElement?.LocalName == "tr" ? parent.VerticalAlign : HtmlVerticalAlign.Middle;
+                }
+                if (table?.HasAttribute("border") == true && (AttributeLength(table, "border") ?? new CssLength(1)) is { Value: > 0 } border)
+                    SetBorder(ref style, default, table == element ? border : new(1), table == element ? HtmlBorderStyle.Outset : HtmlBorderStyle.Inset, Color.FromRgb(128, 128, 128));
+            }
+            if (element.GetAttribute("valign")?.ToLowerInvariant() is { } align && align is "top" or "middle" or "bottom" or "baseline")
+                style.VerticalAlign = ParseVerticalAlign(align) ?? style.VerticalAlign;
+            if (element.GetAttribute("align")?.ToLowerInvariant() is { } textAlign && textAlign is "left" or "right" or "center" or "justify")
+                style.TextAlign = textAlign;
+        }
         if (element.HasAttribute("hidden"))
             style.Display = HtmlDisplay.None;
         return style;
+    }
+
+    private static CssLength? AttributeLength(IElement? element, string name, bool allowPercent = false)
+    {
+        var value = (element?.GetAttribute(name)).AsSpan().Trim();
+        if (allowPercent && value.EndsWith("%") && TryLength(value, false, out var percent)) return percent;
+        return TryNumber(value, out var n) && n >= 0 ? new(Math.Min(n, 1_000_000)) : null;
+    }
+
+    private static void SetControlDefaults(ref HtmlStyle style, IElement element)
+    {
+        var type = element is IHtmlInputElement input ? input.Type : element.LocalName;
+        style.Display = HtmlDisplay.InlineBlock;
+        style.FontFamilyList = type == "textarea" ? "monospace" : "Arial";
+        style.FontWeight = 400;
+        style.Text = new(style.FontFamilyList, 40d / 3, false, false,
+            IsDisabled(element) ? Color.FromRgb(109, 109, 109) : Color.FromRgb(0, 0, 0));
+        style.LineHeight = null;
+        style.UnitlessLineHeight = false;
+        style.WhiteSpace = type == "textarea" ? HtmlWhiteSpace.PreWrap : HtmlWhiteSpace.Normal;
+        style.LetterSpacing = style.WordSpacing = style.TextIndent = default;
+        style.TextTransform = "none";
+        style.TextAlign = "start";
+        style.BorderBox = type is "checkbox" or "radio" or "select" or "button" or "submit" or "reset" or "color" or "search";
+        var border = Color.FromRgb(118, 118, 118);
+        switch (type)
+        {
+            case "radio": style.Margin = new(new(3), new(3), default, new(5)); break;
+            case "checkbox": style.Margin = new(new(3), new(3), new(3), new(4)); break;
+            case "range": style.Margin = new(new CssLength(2)); break;
+            case "image": case "file": break;
+            case "button": case "submit": case "reset": case "color":
+                style.TextAlign = "center";
+                style.Padding = type == "color" ? new(new CssLength(1)) : new(new(1), new(6), new(1), new(6));
+                style.Background = Color.FromRgb(239, 239, 239);
+                SetBorder(ref style, default, new(2), HtmlBorderStyle.Outset, border);
+                break;
+            case "select": case "textarea":
+                if (type == "textarea") style.Padding = new(new CssLength(2));
+                SetBorder(ref style, default, new(1), HtmlBorderStyle.Solid, border);
+                break;
+            default:
+                style.Padding = new(new(1), new(2), new(1), new(2));
+                SetBorder(ref style, default, new(2), HtmlBorderStyle.Inset, border);
+                break;
+        }
     }
 
     private void ReadSheet(string input, ref int order, string[] media) => ReadRules(StripComments(input), ref order, media, 0);
@@ -586,7 +800,10 @@ internal sealed partial class HtmlStyles
             else if (character is '(' or '[')
                 parentheses++;
             else if (character is ')' or ']')
+            {
+                if (parentheses == 0 && delimiters.Contains(character)) return i;
                 parentheses = Math.Max(0, parentheses - 1);
+            }
             else if (parentheses == 0 && delimiters.Contains(character))
                 return i;
         }
@@ -604,6 +821,12 @@ internal sealed partial class HtmlStyles
         {
             "display" => ParseDisplay(keyword) is not null,
             "box-sizing" => keyword is "border-box" or "content-box",
+            "aspect-ratio" => keyword == "auto" || TryAspectRatio(keyword, out _),
+            "float" => keyword is "none" or "left" or "right" or "inline-start" or "inline-end",
+            "clear" => keyword is "none" or "left" or "right" or "inline-start" or "inline-end" or "both",
+            "vertical-align" => ParseVerticalAlign(keyword) is not null || TryLength(keyword, true, out _),
+            "transform" => keyword == "none" || CssTransform.IsValid(value),
+            "transform-origin" => CssTransform.IsValidOrigin(value),
             "position" => keyword is "static" or "relative" or "absolute" or "fixed",
             "overflow" => TryOverflow(keyword, out _, out _),
             "overflow-x" or "overflow-y" => ParseOverflow(keyword) is not null || keyword is "inherit" or "initial" or "unset",
@@ -695,17 +918,95 @@ internal sealed partial class HtmlStyles
             var colon = declaration.IndexOf(':');
             if (colon <= 0)
                 continue;
-            var name = declaration[..colon].Trim().ToString().ToLowerInvariant();
+            var name = declaration[..colon].Trim().ToString();
+            if (!name.StartsWith("--", StringComparison.Ordinal)) name = name.ToLowerInvariant();
             var value = declaration[(colon + 1)..].Trim();
             var bang = FindDelimiter(value, "!");
             var important = bang >= 0 && value[(bang + 1)..].Trim().Equals("important", StringComparison.OrdinalIgnoreCase);
             if (important)
                 value = value[..bang].TrimEnd();
-            if (!value.IsEmpty)
+            if (!value.IsEmpty || name.StartsWith("--", StringComparison.Ordinal))
                 declarations.Add(new(name, value.ToString(), important));
         }
         return [.. declarations];
     }
+
+    // Custom properties inherit their computed token streams, not expressions to be
+    // re-evaluated in the descendant. Resolve forward references once per element.
+    private static Dictionary<string, string> ResolveVariables(Dictionary<string, string> local, IReadOnlyDictionary<string, string>? parent)
+    {
+        Dictionary<string, string> result = parent is null ? new(StringComparer.Ordinal) : new(parent, StringComparer.Ordinal);
+        var stack = new List<string>();
+        var cyclic = new HashSet<string>(StringComparer.Ordinal);
+        var remaining = 1_048_576;
+        foreach (var name in local.Keys.ToArray()) Resolve(name);
+        return result;
+
+        string? Resolve(string name)
+        {
+            if (!local.TryGetValue(name, out var raw)) return result.GetValueOrDefault(name);
+            var cycle = stack.IndexOf(name);
+            if (cycle >= 0)
+            {
+                for (var i = cycle; i < stack.Count; i++) cyclic.Add(stack[i]);
+                return null;
+            }
+            if (stack.Count >= 32 || remaining <= 0) return null;
+            stack.Add(name);
+            var value = raw.ToLowerInvariant() switch
+            {
+                "initial" => null,
+                "inherit" or "unset" or "revert" => parent?.GetValueOrDefault(name),
+                _ => ExpandVariables(raw, Resolve)
+            };
+            stack.RemoveAt(stack.Count - 1);
+            local.Remove(name);
+            if (value is null || cyclic.Contains(name) || (remaining -= value.Length) < 0)
+            {
+                result.Remove(name);
+                return null;
+            }
+            return result[name] = value;
+        }
+    }
+
+    private static string? ExpandVariables(string input, Func<string, string?> lookup, int depth = 0)
+    {
+        if (depth > 32 || input.Length > 65_536) return null;
+        if (!input.Contains("var(", StringComparison.OrdinalIgnoreCase)) return input;
+        var text = input.AsSpan();
+        var result = new System.Text.StringBuilder();
+        var quote = '\0';
+        var start = 0;
+        for (var i = 0; i < text.Length; i++)
+        {
+            var ch = text[i];
+            if (ch == '\\') { i++; continue; }
+            if (quote != '\0') { if (quote == ch) quote = '\0'; continue; }
+            if (ch is '\'' or '"') { quote = ch; continue; }
+            if (!text[i..].StartsWith("var(", StringComparison.OrdinalIgnoreCase) ||
+                i > 0 && (char.IsLetterOrDigit(text[i - 1]) || text[i - 1] is '-' or '_')) continue;
+            result.Append(text[start..i]);
+            var args = text[(i + 4)..];
+            var close = FindDelimiter(args, ")");
+            if (close < 0) return null;
+            args = args[..close];
+            var comma = FindDelimiter(args, ",");
+            var key = (comma < 0 ? args : args[..comma]).Trim();
+            if (key.Length <= 2 || !key.StartsWith("--")) return null;
+            var replacement = lookup(key.ToString());
+            if (replacement is null && comma >= 0) replacement = ExpandVariables(args[(comma + 1)..].Trim().ToString(), lookup, depth + 1);
+            if (replacement is null || result.Length + replacement.Length > 65_536) return null;
+            result.Append(replacement);
+            i += close + 4;
+            start = i + 1;
+        }
+        return result.Append(text[start..]).ToString().Trim();
+    }
+
+    private static int RelativeWeight(int weight, bool bolder) => bolder
+        ? weight switch { < 350 => 400, < 550 => 700, _ => Math.Max(900, weight) }
+        : weight switch { < 550 => Math.Min(100, weight), < 750 => 400, _ => 700 };
 
     private static void Apply(ref HtmlStyle style, Declaration declaration, in HtmlStyle parent, double rootFont)
     {
@@ -736,13 +1037,19 @@ internal sealed partial class HtmlStyles
                 break;
             case "font-family":
                 if (inherit || initial || keyword == "unset")
+                {
+                    style.FontFamilyList = initial ? null : parent.FontFamilyList;
                     style.Text = style.Text with { FontFamily = initial ? null : parent.Text.FontFamily };
+                }
                 else
                 {
                     var separator = FindDelimiter(value, ",");
                     var family = (separator < 0 ? value : value[..separator]).Trim().Trim('"', '\'');
                     if (family.Length > 0)
+                    {
+                        style.FontFamilyList = value;
                         style.Text = style.Text with { FontFamily = family };
+                    }
                 }
                 break;
             case "font-size":
@@ -754,16 +1061,18 @@ internal sealed partial class HtmlStyles
                     style.Text = style.Text with { FontSize = Math.Clamp(keyword switch
                     {
                         "small" => 13, "medium" => 16, "large" => 18, "x-large" => 24, "xx-large" => 32,
-                        "smaller" => parent.Text.FontSize * .8, _ => parent.Text.FontSize * 1.2
+                        "smaller" => parent.Text.FontSize / 1.2, _ => parent.Text.FontSize * 1.2
                     }, 1, 512) };
                 break;
             case "font-weight":
-                if (inherit || keyword == "unset")
-                    style.Text = style.Text with { Bold = parent.Text.Bold };
-                else if (keyword is "bold" or "bolder" or "normal" or "lighter" or "initial")
-                    style.Text = style.Text with { Bold = keyword is "bold" or "bolder" };
-                else if (int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var weight) && weight is >= 1 and <= 1000)
-                    style.Text = style.Text with { Bold = weight >= 600 };
+                style.FontWeight = keyword switch
+                {
+                    "inherit" or "unset" => parent.FontWeight, "normal" or "initial" => 400, "bold" => 700,
+                    "bolder" or "lighter" => RelativeWeight(parent.FontWeight, keyword == "bolder"),
+                    _ when TryNumber(value, out var weight) && weight is >= 1 and <= 1000 => (int)Math.Round(weight),
+                    _ => style.FontWeight
+                };
+                style.Text = style.Text with { Bold = style.FontWeight >= 600 };
                 break;
             case "font-style":
                 if (inherit || keyword == "unset")
@@ -772,13 +1081,24 @@ internal sealed partial class HtmlStyles
                     style.Text = style.Text with { Italic = keyword is "italic" or "oblique" };
                 break;
             case "line-height":
-                if (inherit || keyword == "unset") style.LineHeight = parent.LineHeight;
-                else if (initial || keyword == "normal") style.LineHeight = null;
-                else if (TryLength(value, false, out var lineHeight))
-                    style.LineHeight = lineHeight.Unit == CssUnit.Percent ? new(lineHeight.Value / 100, CssUnit.Em) : lineHeight;
-                else if (TryNumber(value, out var multiplier) && multiplier >= 0) style.LineHeight = new(multiplier, CssUnit.Em);
+                if (inherit || keyword == "unset") (style.LineHeight, style.UnitlessLineHeight) = (parent.LineHeight, parent.UnitlessLineHeight);
+                else if (initial || keyword == "normal") (style.LineHeight, style.UnitlessLineHeight) = (null, false);
+                else if (TryLength(value, false, out var lineHeight)) (style.LineHeight, style.UnitlessLineHeight) = (lineHeight, false);
+                else if (TryNumber(value, out var multiplier) && multiplier >= 0)
+                    (style.LineHeight, style.UnitlessLineHeight) = (new CssLength(multiplier, CssUnit.Em), true);
                 break;
+            case "background-image":
+                style.BackgroundImage = inherit ? parent.BackgroundImage : keyword is "none" or "initial" or "unset" ? null : value;
+                break;
+            case "background-size": style.BackgroundSize = inherit ? parent.BackgroundSize : keyword; break;
+            case "background-position": style.BackgroundPosition = inherit ? parent.BackgroundPosition : keyword; break;
+            case "background-repeat": style.BackgroundRepeat = inherit ? parent.BackgroundRepeat : keyword; break;
             case "background": case "background-color":
+                if (declaration.Name == "background")
+                {
+                    style.BackgroundImage = inherit ? parent.BackgroundImage : keyword.StartsWith("url(") || keyword.Contains("-gradient(") ? value : null;
+                    style.BackgroundSize = style.BackgroundPosition = style.BackgroundRepeat = null;
+                }
                 if (inherit) style.Background = parent.Background;
                 else if (keyword is "none" or "initial" or "unset") style.Background = null;
                 else if (TryColor(value, out var background)) style.Background = background;
@@ -792,8 +1112,8 @@ internal sealed partial class HtmlStyles
                 style.Visible = keyword switch
                 {
                     "hidden" or "collapse" => false,
-                    "inherit" => parent.Visible,
-                    "initial" or "unset" or "visible" => true,
+                    "inherit" or "unset" => parent.Visible,
+                    "initial" or "visible" => true,
                     _ => style.Visible
                 };
                 break;
@@ -801,31 +1121,130 @@ internal sealed partial class HtmlStyles
                 if (keyword is "initial" or "unset") style.BorderRadius = null;
                 else if (TryLength(value, false, out var radius)) style.BorderRadius = radius;
                 break;
-            case "border":
-                if (TryBorder(value, out var borderWidth, out var visible, out var borderColor, out var borderKind))
-                {
-                    style.BorderWidth = borderWidth;
-                    style.HasBorder = visible;
-                    style.BorderColor = borderColor;
-                    style.BorderStyle = borderKind;
-                }
+            case "border": case "border-top": case "border-right": case "border-bottom": case "border-left":
+                var side = declaration.Name.Length == 6 ? default : declaration.Name.AsSpan(7);
+                if (keyword is "initial" or "unset") SetBorder(ref style, side, new(3), HtmlBorderStyle.None, null);
+                else if (TryBorder(value, out var borderWidth, out _, out var borderColor, out var borderKind))
+                    SetBorder(ref style, side, borderWidth, borderKind, borderColor);
                 break;
-            case "border-width":
-                if (TryBorderWidth(value, out var width)) style.BorderWidth = width;
+            case "border-width": case "border-style": case "border-color":
+            case "border-top-width": case "border-right-width": case "border-bottom-width": case "border-left-width":
+            case "border-top-style": case "border-right-style": case "border-bottom-style": case "border-left-style":
+            case "border-top-color": case "border-right-color": case "border-bottom-color": case "border-left-color":
+                ApplyBorderLonghand(ref style, declaration.Name.AsSpan(7), keyword);
                 break;
-            case "border-style":
-                if (TryBorderStyle(keyword, out var hasBorder))
-                {
-                    style.HasBorder = hasBorder;
-                    if (TryBorderStyleKind(keyword, out var kind)) style.BorderStyle = kind;
-                }
+            case "border-collapse":
+                if (keyword is "collapse" or "separate" or "initial") style.BorderCollapse = keyword == "collapse";
+                else if (inherit || keyword == "unset") style.BorderCollapse = parent.BorderCollapse;
                 break;
-            case "border-color":
-                if (keyword == "currentcolor") style.BorderColor = null;
-                else if (TryColor(value, out var border)) style.BorderColor = border;
+            case "caption-side":
+                if (keyword is "bottom" or "top" or "initial") style.CaptionBottom = keyword == "bottom";
+                else if (inherit || keyword == "unset") style.CaptionBottom = parent.CaptionBottom;
+                break;
+            case "border-spacing":
+                var spacing = keyword.Split(HtmlSpace, StringSplitOptions.RemoveEmptyEntries);
+                if (spacing.Length is 1 or 2 && TryLength(spacing[0], false, out var sx) && sx.Unit != CssUnit.Percent &&
+                    TryLength(spacing[^1], false, out var sy) && sy.Unit != CssUnit.Percent)
+                    (style.BorderSpacingX, style.BorderSpacingY) = (sx, sy);
+                else if (inherit || keyword == "unset") (style.BorderSpacingX, style.BorderSpacingY) = (parent.BorderSpacingX, parent.BorderSpacingY);
+                else if (initial) style.BorderSpacingX = style.BorderSpacingY = default;
                 break;
             case "box-sizing":
-                if (keyword is "border-box" or "content-box" or "initial") style.BorderBox = keyword == "border-box";
+                if (keyword is "border-box" or "content-box" or "initial" or "unset") style.BorderBox = keyword == "border-box";
+                else if (inherit) style.BorderBox = parent.BorderBox;
+                break;
+            case "aspect-ratio":
+                if (inherit) style.AspectRatio = parent.AspectRatio;
+                else if (keyword is "initial" or "unset" or "auto") style.AspectRatio = null;
+                else if (TryAspectRatio(keyword, out var ratio)) style.AspectRatio = ratio;
+                break;
+            case "float":
+                style.Float = keyword switch
+                {
+                    "left" or "inline-start" => HtmlFloat.Left, "right" or "inline-end" => HtmlFloat.Right,
+                    "none" or "initial" or "unset" => HtmlFloat.None, "inherit" => parent.Float, _ => style.Float
+                };
+                break;
+            case "clear":
+                style.Clear = keyword switch
+                {
+                    "left" or "inline-start" => HtmlClear.Left, "right" or "inline-end" => HtmlClear.Right, "both" => HtmlClear.Both,
+                    "none" or "initial" or "unset" => HtmlClear.None, "inherit" => parent.Clear, _ => style.Clear
+                };
+                break;
+            case "vertical-align":
+                if (inherit) (style.VerticalAlign, style.VerticalAlignOffset) = (parent.VerticalAlign, parent.VerticalAlignOffset);
+                else if (ParseVerticalAlign(keyword) is { } align) (style.VerticalAlign, style.VerticalAlignOffset) = (align, default);
+                else if (TryLength(value, true, out var shift)) (style.VerticalAlign, style.VerticalAlignOffset) = (HtmlVerticalAlign.Length, shift);
+                break;
+            case "transform":
+                if (inherit) style.Transform = parent.Transform;
+                else if (keyword is "none" or "initial" or "unset") style.Transform = null;
+                else if (CssTransform.IsValid(value)) style.Transform = value;
+                break;
+            case "transform-origin":
+                if (inherit) style.TransformOrigin = parent.TransformOrigin;
+                else if (keyword is "initial" or "unset") style.TransformOrigin = null;
+                else if (CssTransform.IsValidOrigin(value)) style.TransformOrigin = value;
+                break;
+            case "text-align":
+                if (keyword is "left" or "right" or "start" or "end" or "center" or "justify") style.TextAlign = keyword;
+                else if (inherit || keyword == "unset") style.TextAlign = parent.TextAlign;
+                else if (initial) style.TextAlign = "start";
+                break;
+            case "text-indent":
+                if (TryLength(value, true, out var indent)) style.TextIndent = indent;
+                else if (initial || inherit || keyword == "unset") style.TextIndent = initial ? default : parent.TextIndent;
+                break;
+            case "letter-spacing": case "word-spacing":
+                var letter = declaration.Name == "letter-spacing";
+                if (keyword is "normal" or "initial") value = "0";
+                if (inherit || keyword == "unset")
+                {
+                    if (letter) style.LetterSpacing = parent.LetterSpacing;
+                    else style.WordSpacing = parent.WordSpacing;
+                }
+                else if (TryLength(value, true, out var distance) && distance.Unit != CssUnit.Percent)
+                {
+                    if (letter) style.LetterSpacing = distance;
+                    else style.WordSpacing = distance;
+                }
+                break;
+            case "object-fit":
+                if (keyword is "fill" or "contain" or "cover" or "none" or "scale-down") style.ObjectFit = keyword;
+                else if (inherit) style.ObjectFit = parent.ObjectFit;
+                else if (initial || keyword == "unset") style.ObjectFit = "fill";
+                break;
+            case "text-overflow":
+                style.Ellipsis = inherit ? parent.Ellipsis : keyword == "ellipsis";
+                break;
+            case "text-transform":
+                if (keyword is "uppercase" or "lowercase" or "capitalize" or "none") style.TextTransform = keyword;
+                else if (inherit || keyword == "unset") style.TextTransform = parent.TextTransform;
+                else if (initial) style.TextTransform = "none";
+                break;
+            case "text-decoration-line": case "text-decoration":
+                if (inherit) style.TextDecorationLine = parent.TextDecorationLine;
+                else if (keyword is "initial" or "unset" or "none") style.TextDecorationLine = "none";
+                else
+                {
+                    var lines = keyword.Split(HtmlSpace, StringSplitOptions.RemoveEmptyEntries)
+                        .Where(static token => token is "underline" or "overline" or "line-through" or "blink");
+                    var decoration = string.Join(' ', lines);
+                    if (decoration.Length > 0) style.TextDecorationLine = decoration;
+                }
+                break;
+            case "list-style-type": case "list-style":
+                if (inherit || keyword == "unset") style.ListStyleType = parent.ListStyleType;
+                else if (initial) style.ListStyleType = "disc";
+                else foreach (var item in keyword.Split(HtmlSpace, StringSplitOptions.RemoveEmptyEntries))
+                    if (item is not ("outside" or "inside") && !item.Contains('(')) style.ListStyleType = item;
+                break;
+            case "column-count":
+                if (inherit) style.ColumnCount = parent.ColumnCount;
+                else if (keyword is "auto" or "initial" or "unset") style.ColumnCount = 0;
+                else if (int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var count) && count > 0)
+                    style.ColumnCount = Math.Min(128, count);
                 break;
             case "width":
                 if (keyword is "auto" or "initial" or "unset") style.Width = null;
@@ -866,7 +1285,7 @@ internal sealed partial class HtmlStyles
                 style.Position = keyword switch
                 {
                     "static" or "initial" or "unset" => HtmlPosition.Static, "relative" => HtmlPosition.Relative,
-                    "absolute" => HtmlPosition.Absolute, "fixed" => HtmlPosition.Fixed, "inherit" => parent.Position,
+                    "absolute" => HtmlPosition.Absolute, "fixed" => HtmlPosition.Fixed, "sticky" => HtmlPosition.Sticky, "inherit" => parent.Position,
                     _ => style.Position
                 };
                 break;
@@ -939,7 +1358,12 @@ internal sealed partial class HtmlStyles
                 break;
             case "margin": case "padding":
                 var isMargin = declaration.Name == "margin";
-                if (TryEdges(value, isMargin, out var edges))
+                if (inherit || keyword == "unset")
+                {
+                    if (isMargin) style.Margin = inherit ? parent.Margin : default;
+                    else style.Padding = inherit ? parent.Padding : default;
+                }
+                else if (TryEdges(value, isMargin, out var edges))
                 {
                     if (isMargin) style.Margin = edges;
                     else style.Padding = edges;
@@ -954,6 +1378,68 @@ internal sealed partial class HtmlStyles
                     style.Padding = SetEdge(style.Padding, declaration.Name.AsSpan(8), padding);
                 break;
         }
+    }
+
+    private static HtmlVerticalAlign? ParseVerticalAlign(string value) => value switch
+    {
+        "baseline" or "initial" or "unset" => HtmlVerticalAlign.Baseline,
+        "middle" => HtmlVerticalAlign.Middle, "top" => HtmlVerticalAlign.Top, "bottom" => HtmlVerticalAlign.Bottom,
+        "text-top" => HtmlVerticalAlign.TextTop, "text-bottom" => HtmlVerticalAlign.TextBottom,
+        "sub" => HtmlVerticalAlign.Sub, "super" => HtmlVerticalAlign.Super, _ => null
+    };
+
+    private static bool TryAspectRatio(ReadOnlySpan<char> value, out double ratio)
+    {
+        ratio = 0;
+        if (value.StartsWith("auto ")) value = value[5..].TrimStart();
+        else if (value.EndsWith(" auto")) value = value[..^5].TrimEnd();
+        var slash = value.IndexOf('/');
+        var denominator = 1d;
+        if (slash >= 0 && (!TryNumber(value[(slash + 1)..], out denominator) || denominator <= 0)) return false;
+        if (!TryNumber(slash < 0 ? value : value[..slash], out var numerator) || numerator <= 0) return false;
+        ratio = numerator / denominator;
+        return double.IsFinite(ratio) && ratio > 0;
+    }
+
+    private static void SetBorder(ref HtmlStyle style, ReadOnlySpan<char> side, CssLength width, HtmlBorderStyle kind, Color? color)
+    {
+        style.SpecifiedBorderWidths = side.IsEmpty ? new(width) : SetEdge(style.SpecifiedBorderWidths, side, width);
+        style.BorderStyles = style.BorderStyles.Set(side, kind);
+        style.BorderColors = style.BorderColors.Set(side, color);
+    }
+
+    private static void ApplyBorderLonghand(ref HtmlStyle style, ReadOnlySpan<char> property, string value)
+    {
+        var dash = property.IndexOf('-');
+        var side = dash < 0 ? default : property[..dash];
+        var name = property[(dash + 1)..];
+        var rest = value.AsSpan();
+        Span<Range> tokens = stackalloc Range[4];
+        var count = 0;
+        while (!rest.IsEmpty)
+        {
+            if (count == 4 || count != 0 && !side.IsEmpty) return;
+            var end = FindDelimiter(rest, " \t\n\r\f");
+            var start = value.Length - rest.Length;
+            tokens[count++] = start..(end < 0 ? value.Length : start + end);
+            rest = end < 0 ? [] : rest[end..].TrimStart();
+        }
+        if (count == 0) return;
+        var widths = style.SpecifiedBorderWidths;
+        var styles = style.BorderStyles;
+        var colors = style.BorderColors;
+        for (var i = 0; i < (side.IsEmpty ? 4 : 1); i++)
+        {
+            var target = side.IsEmpty ? i switch { 0 => "top", 1 => "right", 2 => "bottom", _ => "left" } : side;
+            var token = value[tokens[i < count ? i : i == 3 && count > 1 ? 1 : 0]];
+            var reset = token is "initial" or "unset";
+            if (name is "width" && TryBorderWidth(reset ? "medium" : token, out var width)) widths = SetEdge(widths, target, width);
+            else if (name is "style" && TryBorderStyleKind(reset ? "none" : token, out var kind)) styles = styles.Set(target, kind);
+            else if (name is "color" && (reset || token == "currentcolor")) colors = colors.Set(target, null);
+            else if (name is "color" && TryColor(token, out var color)) colors = colors.Set(target, color);
+            else return;
+        }
+        (style.SpecifiedBorderWidths, style.BorderStyles, style.BorderColors) = (widths, styles, colors);
     }
 
     private static bool TryGap(string value, out CssLength length) => TryLength(value, false, out length) || value == "normal";
@@ -1153,6 +1639,15 @@ internal sealed partial class HtmlStyles
         length = default;
         if (value.IsEmpty)
             return false;
+        if (value.StartsWith("calc(", StringComparison.OrdinalIgnoreCase) && value[^1] == ')')
+        {
+            var expression = value[5..^1].Trim();
+            if (expression.Length > 4096 || !TryCalc(ref expression, 0, 0, out var sum) || !expression.IsEmpty || sum.Scalar) return false;
+            length = sum.Percent != 0 ? new(sum.Percent, CssUnit.Percent, (float)sum.Px, (float)sum.Em, (float)sum.Rem) :
+                sum.Em != 0 ? new(sum.Em, CssUnit.Em, (float)sum.Px, 0, (float)sum.Rem) :
+                sum.Rem != 0 ? new(sum.Rem, CssUnit.Rem, (float)sum.Px) : new(sum.Px);
+            return true;
+        }
         var unit = CssUnit.Pixels;
         var scale = 1d;
         var number = value;
@@ -1160,11 +1655,69 @@ internal sealed partial class HtmlStyles
         else if (value.EndsWith("em", StringComparison.OrdinalIgnoreCase)) { unit = CssUnit.Em; number = value[..^2]; }
         else if (value.EndsWith("px", StringComparison.OrdinalIgnoreCase)) number = value[..^2];
         else if (value.EndsWith("pt", StringComparison.OrdinalIgnoreCase)) { number = value[..^2]; scale = 4d / 3; }
+        else if (value.EndsWith("pc", StringComparison.OrdinalIgnoreCase)) { number = value[..^2]; scale = 16; }
+        else if (value.EndsWith("in", StringComparison.OrdinalIgnoreCase)) { number = value[..^2]; scale = 96; }
+        else if (value.EndsWith("cm", StringComparison.OrdinalIgnoreCase)) { number = value[..^2]; scale = 96 / 2.54; }
+        else if (value.EndsWith("mm", StringComparison.OrdinalIgnoreCase)) { number = value[..^2]; scale = 96 / 25.4; }
         else if (value[^1] == '%') { unit = CssUnit.Percent; number = value[..^1]; }
         if (!TryNumber(number, out var magnitude) || (!negative && magnitude < 0) || (number.Length == value.Length && magnitude != 0))
             return false;
         length = new(Math.Clamp(magnitude, -1_000_000, 1_000_000) * scale, unit);
         return true;
+    }
+
+    // Keep percentages unresolved until layout; a pure number can scale a length,
+    // but cannot be added to it. The depth and size limits bound nested expressions.
+    private readonly record struct CalcTerm(double Px, double Em = 0, double Rem = 0, double Percent = 0, bool Scalar = false)
+    {
+        internal CalcTerm Scale(double scale) => new(Px * scale, Em * scale, Rem * scale, Percent * scale, Scalar);
+        internal bool InRange => Math.Abs(Px) <= 1e12 && Math.Abs(Em) <= 1e12 && Math.Abs(Rem) <= 1e12 && Math.Abs(Percent) <= 1e12;
+    }
+
+    private static bool TryCalc(ref ReadOnlySpan<char> text, int depth, int precedence, out CalcTerm sum)
+    {
+        sum = default;
+        if (depth > 24 || text.IsEmpty) return false;
+        if (text[0] == '(' || text.StartsWith("calc(", StringComparison.OrdinalIgnoreCase))
+        {
+            text = text[(text[0] == '(' ? 1 : 5)..].TrimStart();
+            if (!TryCalc(ref text, depth + 1, 0, out sum) || text.IsEmpty || text[0] != ')') return false;
+            text = text[1..].TrimStart();
+        }
+        else
+        {
+            var end = text.IndexOfAny(" \r\n\t\f*/()");
+            var token = end < 0 ? text : text[..end];
+            text = end < 0 ? [] : text[end..].TrimStart();
+            if (TryNumber(token, out var number)) sum = new(number, Scalar: true);
+            else if (TryLength(token, true, out var length)) sum = length.Unit switch
+            {
+                CssUnit.Em => new(0, Em: length.Value), CssUnit.Rem => new(0, Rem: length.Value),
+                CssUnit.Percent => new(0, Percent: length.Value), _ => new(length.Value)
+            };
+            else return false;
+        }
+        while (!text.IsEmpty && sum.InRange)
+        {
+            var op = text[0];
+            var priority = op switch { '+' or '-' => 1, '*' or '/' => 2, _ => 0 };
+            if (priority <= precedence) break;
+            if (priority == 1 && (text.Length < 2 || !char.IsWhiteSpace(text[1]))) return false;
+            text = text[1..].TrimStart();
+            if (!TryCalc(ref text, depth + 1, priority, out var term)) return false;
+            if (priority == 1)
+            {
+                if (sum.Scalar != term.Scalar) return false;
+                if (op == '-') term = term.Scale(-1);
+                sum = new(sum.Px + term.Px, sum.Em + term.Em, sum.Rem + term.Rem, sum.Percent + term.Percent, sum.Scalar);
+            }
+            else
+            {
+                if (op == '/' && (!term.Scalar || term.Px == 0) || !sum.Scalar && !term.Scalar) return false;
+                sum = term.Scalar ? sum.Scale(op == '/' ? 1 / term.Px : term.Px) : term.Scale(sum.Px);
+            }
+        }
+        return sum.InRange;
     }
 
     private static bool TryNumber(ReadOnlySpan<char> value, out double number) =>
@@ -1206,7 +1759,7 @@ internal sealed partial class HtmlStyles
         width = new(3);
         visible = false;
         color = null;
-        kind = HtmlBorderStyle.Solid;
+        kind = HtmlBorderStyle.None;
         var hasWidth = false;
         var hasStyle = false;
         var hasColor = false;
@@ -1350,7 +1903,10 @@ internal sealed partial class HtmlStyles
         }
     }
 
-    private readonly record struct Declaration(string Name, string Value, bool Important);
+    private readonly record struct Declaration(string Name, string Value, bool Important)
+    {
+        internal bool IsVariable => Name.Length > 2 && Name.StartsWith("--", StringComparison.Ordinal);
+    }
 
     private sealed record Rule(Compound[] Parts, char[] Combinators, int IdCount, int ClassCount, int TagCount,
         int Order, Declaration[] Declarations, string[] Media)

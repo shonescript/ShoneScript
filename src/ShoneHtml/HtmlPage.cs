@@ -164,8 +164,14 @@ public sealed partial class HtmlPage : IDisposable
         var host = Browser?.Options.GetBoundingClientRect?.Invoke(element) ?? _pageOptions?.GetBoundingClientRect?.Invoke(element);
         if (host is { } rect && IsFinite(rect)) return rect;
         var metrics = GetLayoutMetrics();
-        if (CurrentLayoutBoxes() is { } boxes && boxes.TryGetValue(element, out var layoutBox))
-            return new(layoutBox.X, layoutBox.Y - metrics.ScrollY, layoutBox.Width, layoutBox.Height);
+        if (CurrentLayoutBoxes() is { } boxes)
+        {
+            if (boxes.TryGetValue(element, out var layoutBox))
+                return new(layoutBox.X, layoutBox.Y - metrics.ScrollY, layoutBox.Width, layoutBox.Height);
+            // A complete layout with no generated box (e.g. display:none, including
+            // descendants) must not fall through to declared CSS width/height.
+            if (UsedLayout is not null) return default;
+        }
         if (element.LocalName is "html" or "body")
             return new(0, -metrics.ScrollY, metrics.Width, metrics.EffectiveContentHeight);
         var style = GetComputedStyle(element);
@@ -182,33 +188,47 @@ public sealed partial class HtmlPage : IDisposable
         ArgumentNullException.ThrowIfNull(element);
         var host = Browser?.Options.GetComputedStyle?.Invoke(element) ?? _pageOptions?.GetComputedStyle?.Invoke(element);
         if (host is not null) return new Dictionary<string, string>(host, StringComparer.OrdinalIgnoreCase);
-        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["display"] = element.HasAttribute("hidden") ? "none" : element.LocalName is "span" or "a" ? "inline" : "block",
-            ["position"] = "static",
-            ["visibility"] = "visible",
-            ["box-sizing"] = "content-box",
-            ["width"] = "auto",
-            ["height"] = "auto"
-        };
+        var boxes = CurrentLayoutBoxes(); // May synchronously publish a new UsedLayout.
         var metrics = GetLayoutMetrics();
-        // 先收集级联声明值，覆盖未被布局建模的属性；再用真实级联结果改写已建模属性的计算值。
-        CollectStyleValues(element, values, metrics);
-        HtmlDomRect? usedBox = null;
-        if (CurrentLayoutBoxes() is { } boxes && boxes.TryGetValue(element, out var box)) usedBox = box;
-        var computed = ComputeElementStyle(element, metrics);
-        HtmlComputedStyle.Write(values, computed, element, metrics.Width, HtmlTextStyle.Default.FontSize, usedBox);
-        if (usedBox is null)
+        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var styles = PrepareStyles(metrics);
+        try
         {
-            var rect = GetBoundingClientRectFallback(element, values, metrics);
-            if (values["width"] == "auto") values["width"] = Pixels(rect.Width);
-            if (values["height"] == "auto") values["height"] = Pixels(rect.Height);
+            var computed = styles.ComputeInherited(element, HtmlTextStyle.Default.FontSize, values, out var rootFont);
+            var used = UsedLayout?.GetBox(element);
+            // Older hosts only supply bounding rectangles. Never substitute the transformed paint
+            // union for a missing box in a full snapshot (e.g. a non-replaced inline element).
+            if (UsedLayout is null && boxes is not null && boxes.TryGetValue(element, out var box))
+                used = new(box.Width, box.Height, metrics.Width, metrics.Height, null, null);
+            HtmlComputedStyle.Write(values, computed, element, metrics, rootFont, used, UsedLayout?.GetGrid(element));
+            return values;
         }
-        return values;
+        finally { styles.EndLayout(); }
     }
 
     /// <summary>最近一次布局的元素盒模型（边界盒，含滚动前坐标），由布局面回写。</summary>
-    internal IReadOnlyDictionary<IElement, HtmlDomRect>? LayoutBoxes { get; set; }
+    internal IReadOnlyDictionary<IElement, HtmlDomRect>? LayoutBoxes
+    {
+        get;
+        set
+        {
+            if (ReferenceEquals(field, value)) return;
+            field = value;
+            UsedLayout = null;
+            StyleRevision++;
+        }
+    }
+
+    internal HtmlUsedLayout? UsedLayout
+    {
+        get;
+        set
+        {
+            if (ReferenceEquals(field, value)) return;
+            field = value;
+            StyleRevision++;
+        }
+    }
 
     /// <summary>由布局面提供：按需完成一次排版并返回最新盒模型，模拟浏览器的同步重排。</summary>
     internal Func<IReadOnlyDictionary<IElement, HtmlDomRect>?>? LayoutBoxesProvider { get; set; }
@@ -225,17 +245,9 @@ public sealed partial class HtmlPage : IDisposable
 
     internal Action<Action>? FrameScheduler => Browser?.Options.ScheduleFrame ?? _pageOptions?.ScheduleFrame;
 
-    private static HtmlDomRect GetBoundingClientRectFallback(IElement element, IReadOnlyDictionary<string, string> style, HtmlLayoutMetrics metrics)
-    {
-        if (element.LocalName is "html" or "body") return new(0, -metrics.ScrollY, metrics.Width, metrics.EffectiveContentHeight);
-        return new(CssPixels(style, "left"), CssPixels(style, "top") - metrics.ScrollY,
-            CssPixels(style, "width"), CssPixels(style, "height"));
-    }
-
     private static double CssPixels(IReadOnlyDictionary<string, string> values, string name) =>
         values.TryGetValue(name, out var text) && double.TryParse(text.TrimEnd().TrimEnd('p', 'x'), NumberStyles.Float,
             CultureInfo.InvariantCulture, out var value) && double.IsFinite(value) ? Math.Max(0, value) : 0;
-    private static string Pixels(double value) => value.ToString("0.###", CultureInfo.InvariantCulture) + "px";
     private static double FiniteNonNegative(double value) => double.IsFinite(value) ? Math.Max(0, value) : 0;
     private static bool IsFinite(HtmlDomRect rect) => double.IsFinite(rect.X) && double.IsFinite(rect.Y) &&
         double.IsFinite(rect.Width) && double.IsFinite(rect.Height) && rect.Width >= 0 && rect.Height >= 0;
@@ -852,9 +864,14 @@ public sealed partial class HtmlPage : IDisposable
 
     // A JS callback can mutate and read styles multiple times before Version is published.
     internal long StyleRevision { get; private set; }
+    // Unlike live CSSOM objects, the layout host must not invalidate itself when publishing a pass.
+    internal long LayoutRevision { get; private set; }
 
     internal void MarkDirty()
     {
+        LayoutRevision++;
+        LayoutBoxes = null;
+        UsedLayout = null;
         StyleRevision++;
         _dirty = true;
         _styleSourcesDirty = true;

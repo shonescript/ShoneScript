@@ -2,7 +2,6 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
-using AngleSharp.Dom;
 using AwAUI;
 using AwAUI.Graphics;
 using AwAUI.Headless;
@@ -118,10 +117,6 @@ internal static class LightweightRunner
                 // 页面自检脚本的结果（与 WebView 完全同一份脚本）
                 ReadPageReport(page, snapshot);
 
-                // 布局几何：轻量引擎的真实盒模型来自 HtmlLayoutResult，而不是 getBoundingClientRect 回退值
-                if (view.LayoutSurface?.LastLayout is { } layout && page is not null)
-                    FillGeometry(layout, page, snapshot);
-
                 // 整页分段截图并拼接
                 if (window is not null && platform is not null)
                     CaptureScreenshot(platform, window, view, options, snapshot);
@@ -234,7 +229,7 @@ internal static class LightweightRunner
                         _ => property.Value.ToString()
                     };
 
-            // 探针：样式与文本取页面脚本的实测值；几何随后由布局覆盖
+            // 两端均在同一脚本时点读取真实 DOMRect。后代的绘制并集会错误地把滚动区内容算进边框。
             if (root.TryGetProperty("probes", out var probes))
                 foreach (var item in probes.EnumerateArray())
                 {
@@ -307,84 +302,6 @@ internal static class LightweightRunner
         catch (Exception error)
         {
             snapshot.PageErrors.Add("解析 #report 失败：" + OneLine(error.Message));
-        }
-    }
-
-    /// <summary>用 HtmlLayoutResult 的真实绘制项回填探针与用例几何（轻量引擎的权威盒模型）。</summary>
-    private static void FillGeometry(ShoneHtml.Layout.HtmlLayoutResult layout, HtmlPage page, Snapshot snapshot)
-    {
-        var items = layout.Items;
-        var probes = page.Document.QuerySelectorAll("[data-probe]").ToArray();
-        var boxes = new Dictionary<IElement, Box>();
-        foreach (var element in probes)
-        {
-            double left = double.MaxValue, top = double.MaxValue, right = double.MinValue, bottom = double.MinValue;
-            foreach (var item in items)
-            {
-                if (item.Element is not { } owner) continue;
-                if (!ReferenceEquals(owner, element) && !element.Contains(owner)) continue;
-                var bounds = item.Bounds;
-                if (bounds.Width <= 0 && bounds.Height <= 0) continue;
-                left = System.Math.Min(left, bounds.Left);
-                top = System.Math.Min(top, bounds.Top);
-                right = System.Math.Max(right, bounds.Right);
-                bottom = System.Math.Max(bottom, bounds.Bottom);
-            }
-            if (left <= right && top <= bottom && right - left >= 0 && bottom - top >= 0)
-                boxes[element] = new Box { X = left, Y = top, W = right - left, H = bottom - top };
-        }
-
-        var byId = new Dictionary<string, IElement>(StringComparer.Ordinal);
-        foreach (var element in probes)
-            if (element.GetAttribute("data-probe") is { Length: > 0 } id)
-                byId[id] = element;
-
-        foreach (var row in snapshot.Probes)
-        {
-            if (!byId.TryGetValue(row.Id, out var element)) continue;
-            if (boxes.TryGetValue(element, out var box))
-            {
-                row.Box = box;
-                row.Note = null;
-            }
-            else
-            {
-                row.Box = null;
-                row.Note = "无绘制项（未参与布局或完全透明）";
-            }
-        }
-
-        // 用例卡片：取卡片内所有绘制项的并集
-        var sections = page.Document.QuerySelectorAll("section.case").ToArray();
-        foreach (var section in sections)
-        {
-            double left = double.MaxValue, top = double.MaxValue, right = double.MinValue, bottom = double.MinValue;
-            foreach (var item in items)
-            {
-                if (item.Element is not { } owner) continue;
-                if (!ReferenceEquals(owner, section) && !section.Contains(owner)) continue;
-                var bounds = item.Bounds;
-                if (bounds.Width <= 0 && bounds.Height <= 0) continue;
-                left = System.Math.Min(left, bounds.Left);
-                top = System.Math.Min(top, bounds.Top);
-                right = System.Math.Max(right, bounds.Right);
-                bottom = System.Math.Max(bottom, bounds.Bottom);
-            }
-            if (left > right || top > bottom) continue;
-            var id = section.Id;
-            if (string.IsNullOrEmpty(id)) continue;
-            var row = snapshot.Cases.FirstOrDefault(entry => entry.Id == id);
-            if (row is null)
-            {
-                row = new CaseRow
-                {
-                    Id = id,
-                    Cat = section.GetAttribute("data-cat") ?? "",
-                    Title = section.GetAttribute("data-title") ?? ""
-                };
-                snapshot.Cases.Add(row);
-            }
-            row.Box = new Box { X = left, Y = top, W = right - left, H = bottom - top };
         }
     }
 

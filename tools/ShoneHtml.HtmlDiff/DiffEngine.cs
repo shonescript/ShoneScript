@@ -79,13 +79,13 @@ internal static class DiffEngine
             var summary = Summary(caseId, meta.Cat ?? "", meta.Title ?? "");
             summary.Probes++;
 
-            if (!hasWeb)
+            if (!hasWeb || web is null)
             {
                 summary.Missing++;
                 rows.Add(new DiffRow { Case = caseId, Probe = id, Status = "仅轻量引擎有该元素", Detail = "" });
                 continue;
             }
-            if (!hasLight)
+            if (!hasLight || light is null)
             {
                 summary.Missing++;
                 rows.Add(new DiffRow { Case = caseId, Probe = id, Status = "轻量引擎缺少该元素", Detail = "WebView 侧存在" });
@@ -96,12 +96,15 @@ internal static class DiffEngine
             var unsupported = new List<string>();
             var hardDiff = false;
 
-            // 几何：轻量引擎取布局盒，WebView 取 getBoundingClientRect。
+            // 几何：两端都使用页面在采样时读取的 getBoundingClientRect。
             // 位置以各自用例卡片左上角为基准，避免整页累计高度漂移淹没单点差异。
             var lightOrigin = lightCaseOrigins.GetValueOrDefault(caseId);
             var webOrigin = webCaseOrigins.GetValueOrDefault(caseId);
-            if (light!.Box is { } lightBox && web!.Box is { } webBox)
+            if (light.Box is { } lightBox && web.Box is { } webBox)
             {
+                // 无布局盒时 DOMRect 是视口原点的空矩形，不属于用例局部坐标系。
+                if (lightBox is { X: 0, Y: 0, W: 0, H: 0 } || webBox is { X: 0, Y: 0, W: 0, H: 0 })
+                    lightOrigin = webOrigin = default;
                 var lightX = lightBox.X - lightOrigin.X;
                 var lightY = lightBox.Y - lightOrigin.Y;
                 var webX = webBox.X - webOrigin.X;

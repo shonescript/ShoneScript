@@ -30,6 +30,7 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
     private readonly HtmlLayout _layout = new();
     private readonly Dictionary<IElement, HtmlBitmapCache> _images = new(ReferenceEqualityComparer.Instance);
     private HtmlLayoutResult? _result;
+    private long _layoutRevision;
     private HtmlScrollFrame? _frame;
     private UiSize _frameSize;
     private TextEngine? _textEngine;
@@ -45,6 +46,13 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         HtmlCssBridge.EnsureRegistered();
         // CSSOM 读取（getComputedStyle/getBoundingClientRect）需要实测盒模型：按需排版，等价于浏览器的同步重排。
         _page.LayoutBoxesProvider = EnsureLayoutBoxes;
+    }
+
+    internal void UseMeasurementContext(HtmlAwAUILayoutSurface previous)
+    {
+        _textEngine = previous._textEngine;
+        _width = previous._width;
+        _height = previous._height;
     }
 
     public HtmlPage Page => _page;
@@ -88,6 +96,8 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         NativeControlHost?.Clear();
         foreach (var bitmap in _images.Values) bitmap.Dispose();
         _images.Clear();
+        foreach (var background in _backgrounds.Values) background.Dispose();
+        _backgrounds.Clear();
         _inlineSvg.Clear();
         _svgSourceChars = 0;
         _layout.Clear();
@@ -154,18 +164,27 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
             try
             {
                 context.DrawingContext.ClipRect(ToUiRect(placed.Clip));
-                if (item.Background is { } background && background.A > 0)
-                    context.DrawingContext.FillRect(rect, ToUiColor(background));
-                if (item.BorderWidth > 0 && item.BorderColor.A > 0)
-                    context.DrawingContext.StrokeRect(rect, ToUiColor(item.BorderColor),
-                        new Stroke((float)item.BorderWidth));
+                var imageRect = item.ImageBounds is { } imageBounds ? ToUiRect(_frame.Place(item, imageBounds).Bounds) : default;
+                if (item.Geometry is { Matrix: var matrix, Box: var box } geometry)
+                {
+                    if (matrix.Determinant == 0) continue;
+                    // Keep the scroll clip in viewport coordinates. Draw the untransformed fragment
+                    // at its local origin so large document offsets cancel before converting to float.
+                    var x = placed.Bounds.X - Math.Min(0, matrix.A * box.Width) - Math.Min(0, matrix.C * box.Height);
+                    var y = placed.Bounds.Y - Math.Min(0, matrix.B * box.Width) - Math.Min(0, matrix.D * box.Height);
+                    context.DrawingContext.Transform(new System.Numerics.Matrix3x2((float)matrix.A, (float)matrix.B,
+                        (float)matrix.C, (float)matrix.D, (float)x, (float)y));
+                    rect = new UiRect(0, 0, (float)box.Width, (float)box.Height);
+                    if (geometry.Image is { } source) imageRect = ToUiRect(source.Offset(-box.X, -box.Y));
+                }
+                PaintBox(context.DrawingContext, item, rect);
 
-                if (item.Element.LocalName == "iframe" && item.ImageBounds is { } frameBounds)
-                    PaintChild(context, item.Element, ToUiRect(_frame.Place(item, frameBounds).Bounds));
-                else if (item.Element.LocalName == "svg" && item.ImageBounds is { } svgBounds)
-                    PaintInlineSvg(context.DrawingContext, item, ToUiRect(_frame.Place(item, svgBounds).Bounds));
-                else if (item.ImageBounds is { } imageBounds && TryGetBitmap(item.Element) is { } image)
-                    context.DrawingContext.DrawImage(image, ToUiRect(_frame.Place(item, imageBounds).Bounds));
+                if (item.Element.LocalName == "iframe" && item.ImageBounds is not null)
+                    PaintChild(context, item.Element, imageRect);
+                else if (item.Element.LocalName == "svg" && item.ImageBounds is not null)
+                    PaintInlineSvg(context.DrawingContext, item, imageRect);
+                else if (item.ImageBounds is not null && TryGetBitmap(item.Element) is { } image)
+                    PaintImage(context.DrawingContext, image, imageRect, item.ObjectFit);
                 else if (item.Element.LocalName == "canvas" && TryGetBitmap(item.Element) is { } canvas)
                     context.DrawingContext.DrawImage(canvas, rect);
 
@@ -180,8 +199,11 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
                     ControlOverlayRequested?.Invoke(item.Element, controlRect);
                     // Keep a visible, deterministic fallback when no native host is attached.
                     if (ControlHost is null && ControlOverlayRequested is null)
-                        context.DrawingContext.StrokeRect(controlRect, ToUiColor(item.BorderColor.A > 0
-                            ? item.BorderColor : HtmlColor.FromRgb(130, 130, 130)), new Stroke(1));
+                    {
+                        if (item.Geometry is { Control: { } sourceControl, Box: var layoutBox })
+                            controlRect = ToUiRect(sourceControl.Offset(-layoutBox.X, -layoutBox.Y));
+                        PaintControl(context, item, controlRect);
+                    }
                 }
             }
             finally
@@ -208,7 +230,7 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
 
     private void EnsureLayout(float width, float height, TextEngine textEngine)
     {
-        if (_textEngine is not null && ReferenceEquals(_textEngine, textEngine) &&
+        if (_layoutRevision == _page.LayoutRevision && _textEngine is not null && ReferenceEquals(_textEngine, textEngine) &&
             Math.Abs(_width - width) < 0.01f && Math.Abs(_height - (_page.GetLayoutMetrics().Height is > 0 and var h ? h : height)) < 0.01f && _result is not null)
             return;
 
@@ -216,7 +238,8 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         _width = Math.Max(1, width);
         var viewport = _page.GetLayoutMetrics();
         _height = viewport.Height > 0 ? (float)viewport.Height : Math.Max(0, height);
-        _result = _layout.Get(_page.Document, _page.Version, _width,
+        _layoutRevision = _page.LayoutRevision;
+        _result = _layout.Get(_page.Document, _layoutRevision, _width,
             (text, style) => MeasureText(text, style, textEngine), _height,
             externalStyleSheet: _page.GetExternalStyle,
             imageSize: element => GetImageSize(element),
@@ -233,6 +256,8 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         var boxes = new Dictionary<IElement, HtmlDomRect>(ReferenceEqualityComparer.Instance);
         foreach (var item in result.Items)
         {
+            // A block's own border box, not its overflowing glyphs, defines its DOMRect.
+            if (item.Text is not null && result.UsedLayout.GetBox(item.Element) is not null) continue;
             var bounds = item.Bounds;
             if (boxes.TryGetValue(item.Element, out var existing))
             {
@@ -245,6 +270,7 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
             else boxes[item.Element] = new(bounds.X, bounds.Y, Math.Max(0, bounds.Width), Math.Max(0, bounds.Height));
         }
         _page.LayoutBoxes = boxes;
+        _page.UsedLayout = result.UsedLayout;
     }
 
     private static LayoutSize MeasureText(string text, HtmlTextStyle htmlStyle, TextEngine engine)
@@ -257,12 +283,22 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
             FontStyle = htmlStyle.Italic ? FontStyle.Italic : FontStyle.Normal,
             Color = ToUiColor(htmlStyle.Color),
         };
-        var layout = engine.CreateLayout(text, new ParagraphStyle { TextStyle = style });
+        var paragraph = new ParagraphStyle { TextStyle = style };
+        var layout = engine.CreateLayout(text, paragraph);
+        // Paragraph width excludes trailing whitespace. Measure a space between glyphs
+        // so collapsed spaces also advance the cursor between separate inline boxes.
+        if (layout.Width == 0 && text.Length > 0 && text.AsSpan().IndexOfAnyExcept(' ') < 0)
+        {
+            var advance = engine.CreateLayout("x x", paragraph).Width - engine.CreateLayout("xx", paragraph).Width;
+            return new LayoutSize(Math.Max(0, advance) * text.Length, layout.Height);
+        }
         return new LayoutSize(layout.Width, layout.Height);
     }
 
     private LayoutSize? GetImageSize(IElement element)
     {
+        if (_page.ImageState(element) is { NaturalWidth: > 0, NaturalHeight: > 0 } image)
+            return new LayoutSize(image.NaturalWidth, image.NaturalHeight);
         var pixels = _page.GetPixels(element);
         return pixels is null ? null : new LayoutSize(pixels.Width, pixels.Height);
     }

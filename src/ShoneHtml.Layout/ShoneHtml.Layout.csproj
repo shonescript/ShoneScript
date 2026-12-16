@@ -6,6 +6,7 @@
     <RootNamespace>ShoneHtml.Layout</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="ShoneHtml.AwAUI" />
     <ProjectReference Include="../ShoneHtml/ShoneHtml.csproj" />
     <PackageReference Include="AngleSharp" Version="1.10.5" />
   </ItemGroup>

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Xml;
 using AngleSharp.Dom;
 using AngleSharp.Html.Dom;
 using ShoneJs.Runtime;
@@ -11,21 +12,49 @@ internal sealed class HtmlImage
     internal bool Pending;
     internal byte[]? Bytes;
     internal HtmlRendererPixels? Pixels { get; private set; }
-    internal int NaturalWidth => Pixels?.Width ?? 0;
-    internal int NaturalHeight => Pixels?.Height ?? 0;
+    internal int NaturalWidth { get; private set; }
+    internal int NaturalHeight { get; private set; }
     internal string CurrentSrc = "";
 
     internal void Load(byte[] bytes, HtmlRendererPixels image, string source)
     {
         Bytes = bytes;
         Pixels = image;
+        (NaturalWidth, NaturalHeight) = NaturalSize(bytes, image);
         CurrentSrc = source;
+    }
+
+    // The SVG renderer may rasterize at the viewBox resolution. That is not a
+    // natural CSS size: a ratio alone is contained in the default 300x150 box.
+    private static (int Width, int Height) NaturalSize(byte[] bytes, HtmlRendererPixels image)
+    {
+        var raster = (image.Width, image.Height);
+        if (HtmlRaster.GetPixelCount(bytes) != 0) return raster;
+        try
+        {
+            using var stream = new MemoryStream(bytes, writable: false);
+            using var reader = XmlReader.Create(stream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Ignore, XmlResolver = null });
+            if (reader.MoveToContent() != XmlNodeType.Element || reader.LocalName != "svg" ||
+                Definite(reader.GetAttribute("width")) || Definite(reader.GetAttribute("height"))) return raster;
+            var viewBox = reader.GetAttribute("viewBox").AsSpan();
+            Span<Range> parts = stackalloc Range[5];
+            if (viewBox.SplitAny(parts, ", \t\r\n", StringSplitOptions.RemoveEmptyEntries) != 4 ||
+                !double.TryParse(viewBox[parts[2]], NumberStyles.Float, CultureInfo.InvariantCulture, out var w) ||
+                !double.TryParse(viewBox[parts[3]], NumberStyles.Float, CultureInfo.InvariantCulture, out var h) ||
+                !double.IsFinite(w) || !double.IsFinite(h) || w <= 0 || h <= 0) return raster;
+            return w / h > 2 ? (300, (int)Math.Round(300 * (h / w))) : ((int)Math.Round(150 * (w / h)), 150);
+        }
+        catch (XmlException) { return raster; }
+
+        static bool Definite(string? value) => value?.Trim() is { Length: > 0 } size &&
+            !size.EndsWith('%') && !size.Equals("auto", StringComparison.OrdinalIgnoreCase);
     }
 
     internal void Reset()
     {
         Bytes = null;
         Pixels = null;
+        NaturalWidth = NaturalHeight = 0;
         CurrentSrc = "";
     }
 }
