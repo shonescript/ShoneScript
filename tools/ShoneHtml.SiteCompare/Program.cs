@@ -40,6 +40,20 @@ internal static class Program
             return 0;
         }
 
+        if (options.Mode == "once")
+        {
+            // Single site+engine in a throwaway process; used by --isolate so a hung page
+            // script cannot stall the rest of the matrix.
+            var only = SiteCatalog.Sites.FirstOrDefault(site => string.Equals(site.Key, options.Sites?[0], StringComparison.OrdinalIgnoreCase))
+                       ?? throw new ArgumentException($"Unknown site key '{options.Sites?[0]}'.");
+            var onlyEngine = options.Engine == "shone" ? JsEngineEnum.ShoneJs : JsEngineEnum.ClearScriptV8;
+            var single = await RunSiteAsync(only, onlyEngine, options);
+            var singleJson = JsonSerializer.Serialize(new List<SiteMetrics> { single }, JsonContext.Default.ListSiteMetrics);
+            if (options.Output is { Length: > 0 } singleOutput) File.WriteAllText(singleOutput, singleJson);
+            else Console.WriteLine(singleJson);
+            return 0;
+        }
+
         var sites = options.Sites is { Count: > 0 } keys
             ? SiteCatalog.Sites.Where(site => keys.Contains(site.Key, StringComparer.OrdinalIgnoreCase)).ToArray()
             : SiteCatalog.Sites;
@@ -61,12 +75,22 @@ internal static class Program
         foreach (var engine in engines)
         {
             Console.Write($"[{DateTime.Now:HH:mm:ss}] {site.Name} / {engine} ... ");
-            var metrics = await RunSiteAsync(site, engine, options);
+            SiteMetrics metrics;
+            try
+            {
+                metrics = options.Isolate
+                    ? await RunIsolatedAsync(site, engine, options)
+                    : await RunSiteAsync(site, engine, options);
+            }
+            catch (Exception error) { metrics = Failure(site, engine, error, Stopwatch.StartNew()); }
             results.Add(metrics);
             Console.WriteLine($"{metrics.Verdict} | http={metrics.HttpStatus} | dom={metrics.DomNodes} | " +
                               $"items={metrics.LayoutItems} | text={metrics.TextChars} | canvas={metrics.CanvasPainted}/{metrics.CanvasCount} | " +
                               $"svg={metrics.SvgInline}/{metrics.SvgImageDecoded} | jsErr={metrics.ScriptErrors} | " +
                               $"resFail={metrics.ResourceFailures} | {metrics.ElapsedMs.ToString("F0", CultureInfo.InvariantCulture)}ms");
+            // Persist after every row so an abandoned navigation cannot lose finished measurements.
+            if (options.Output is { Length: > 0 } partial)
+                File.WriteAllText(partial, JsonSerializer.Serialize(results, JsonContext.Default.ListSiteMetrics));
         }
 
         var json = JsonSerializer.Serialize(results, JsonContext.Default.ListSiteMetrics);
@@ -154,7 +178,7 @@ internal static class Program
 
         try
         {
-            return await completion.Task.WaitAsync(options.Timeout + TimeSpan.FromSeconds(options.SettleMilliseconds / 1000.0 + 30));
+            return await completion.Task.WaitAsync(options.Timeout + TimeSpan.FromSeconds(options.SettleMilliseconds / 1000.0 + 5));
         }
         catch (TimeoutException)
         {
@@ -165,6 +189,62 @@ internal static class Program
                 ElapsedMs = stopwatch.Elapsed.TotalMilliseconds
             };
         }
+    }
+
+    // Runs one site+engine in a child process so a runaway page script can be killed
+    // instead of blocking (or starving the CPU of) every later measurement.
+    private static async Task<SiteMetrics> RunIsolatedAsync(Site site, JsEngineEnum engine, Options options)
+    {
+        var executable = Environment.ProcessPath ?? throw new InvalidOperationException("Cannot resolve the host executable.");
+        var resultFile = Path.Combine(Path.GetTempPath(), $"sitecompare-{site.Key}-{engine}-{Guid.NewGuid():N}.json");
+        var start = new ProcessStartInfo(executable)
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            WorkingDirectory = Environment.CurrentDirectory
+        };
+        foreach (var argument in new[]
+                 {
+                     "once", "--site", site.Key, "--engine", engine == JsEngineEnum.ShoneJs ? "shone" : "v8",
+                     "--timeout-seconds", ((int)options.Timeout.TotalSeconds).ToString(CultureInfo.InvariantCulture),
+                     "--settle-ms", options.SettleMilliseconds.ToString(CultureInfo.InvariantCulture),
+                     "--out", resultFile
+                 })
+            start.ArgumentList.Add(argument);
+
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("Failed to start the child process.");
+        _ = process.StandardOutput.ReadToEndAsync();
+        _ = process.StandardError.ReadToEndAsync();
+        using var budget = new CancellationTokenSource(options.Timeout + TimeSpan.FromSeconds(options.SettleMilliseconds / 1000.0 + 15));
+        try { await process.WaitForExitAsync(budget.Token); }
+        catch (OperationCanceledException)
+        {
+            try { process.Kill(entireProcessTree: true); } catch { /* best effort */ }
+            try { File.Delete(resultFile); } catch { /* best effort */ }
+            return new SiteMetrics
+            {
+                Key = site.Key, Name = site.Name, Category = site.Category, Url = site.Url, Engine = engine.ToString(),
+                Verdict = "HANG", Status = "page script never yielded; child process killed",
+                ElapsedMs = (options.Timeout + TimeSpan.FromSeconds(options.SettleMilliseconds / 1000.0 + 15)).TotalMilliseconds
+            };
+        }
+        try
+        {
+            if (File.Exists(resultFile))
+            {
+                var rows = JsonSerializer.Deserialize(File.ReadAllText(resultFile), JsonContext.Default.ListSiteMetrics);
+                if (rows is { Count: > 0 }) return rows[0];
+            }
+        }
+        catch { /* fall through to a status row */ }
+        finally { try { File.Delete(resultFile); } catch { /* best effort */ } }
+        return new SiteMetrics
+        {
+            Key = site.Key, Name = site.Name, Category = site.Category, Url = site.Url, Engine = engine.ToString(),
+            Verdict = "CRASH", Status = $"child exited with code {process.ExitCode}",
+            ElapsedMs = 0
+        };
     }
 
     private static SiteMetrics Measure(Site site, JsEngineEnum engine, HtmlBrowser browser, HtmlBrowserView view,
@@ -435,10 +515,11 @@ internal static class SiteCatalog
 internal sealed class Options
 {
     public const string Usage =
-        "Usage: ShoneHtml.SiteCompare [sites|probe] [--engine v8|shone|both] [--site key]... [--timeout-seconds N] [--settle-ms N] [--out file.json]";
+        "Usage: ShoneHtml.SiteCompare [sites|probe] [--engine v8|shone|both] [--isolate] [--site key]... [--timeout-seconds N] [--settle-ms N] [--out file.json]";
 
     public string Mode { get; private set; } = "sites";
     public string Engine { get; private set; } = "both";
+    public bool Isolate { get; private set; }
     public List<string>? Sites { get; private set; }
     public TimeSpan Timeout { get; private set; } = TimeSpan.FromSeconds(12);
     public int SettleMilliseconds { get; private set; } = 3000;
@@ -453,6 +534,12 @@ internal sealed class Options
             {
                 case "sites":
                     options.Mode = "sites";
+                    break;
+                case "once":
+                    options.Mode = "once";
+                    break;
+                case "--isolate":
+                    options.Isolate = true;
                     break;
                 case "probe":
                     options.Mode = "probe";
@@ -490,6 +577,7 @@ internal sealed class PumpContext : SynchronizationContext, IDisposable
 {
     private readonly BlockingCollection<(SendOrPostCallback Callback, object? State)> _queue = new();
     private readonly Thread _thread;
+    private volatile bool _disposed;
 
     public PumpContext()
     {
@@ -504,15 +592,18 @@ internal sealed class PumpContext : SynchronizationContext, IDisposable
 
     public override void Post(SendOrPostCallback callback, object? state)
     {
+        if (_disposed) return;
         try { _queue.Add((callback, state)); }
         catch (InvalidOperationException) { }
     }
 
     public void Dispose()
     {
-        _queue.CompleteAdding();
+        _disposed = true;
+        try { _queue.CompleteAdding(); } catch (ObjectDisposedException) { }
         if (Thread.CurrentThread != _thread) _thread.Join(TimeSpan.FromSeconds(1));
-        _queue.Dispose();
+        // Deliberately keep the collection alive: an abandoned navigation may still be
+        // draining the queue on the pump thread, and disposing it there crashes the process.
     }
 }
 

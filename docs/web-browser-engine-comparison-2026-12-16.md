@@ -23,6 +23,8 @@
 
 一句话结论：**系统 WebView 引擎在 32 个站点上全部正常**；**轻量引擎的 HTML/CSS/Canvas 实现已能“画出”多数中文站点的首屏静态内容，但内联 SVG、CSR 空壳站、`document.write`、资源预算、UA 标识这几处缺口会让一批站点不可用**；ShoneJs 与 V8 的差距集中在 JS 运行时能力（解构、Symbol/Intl、生成器、执行步数上限），HTML/CSS/SVG/Canvas 表现两者完全一致。
 
+> **本文档为修复前基线。修复后复测结果见第 11–13 节（含逐站对照、新回归问题与后续建议）。**
+
 ---
 
 ## 1. 测试方法与口径
@@ -348,3 +350,181 @@ dotnet run --project samples/ShoneHtml.AwAUI.Demo -- --url https://www.bilibili.
 - **系统 WebView 引擎可以拿来当基线**：32/32 站点全部正常，包含重定向与反爬跳转，没有发现宿主层（AwAUI WebView Win32）缺陷。
 - **轻量引擎当前定位**：适合“以 HTML/CSS 静态内容为主 + 少量脚本”的页面（门户、博客、政务、12306、Gitee 这类都能出内容）；**不适合**重 CSR 的 SPA（大众点评、小红书、爱奇艺、B 站）与依赖 WebGL/内联 SVG 的页面。
 - **两个轻量 JS 引擎的取舍**：V8 在脚本成功率上明显更稳（89 vs 329 个错误、零脚本错误的站点 5 vs 0、B 站/头条能出内容），ShoneJs 的优势是纯托管、无原生依赖；**HTML/CSS/SVG/Canvas 的表现完全一致，差异 100% 来自 JS 运行时**。
+
+---
+
+## 11. 回归验证（团队修复后复测，2026-12-16 12:00）
+
+复测对象：提交 `b1774e7 Fix dom and layout bugs`、`0d2af28 Fix svg geometry bugs`（68 个文件，+3777/−340，含 ShoneJs 解构/生成器/迭代器/Intl、ShoneHtml 的 `document.write`、Web Components、StyleSheet、SVG 几何与内联 SVG 绘制）。
+
+### 11.1 复测口径
+
+- 能力探针：`probe` 模式原样重跑（79 项，与上轮同一份探针代码）。
+- 站点矩阵：同一份 `SiteCompare` 管线，新增 `--isolate` 模式（每站起独立子进程，超时强杀），保证一个站点挂死不影响其余站点；结果写入 `tools/ShoneHtml.SiteCompare/results-sites2.json`。
+- 判定预算：导航 15 s + 稳定期 3 s（超时记为 `TIMEOUT`）。对全部 `TIMEOUT` 站点再用 60 s 预算单独复测一次（`hangcheck.json`），确认是**挂死**而非慢。
+- 单元测试：`ShoneHtml.Tests` 198 通过 / `ShoneJS.Tests` 1055 通过 / `ShoneHtml.AwAUI.Tests` 71 通过，0 失败（2 跳过）。
+- 系统引擎：`百度 / 哔哩哔哩 / 淘宝 / 知乎` 实机抽测 4/4 正常（2–8 秒出真实标题），无回归。
+
+### 11.2 能力探针：79 项
+
+| 引擎 | 修复前 | 修复后 | 唯一失败项 |
+|---|---|---|---|
+| ClearScriptV8 | 72 / 79 | **78 / 79** | `canvas.webgl` |
+| ShoneJs | 64 / 79 | **78 / 79** | `canvas.webgl` |
+
+由 FAIL → PASS 的项：`es.array-destructuring`、`es.object-destructuring`、`es.generator-forof`、`es.symbol`、`es.intl`、`css.supports`、`css.supports-string`、`css.insert-rule`、`dom.custom-elements`、`dom.shadow-dom`、`svg.path-totalLength`、`svg.getBBox`、`dom.form-validation`。**两个引擎的探针结果第一次完全一致**，探针页的 `inlineSvgBoxes` 也从 0 变为 1。
+
+### 11.3 逐站对照（布局绘制项数，越大越接近真实首屏）
+
+| 站点 | V8 修复前 → 后 | ShoneJs 修复前 → 后 | 备注 |
+|---|---|---|---|
+| 百度 | OK 175 → OK 175 | PARTIAL 175 → PARTIAL 175 | — |
+| 搜狗 | PARTIAL 88 → PARTIAL 88 | PARTIAL 88 → PARTIAL 88 | — |
+| 必应中国 | OK 41 → OK 45 | PARTIAL 41 → PARTIAL 45 | — |
+| 腾讯网 | PARTIAL 1060 → **OK 2314** | PARTIAL 1059 → PARTIAL 1003 | 首屏内容翻倍 |
+| 新浪 | PARTIAL 1944 → PARTIAL 1922 | PARTIAL 1948 → PARTIAL 1922 | — |
+| 网易 | PARTIAL 1635 → **TIMEOUT 0** | PARTIAL 1626 → PARTIAL 1617 | **新回归：V8 挂死** |
+| 搜狐 | PARTIAL 499 → PARTIAL 487 | PARTIAL 499 → PARTIAL 487 | — |
+| 凤凰网 | PARTIAL 1258 → **TIMEOUT 0** | PARTIAL 1258 → PARTIAL 1257 | **新回归：V8 挂死** |
+| 中国政府网 | PARTIAL 507 → PARTIAL 478 | PARTIAL 401 → PARTIAL 401 | `document.write` 已生效，V8 脚本错误 4→2 |
+| 淘宝 | PARTIAL 280 → **TIMEOUT 0** | PARTIAL 212 → **TIMEOUT 0** | **新回归：双引擎均挂死** |
+| 京东 | PARTIAL 254 → **TIMEOUT 0** | PARTIAL 253 → PARTIAL 253 | 新回归：V8 挂死 |
+| 天猫 | PARTIAL 273 → **TIMEOUT 0** | PARTIAL 215 → **TIMEOUT 0** | 新回归：双引擎均挂死 |
+| 拼多多 | PARTIAL 177 → **OK 177** | PARTIAL 177 → PARTIAL 177 | — |
+| 美团 | PARTIAL 289 → **OK 299** | PARTIAL 289 → PARTIAL 299 | — |
+| 大众点评 | BROKEN 0 → **TIMEOUT 0** | BROKEN 0 → BROKEN 0 | CSR 壳仍未启动 |
+| 携程 | PARTIAL 14 → PARTIAL 14 | PARTIAL 14 → PARTIAL 14 | 服务端只回壳 |
+| 高德地图 | PARTIAL 14 → **OK 15** | PARTIAL 14 → PARTIAL 14 | — |
+| 12306 | OK 397 → OK 397 | PARTIAL 397 → PARTIAL 397 | — |
+| 知乎 | PARTIAL 111 → **TIMEOUT 0** | PARTIAL 109 → PARTIAL 112 | 新回归：V8 挂死 |
+| 微博 | EMPTY 2 → EMPTY 2 | EMPTY 1 → EMPTY 1 | 服务端反爬页 |
+| 豆瓣 | PARTIAL 1407 → PARTIAL 1406 | PARTIAL 1418 → PARTIAL 1417 | — |
+| 小红书 | BROKEN 0 → **TIMEOUT 0** | BROKEN 0 → **PARTIAL 465** | ShoneJs 首次画出内容 |
+| 哔哩哔哩 | PARTIAL 1186 → **TIMEOUT 0** | BROKEN 0 → **PARTIAL 597** | ShoneJs 空壳已修复，V8 转为挂死 |
+| 爱奇艺 | BROKEN 0 → **OK 196** | BROKEN 0 → BROKEN 0 | V8 侧 P0 已解决 |
+| 优酷 | PARTIAL 1507 → **OK 1485** | PARTIAL 1507 → PARTIAL 1487 | — |
+| 快手 | EMPTY 4 → EMPTY 4 | EMPTY 4 → EMPTY 4 | UA 默认值仍带 `ShoneHtml/…` 后缀，见 11.5 |
+| 今日头条 | PARTIAL 518 → **TIMEOUT 0** | EMPTY 3 → EMPTY 3 | — |
+| CSDN | PARTIAL 1458 → PARTIAL 1525 | PARTIAL 1400 → PARTIAL 1467 | — |
+| 掘金 | PARTIAL 190 → **TIMEOUT 0** | PARTIAL 190 → PARTIAL 202 | 新回归：V8 挂死 |
+| 博客园 | OK 1030 → OK 1029 | PARTIAL 765 → PARTIAL 761 | — |
+| Gitee | OK 1536 → **TIMEOUT 0** | PARTIAL 1536 → PARTIAL 1444 | 新回归：V8 挂死 |
+| 阿里云 | PARTIAL 1372 → PARTIAL **3527** | PARTIAL 1372 → PARTIAL 1411 | V8 首屏内容 2.6 倍 |
+
+### 11.4 汇总指标
+
+| 指标 | V8 修复前 → 后 | ShoneJs 修复前 → 后 |
+|---|---|---|
+| OK / PARTIAL / BROKEN / EMPTY / TIMEOUT | 5 / 22 / 3 / 2 / 0 → **10 / 7 / 0 / 2 / 12** | 0 / 25 / 4 / 3 / 0 → 0 / 25 / 2 / 3 / **2** |
+| 布局绘制项合计 | 19226 → 15585（被 12 个挂死站拖累） | 16971 → **17520** |
+| 脚本错误合计 | 89 → 170 | 329 → **304** |
+| 资源失败 | 266 → **126** | 264 → **168** |
+| 图片解码率 | 870/1687 = 51.6% → 783/1218 = **64.3%** | 816/1620 = 50.4% → 1227/1684 = **72.9%** |
+| 内联 `<svg>` 得到绘制项 | 98（27%）→ **144（69%）** | 78（37%）→ **195（62%）** |
+| 平均单站耗时（不含挂死） | 6.2 s → 7.6 s | 7.6 s → 9.1 s |
+
+### 11.5 旧问题清单逐条验收
+
+| 旧编号 | 问题 | 结论 | 证据 |
+|---|---|---|---|
+| P0-1 | 内联 `<svg>` 完全不绘制 | ✅ **已修复** | 新增 `HtmlAwAUILayoutSurface.Svg.cs`：`AwAUI.Svg` 解析 → `DisplayList` 光栅化，支持 `currentColor`、带尺寸/版本缓存与预算；探针 `inlineSvgBoxes` 0→1，站点绘制项 98→144 |
+| P0-2 | CSR 空壳站无法渲染 | ⚠️ **部分修复** | 爱奇艺 V8 0→196、小红书 ShoneJs 0→465、B 站 ShoneJs 0→597；大众点评仍 0（ShoneJs）/挂死（V8），微博仍为反爬页 |
+| P0-3 | UA 硬编码 | ⚠️ **未完全修复** | `HtmlBrowserOptions.UserAgent` 已可配置，默认改为 Chrome 159 UA，但仍带 `ShoneHtml/0.2.4.0` 产品后缀。实测同样 URL：带后缀 63 B，去掉后缀 368 KB（快手） |
+| P0-4 | 页面资源 128 上限 | ⚠️ **部分修复** | `MaximumPageResources` 默认 128→512，全局资源失败 266→126；但 `HtmlPublicNetwork.Scope` 仍 `Math.Min(options.MaximumPageResources, 128)`，阿里云仍 81 次 `image/Budget` 失败 |
+| P1-5 | `document.write` 未实现 | ✅ **已修复** | 新增 `HtmlDocumentWrite.cs`（解析插入点、脚本跨域/预算保护、嵌套深度 16），政府网 V8 脚本错误 4→2 |
+| P1-6 | 全局代理缺 `self.onmessage` | ✅ **已修复** | 新增 `HtmlMessaging.cs`；本轮未再出现相关错误 |
+| P1-7 | DOM 接口构造器不全 | ✅ **已修复** | 新增 `HtmlDomTokens.cs` 及 WebIDL 原型链挂接；`HTMLDivElement`、`DOMTokenList` 报错消失 |
+| P1-8 | ShoneJs 解构/Symbol/生成器/Intl | ✅ **已修复** | 探针 5 项全部 PASS；新增 `Interpreter.Bindings/Generators/Iterators`、`NumberFormatObject` |
+| P1-9 | 执行步数上限误杀 | ⚠️ **仍存在** | 本轮仍出现 2 次 `Execution step limit exceeded`（12306 `handleIframeInner.js`、小红书 `as/ds`）；默认 `MaximumLoopIterations` 仍为 1,000,000 |
+| P1-10 | ShoneJs 下 B 站/头条空壳 | ⚠️ **一半修复** | B 站 0→597 项；今日头条 ShoneJs 仍 3 项（17 节点） |
+| P1-11 | `Value is not callable` 掩盖原因 | ⚠️ **仅措辞改善** | 现为 `X is not callable (Undefined) at 行:列`，能定位到行，但**根因仍在**：`Math.random`、`Date.now`、`Object.prototype.toString.call`、`hasOwnProperty.call`、`String.prototype.includes` 这类内建方法被“取值后再调用”时返回 Undefined |
+| P1-12 | 带凭据跨域 XHR | ❔ 未复现 | 淘宝/天猫本轮挂死，无法验证；结果中已不含该错误 |
+| P2-13 | 无 `customElements` / Shadow DOM | ✅ **已修复** | 探针 `dom.custom-elements`、`dom.shadow-dom` PASS（新增 `HtmlWebComponents.cs`） |
+| P2-14 | `style.sheet` / `insertRule` 缺失 | ✅ **已修复** | 探针 `css.insert-rule` PASS（新增 `HtmlDomStyleSheets.cs`） |
+| P2-15 | 无 WebGL | ❌ **未修（建议文档化）** | 探针 `canvas.webgl` 仍是唯一失败项 |
+| P2-16 | `form.checkValidity()` 不校验 `required` | ✅ **已修复** | 探针 `dom.form-validation` PASS |
+| P2-17 | `CSS.supports()` 两引擎不一致 | ✅ **已修复** | 双引擎均 PASS 且语义一致 |
+| P2-18 | `getBBox` / `getTotalLength` 缺失 | ✅ **已修复** | 探针两项 PASS（新增 `HtmlSvgGeometry.cs`） |
+| P2-19 | ShoneJs 脚本错误量远高于 V8 | ⚠️ **略改善** | 329→304，但仍是 V8 的 1.8 倍，且错误性质从“语法不支持”转为“内建方法取值不可调用” |
+
+### 11.6 新回归（P0）：V8 在 12 个站点上永久挂死
+
+- **现象**：`网易、凤凰网、淘宝、京东、天猫、大众点评、知乎、小红书、哔哩哔哩、今日头条、掘金、Gitee` 在 ClearScriptV8 下导航后 **永不返回**（60 s 预算复测仍无结果），上轮这些站点全部能在 5–7 s 内出内容。ShoneJs 侧仅 `淘宝、天猫` 两站挂死。
+- **为什么比以前更严重**：修复让页面脚本“跑得更深”（此前脚本在 `document.write`、`customElements`、`XMLHttpRequest` 等缺失 API 处早早抛错退出），于是部分站点的脚本进入了不终止的分支。
+- **现场证据**（`dotnet-stack` 采样）：
+  - 网易：卡在 V8 执行页面脚本 → 回宿 `queueMicrotask` 桥接（`HtmlV8ScriptHost.EnqueueMicrotask` → `HtmlScriptHost.BindWebApis`）循环，CPU 100%；
+  - 知乎：卡在 V8 内部纯脚本执行（无任何 .NET 栈帧），即页面 JS 自己在长循环里。
+- **放大问题的实现缺陷**：`HtmlV8ScriptHost` 只在**执行前**检查一次 `_lifetime.ThrowIfCancellationRequested()`（见 [HtmlV8ScriptHost.cs](file:///e:/ShoneScript/src/ShoneHtml/HtmlV8ScriptHost.cs#L99)），**执行中不可中断**。也就是说 Demo 里遇到这类页面，切站/关窗都救不回来，UI 线程永久冻结。ClearScript 7.5.1.1 已提供 `ScriptEngine.Interrupt()`，且 [HtmlScriptHost.cs](file:///e:/ShoneScript/src/ShoneHtml/HtmlScriptHost.cs#L368) 已经在 `catch (ScriptInterruptedException)`，缺的只是“看门狗 + Interrupt”这一环。
+
+### 11.7 ShoneJs 侧仍存在的高频错误（按次数）
+
+| 错误 | 次数 | 说明 |
+|---|---|---|
+| `X is not callable (Undefined)`（`Math.random`/`Date.now`/`Object.prototype.toString.call`/`hasOwnProperty.call`/`includes`/`toLowerCase`…） | 40+ | 内建方法“取出来再调用”（`.call`/`.apply`/赋值给变量）时丢失函数对象，属系统性缺陷 |
+| `'arguments' is not defined` | 6 | 非箭头函数里没有 `arguments` 对象（jQuery 系脚本必用） |
+| `'decodeURIComponent' / 'escape' is not defined` | 5 | 全局函数缺失 |
+| `'ErrorEvent' is not defined` | 2 | 构造器缺失 |
+| `Execution step limit exceeded` | 2 | 步数上限仍误杀 |
+| `'$' / 'jQuery' is not defined` | 4 | 上面错误的级联结果 |
+
+---
+
+## 12. 完成度评级
+
+| 维度 | 修复前 | 修复后 | 评级 |
+|---|---|---|---|
+| 脚本引擎能力（探针） | V8 72 / ShoneJs 64 | 78 / 78 | **A（基本达标）** |
+| 内联 SVG / SVG API | 不绘制、无几何 API | 绘制 + `getBBox`/`getTotalLength` | **A−** |
+| DOM/Web Components/CSSOM | 缺 `document.write`、`customElements`、`insertRule`、WebIDL 构造器 | 全部补齐 | **A** |
+| 资源与网络层 | 128 上限、51% 解码率 | 512 上限、64–73% 解码率；受限通道仍 128 | **B+** |
+| 站点可用性（32 站） | V8 29/32 有产出，0 挂死 | V8 20/32 有产出，**12 挂死** | **D（回归）** |
+| 健壮性（不可中断脚本） | 未暴露 | **暴露为致命问题** | **D** |
+| 系统 WebView 引擎 | 32/32 | 抽测 4/4 | **A** |
+| 单元测试 | — | 1324 通过 / 0 失败 | **A** |
+
+一句话：**能力面基本补齐（探针 78/79、双引擎一致），但可用性出现严重回退——V8 有 12 个站点永久挂死，且执行中无法中断**。当前状态不建议对外宣称“可用”，应先解决挂死与可中断性。
+
+---
+
+## 13. 进一步建议（按优先级）
+
+**P0（必须，阻塞发布）**
+
+1. **给 V8 加执行看门狗**：在独立线程上监视当前任务耗时，超过阈值（建议单脚本 10 s、单站 60 s）调用 `ScriptEngine.Interrupt()`；同时把 `_lifetime` 取消接到 `Interrupt()`，保证切站/关窗能立刻解冻 UI。参考 [HtmlV8ScriptHost.cs](file:///e:/ShoneScript/src/ShoneHtml/HtmlV8ScriptHost.cs#L99) 与 [HtmlScriptHost.cs](file:///e:/ShoneScript/src/ShoneHtml/HtmlScriptHost.cs#L368)。
+2. **逐个定位 12 个挂死站点**（建议从知乎/掘金/哔哩哔哩入手，它们的栈是纯 JS 长循环，最容易二分）：可先用 `--site <key> --engine v8` 复现，再在 `HtmlScriptHost.LoadScriptAsync` 打印当前脚本 URL，定位到具体脚本后对照缺失语义（常见元凶：`MutationObserver` 回调里再次改 DOM、`requestAnimationFrame` 未被节流、`document.write` 在异步脚本里重入、`performance.now()` 不前进导致自旋等待）。
+3. **补一个“脚本挂死”回归用例**：`while(true){}` 与 `queueMicrotask` 自递归两种形态，断言 X 秒内能返回并记录错误，而不是永久阻塞。
+
+**P1（显著影响可用性）**
+
+4. **默认 UA 去掉 `ShoneHtml/{version}` 后缀**（保留 `ShoneHtmlBrowser` 之类可配置标识），快手这类“按 UA 直接拒绝”的站点立刻可用（63 B → 368 KB 已验证）。
+5. **`HtmlPublicNetwork.Scope` 的 128 硬上限改为跟随 `MaximumPageResources`**（或单独配置），阿里云 81 次、Gitee 28 次 `Budget` 失败可消除。
+6. **ShoneJs 内建方法取值调用**：`Math.random`、`Date.now`、`Object.prototype.toString.call`、`hasOwnProperty.call`、`String.prototype.includes` 必须是可调用的一等函数对象（本次 40+ 次报错的主要来源）。
+7. **ShoneJs 补 `arguments`、`decodeURIComponent`、`escape`、`ErrorEvent`**：成本极低，能解掉政府网/新浪/jQuery 系脚本的启动失败。
+8. **头条/大众点评这两个 CSR 壳**：头条 ShoneJs 仍空壳（document.write 已实现却未生效，需查 `write` 在 `async`/`defer` 脚本与 `head` 插入点的边界）；大众点评需查其启动脚本是否依赖 `MutationObserver` 时序或 `XMLHttpRequest` 凭据。
+
+**P2（体验与收敛）**
+
+9. **走查 SVG 观感**：绘制项已从 98→144，但还需人工比对颜色/`<use>`/渐变；建议给 Demo 加一个“SVG 对照页”（同一页面系统引擎 vs 轻量引擎截图对比）。
+10. **WebGL 明确降级**：`getContext('webgl')` 返回 null 时，在控制台/DevTools 里给出“轻量引擎不支持 WebGL，请切换系统内核”的提示，并在文档中标注。
+11. **`MaximumLoopIterations` 默认值可配并提高**（12306/小红书仍被误杀），同时把该异常标记为“预算”而非普通脚本错误，便于统计区分。
+12. **耗时回归**：单站平均耗时从 6.2 s 涨到 7.6 s（ShoneJs 7.6→9.1 s），随脚本执行深度增加属正常，但建议记录 `Navigate → DOMContentLoaded → 稳定` 分段耗时，便于后续优化定位。
+
+---
+
+## 14. 复现命令（复测版）
+
+```powershell
+# 能力探针（79 项）
+dotnet run --project tools/ShoneHtml.SiteCompare -- probe
+
+# 全量站点矩阵（每站独立子进程，挂死站点不会拖垮整轮）
+dotnet run --project tools/ShoneHtml.SiteCompare -- sites --isolate --timeout-seconds 15 --settle-ms 3000 `
+    --out tools/ShoneHtml.SiteCompare/results-sites2.json
+
+# 单站定位（V8 挂死复现）
+dotnet run --project tools/ShoneHtml.SiteCompare -- sites --site zhihu --engine v8 --timeout-seconds 60
+
+# 抓挂死现场（先启动上面的命令，再对进程采样）
+dotnet-stack report -p <pid>
+```
+

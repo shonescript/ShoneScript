@@ -1,0 +1,4 @@
+﻿system	baidu	https://www.baidu.com/	百度一下，你就知道		3s
+system	bilibili	https://www.bilibili.com/	哔哩哔哩 (゜-゜)つロ 干杯~-bilibili		2s
+system	taobao	https://www.taobao.com/	淘宝		8s
+system	zhihu	https://www.zhihu.com/signin?next=%2F	知乎 - 有问题，就会有答案		3s
