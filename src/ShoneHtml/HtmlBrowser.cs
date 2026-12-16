@@ -34,9 +34,9 @@ public sealed class HtmlBrowserOptions
     // Modern sites such as Bing commonly split the page across many image, CSS and script resources.
     public int MaximumResponseBytes { get; init; } = 8 * 1024 * 1024;
     public int MaximumPageResourceBytes { get; init; } = 32 * 1024 * 1024;
-    /// <summary>Maximum subresources per page. The restricted public transport also applies its own ceiling.</summary>
+    /// <summary>Maximum subresources per page, excluding the initial navigation.</summary>
     public int MaximumPageResources { get; init; } = 512;
-    /// <summary>HTTP User-Agent and navigator.userAgent for trusted pages.</summary>
+    /// <summary>HTTP User-Agent for both transports and navigator.userAgent for trusted pages.</summary>
     public string UserAgent { get; init; } = HtmlBrowser.DefaultUserAgent;
     public int MaximumDocumentNodes { get; init; } = 20_000;
     public int MaximumDocumentDepth { get; init; } = 96;
@@ -93,8 +93,7 @@ public sealed class HtmlBrowser : IDisposable
         ArgumentNullException.ThrowIfNull(Options.ScriptOptions);
         ValidateScriptEngine(Options.ScriptOptions.ScriptEngine);
         ScriptEngine = Options.ScriptOptions.ScriptEngine;
-        ArgumentOutOfRangeException.ThrowIfNegative(Options.ScriptOptions.MaximumLoopIterations);
-        ArgumentOutOfRangeException.ThrowIfNegative(Options.ScriptOptions.MaximumExecutionSteps);
+        Options.ScriptOptions.ValidateLimits();
         ArgumentException.ThrowIfNullOrWhiteSpace(Options.UserAgent);
         using (var validation = new HttpRequestMessage())
         {
@@ -108,7 +107,8 @@ public sealed class HtmlBrowser : IDisposable
 
     /// <summary>The selected engine for trusted in-process scripts. This does not change the browser's script policy.</summary>
     public JsEngineEnum ScriptEngine { get; private set; }
-    public HtmlPage? Page { get; private set; }
+    private volatile HtmlPage? _page;
+    public HtmlPage? Page { get => _page; private set => _page = value; }
     public Uri? Address => Page?.Address;
     public bool CanGoBack => _index > 0;
     public bool CanGoForward => _index + 1 < _history.Count;
@@ -121,10 +121,9 @@ public sealed class HtmlBrowser : IDisposable
     public event Action? Changed;
 
     internal static string Platform { get; } = $"{(OperatingSystem.IsWindows() ? "Windows" : OperatingSystem.IsMacOS() ? "macOS" : OperatingSystem.IsLinux() ? "Linux" : "Unknown")} {RuntimeInformation.OSArchitecture}";
-    private static readonly Version ProductVersion = typeof(HtmlBrowser).Assembly.GetName().Version ?? new Version(1, 0);
     private static string UserAgentPlatform => OperatingSystem.IsWindows() ? "Windows NT 10.0; Win64; x64" :
         OperatingSystem.IsMacOS() ? "Macintosh; Intel Mac OS X 10_15_7" : OperatingSystem.IsLinux() ? "X11; Linux x86_64" : Platform;
-    internal static string DefaultUserAgent { get; } = $"Mozilla/5.0 ({UserAgentPlatform}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 ShoneHtml/{ProductVersion}";
+    internal static string DefaultUserAgent { get; } = $"Mozilla/5.0 ({UserAgentPlatform}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36";
 
     internal HtmlBrowserOptions Options { get; }
     internal HtmlResources Resources { get; }
@@ -132,22 +131,28 @@ public sealed class HtmlBrowser : IDisposable
     internal int HistoryLength => _history.Count;
     internal object? HistoryState => _index < 0 ? null : _history[_index].State;
 
-    public Task NavigateAsync(string address) => RunAsync(() =>
+    public Task NavigateAsync(string address)
     {
         ArgumentNullException.ThrowIfNull(address);
         address = address.Trim();
         if (!address.Contains("://", StringComparison.Ordinal))
             address = "https://" + address;
-        return Uri.TryCreate(address, UriKind.Absolute, out var uri) ? NavigateCoreAsync(new(uri, HttpMethod.Get)) :
-            RejectAddress();
-    });
+        return Uri.TryCreate(address, UriKind.Absolute, out var uri) ? NavigateAsync(uri) : RunAsync(RejectAddress);
+    }
 
-    public Task NavigateAsync(Uri address) => RunAsync(() => NavigateCoreAsync(new(address, HttpMethod.Get)));
+    public Task NavigateAsync(Uri address)
+    {
+        if (SynchronizationContext.Current != Context && HtmlResources.IsHttpAddress(address) &&
+            Page is { Address: { } current } page && HtmlResources.WithoutFragment(current) != HtmlResources.WithoutFragment(address))
+            page.CancelLifetime();
+        return RunAsync(() => NavigateCoreAsync(new(address, HttpMethod.Get)));
+    }
 
     /// <summary>Loads application-supplied HTML as a browser page using the current resource and script policy.</summary>
     public Task LoadHtmlAsync(string html)
     {
         ArgumentNullException.ThrowIfNull(html);
+        if (SynchronizationContext.Current != Context) Page?.CancelLifetime();
         return RunAsync(() => NavigateCoreAsync(new(BlankAddress, HttpMethod.Get, Html: html), allowFragment: false));
     }
 
@@ -208,16 +213,19 @@ public sealed class HtmlBrowser : IDisposable
         _history[_index] = _history[_index] with { ScrollX = ScrollOffsetX, Scroll = ScrollOffset };
     }
 
-    public void Stop() => Run(() =>
+    public void Stop()
     {
-        if (_disposed)
-            return;
-        _navigation?.Cancel();
-        Page?.Stop();
-        IsLoading = false;
-        Status = "Stopped";
-        Changed?.Invoke();
-    });
+        if (SynchronizationContext.Current != Context) Page?.CancelLifetime();
+        Run(() =>
+        {
+            if (_disposed) return;
+            _navigation?.Cancel();
+            Page?.Stop();
+            IsLoading = false;
+            Status = "Stopped";
+            Changed?.Invoke();
+        });
+    }
 
     internal void SetHistoryAddress(HtmlPage page, Uri uri, bool replace, object? state = null)
     {
@@ -380,7 +388,7 @@ public sealed class HtmlBrowser : IDisposable
                 await followup;
             }
         }
-        catch (OperationCanceledException) when (operation.IsCancellationRequested)
+        catch (OperationCanceledException) when (operation.IsCancellationRequested || Page?.Lifetime.IsCancellationRequested == true)
         {
             // A new navigation or Stop owns the visible state.
         }
@@ -520,6 +528,7 @@ public sealed class HtmlBrowser : IDisposable
     {
         if (_disposed)
             return;
+        if (SynchronizationContext.Current != Context) Page?.CancelLifetime();
         Run(() =>
         {
             _disposed = true;

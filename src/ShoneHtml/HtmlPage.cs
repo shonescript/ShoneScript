@@ -15,10 +15,24 @@ public sealed class HtmlPageOptions
     public JsEngineEnum ScriptEngine { get; init; } = JsEngineEnum.ShoneJs;
     public bool EnableScripts { get; init; } = true;
     /// <summary>ShoneJs only. V8 does not count loop iterations.</summary>
-    public int MaximumLoopIterations { get; init; } = 1_000_000;
+    public int MaximumLoopIterations { get; init; } = 5_000_000;
     /// <summary>ShoneJs interpreter work per script or job checkpoint. Isolated pages retain the stricter worker ceiling.</summary>
     public int MaximumExecutionSteps { get; init; } = 30_000_000;
+    /// <summary>Wall-clock limit for one in-process script, callback or job checkpoint, including nested calls.</summary>
+    public TimeSpan ScriptTimeout { get; init; } = TimeSpan.FromSeconds(3);
+    /// <summary>Cumulative in-process script time during initial loading, excluding network waits and idle time.</summary>
+    public TimeSpan PageScriptTimeout { get; init; } = TimeSpan.FromSeconds(60);
     public Action<HtmlScriptError>? OnScriptError { get; init; }
+    /// <summary>Called just before DOMContentLoaded is dispatched in the in-process document.</summary>
+    public Action? OnDomContentLoaded { get; init; }
+
+    internal void ValidateLimits()
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(MaximumLoopIterations);
+        ArgumentOutOfRangeException.ThrowIfNegative(MaximumExecutionSteps);
+        if (ScriptTimeout.TotalMilliseconds is < 1 or > int.MaxValue) throw new ArgumentOutOfRangeException(nameof(ScriptTimeout));
+        if (PageScriptTimeout.TotalMilliseconds is < 1 or > int.MaxValue) throw new ArgumentOutOfRangeException(nameof(PageScriptTimeout));
+    }
 
     /// <summary>Optional host layout snapshot used by the minimal geometry APIs.</summary>
     public Func<HtmlLayoutMetrics>? GetLayoutMetrics { get; init; }
@@ -48,7 +62,10 @@ public readonly record struct HtmlDomRect(double X, double Y, double Width, doub
 }
 
 /// <summary>A failure in an inline script, event listener, or Promise job.</summary>
-public sealed record HtmlScriptError(string Source, Exception Exception);
+public sealed record HtmlScriptError(string Source, Exception Exception)
+{
+    public bool IsBudgetExceeded { get; init; }
+}
 
 /// <summary>The category of a failed page resource request or decode.</summary>
 public enum HtmlResourceFailureCategory
@@ -223,8 +240,7 @@ public sealed partial class HtmlPage : IDisposable
         ArgumentNullException.ThrowIfNull(html);
         options ??= new HtmlPageOptions();
         if (!Enum.IsDefined(options.ScriptEngine)) throw new ArgumentOutOfRangeException(nameof(options.ScriptEngine));
-        ArgumentOutOfRangeException.ThrowIfNegative(options.MaximumLoopIterations);
-        ArgumentOutOfRangeException.ThrowIfNegative(options.MaximumExecutionSteps);
+        options.ValidateLimits();
         var page = new HtmlPage(new HtmlParser().ParseDocument(html), pageOptions: options);
         if (!options.EnableScripts) return page;
         try
@@ -584,6 +600,9 @@ public sealed partial class HtmlPage : IDisposable
             ScriptEngine = Browser?.ScriptEngine ?? options.ScriptEngine,
             MaximumLoopIterations = options.MaximumLoopIterations,
             MaximumExecutionSteps = options.MaximumExecutionSteps,
+            ScriptTimeout = options.ScriptTimeout,
+            PageScriptTimeout = options.PageScriptTimeout,
+            OnDomContentLoaded = options.OnDomContentLoaded,
             OnScriptError = error =>
             {
                 Browser?.ReportScriptError(this, error);
@@ -824,10 +843,17 @@ public sealed partial class HtmlPage : IDisposable
         Changed?.Invoke();
     }
 
+    // Cancellation can come from another thread while the owner is inside JavaScript.
+    // Engine disposal and document cleanup must still run on the owner.
+    internal void CancelLifetime()
+    {
+        try { _lifetime.Cancel(); }
+        catch (ObjectDisposedException) when (Lifetime.IsCancellationRequested) { }
+    }
+
     internal void Stop()
     {
-        if (!Lifetime.IsCancellationRequested)
-            _lifetime.Cancel();
+        CancelLifetime();
         _renderer?.Dispose();
         _renderer = null;
         _scripts?.Dispose();

@@ -179,7 +179,7 @@ public sealed partial class Interpreter
         };
         classFunction.DefineOwnProperty("prototype", PropertyDescriptor.Data(JsValue.From(instancePrototype), writable: false));
         classFunction.DefineOwnProperty("name", PropertyDescriptor.Data(JsValue.From(definition.Name ?? string.Empty), configurable: true));
-        classFunction.Prototype = superConstructor ?? _objectPrototype;
+        classFunction.Prototype = superConstructor ?? _functionPrototype;
         instancePrototype.DefineOwnProperty("constructor", PropertyDescriptor.Data(JsValue.From(classFunction), writable: true, configurable: true));
         foreach (var (key, method) in staticMethods)
             classFunction.DefineOwnProperty(key, PropertyDescriptor.Data(method, writable: true, enumerable: false, configurable: true));
@@ -639,6 +639,7 @@ public sealed partial class Interpreter
     {
         if (right.Data is not JsFunction function) throw JsException.TypeError("Right operand of 'instanceof' is not callable");
         if (left.Data is not JsObject instance) return false;
+        function = function.BoundTarget ?? function;
         if (function.Get("prototype").Data is not JsObject prototype) throw JsException.TypeError("Function prototype is not an object");
         for (var current = instance.GetPrototypeOf(); current is not null; current = current.GetPrototypeOf())
             if (ReferenceEquals(current, prototype)) return true;

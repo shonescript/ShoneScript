@@ -17,6 +17,6 @@ internal sealed partial class HtmlScriptHost
                 throw BudgetError("Function constructor source limit exceeded");
             try { return _shoneJs.Evaluate(source, _page.Lifetime); }
             catch (JsSyntaxException error) { throw new JsException(Error("SyntaxError", error.Message)); }
-        }, callable: true);
+        }, _engine.Prototype("Function"), callable: true);
     }
 }

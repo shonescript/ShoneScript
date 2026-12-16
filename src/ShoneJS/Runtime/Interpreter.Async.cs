@@ -108,10 +108,10 @@ public sealed partial class Interpreter
     }
 
     private async JsOperation<JsValue> InvokeAsyncFunction(List<string> parameters, JsValue[] args, BlockStmt? body, Expr? expression,
-        int? restParameterIndex, IReadOnlyList<Expr?>? parameterDefaults, bool hasArgumentsBinding, IReadOnlyList<BindingPattern?>? parameterPatterns)
+        int? restParameterIndex, IReadOnlyList<Expr?>? parameterDefaults, JsFunction? callee, IReadOnlyList<BindingPattern?>? parameterPatterns)
     {
         var parameterScope = _env;
-        BindParameters(parameters, args, restParameterIndex, parameterDefaults, hasArgumentsBinding, parameterPatterns);
+        BindParameters(parameters, args, restParameterIndex, parameterDefaults, callee, parameterPatterns);
         if (expression is not null) return await EvalAsync(expression);
         PrepareScope(body!.Body, _env, functionScope: true, parameterScope: parameterScope);
         return FunctionCompletionValue(await ExecListAsync(body.Body));

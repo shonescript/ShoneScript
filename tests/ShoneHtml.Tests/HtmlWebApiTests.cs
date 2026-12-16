@@ -278,6 +278,7 @@ public sealed class HtmlWebApiTests
     [Theory]
     [InlineData(null)]
     [InlineData("TestBrowser/2.0 (desktop)")]
+    [InlineData("TestBrowser/2.0 ShoneHtml/1.0")]
     public async Task TrustedEnvironmentReportsHostMetricsAndOnlyRenderedCssCapabilities(string? agent)
     {
         string? requestUserAgent = null;
@@ -305,7 +306,12 @@ public sealed class HtmlWebApiTests
         });
         await browser.NavigateAsync(server.Root).WaitAsync(TimeSpan.FromSeconds(8));
         Assert.Empty(errors);
-        if (agent is null) Assert.StartsWith("Mozilla/5.0", requestUserAgent);
+        if (agent is null)
+        {
+            Assert.StartsWith("Mozilla/5.0", requestUserAgent);
+            Assert.EndsWith("Safari/537.36", requestUserAgent);
+            Assert.DoesNotContain("ShoneHtml", requestUserAgent);
+        }
         else Assert.Equal(agent, requestUserAgent);
         Assert.Equal(requestUserAgent, browser.Page!.Document.Body!.GetAttribute("data-agent"));
         Assert.Equal($"{HtmlBrowser.Platform}|1440|960|1.5", browser.Page.Title);

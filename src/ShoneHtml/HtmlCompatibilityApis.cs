@@ -34,6 +34,22 @@ internal sealed partial class HtmlScriptHost
         _engine.SetGlobal("console", JsValue.From(console));
     }
 
+    private void WarnConsole(string message)
+    {
+        // The default JS console is silent; keep host diagnostics visible to the debugger too.
+        Trace.TraceWarning(message);
+        try
+        {
+            var console = ReadScriptProperty(_window, "console");
+            if (console.Data is JsObject target && ReadScriptProperty(target, "warn").Data is JsFunction warn)
+                _engine.Invoke(warn, console, [JsValue.From(message)]);
+        }
+        catch (Exception ex) when (ex is JsException or Microsoft.ClearScript.ScriptEngineException)
+        {
+            // A page-provided console hook must not break feature detection.
+        }
+    }
+
     private void BindElementCapabilityMethods()
     {
         Method(_elementPrototype, "getAnimations", 0, (_, _) => JsValue.From(NewArray()));

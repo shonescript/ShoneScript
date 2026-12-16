@@ -1,0 +1,1302 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>ShoneHtml 轻量化 HTML 专项一致性测试</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  /* 测试对齐口径：隐藏经典滚动条，避免 WebView 的 15px 滚动条宽度造成整页横向偏移。 */
+  html { scrollbar-width: none; -ms-overflow-style: none; }
+  html::-webkit-scrollbar, body::-webkit-scrollbar { width: 0; height: 0; }
+  body {
+    font-family: "Microsoft YaHei", "Segoe UI", Arial, sans-serif;
+    font-size: 14px; line-height: 1.5; color: #1f2328; background: #ffffff;
+  }
+  #page-head { padding: 14px 20px; border-bottom: 2px solid #1f2328; }
+  #page-head h1 { margin: 0; font-size: 20px; }
+  #page-head text, #page-head .meta { display: block; font-size: 12px; color: #57606a; margin-top: 4px; }
+  .case { padding: 10px 20px 14px; border-bottom: 1px solid #d0d7de; }
+  .case-title { margin: 0 0 2px; font-size: 15px; font-weight: 700; color: #0b4f8a; }
+  .expect { margin: 0 0 8px; font-size: 12px; color: #57606a; }
+  .stage { padding: 2px 0 0; }
+  .row { margin: 4px 0; }
+  .lbl { display: inline-block; min-width: 132px; color: #57606a; font-size: 12px; }
+  .box { display: inline-block; }
+  .fill { background: #eaeef2; }
+</style>
+</head>
+<body>
+
+<header id="page-head">
+  <h1>ShoneHtml 轻量化 HTML 专项一致性测试</h1>
+  <text>用途：以同一份 HTML 在「轻量引擎」与「WebView 基准」中渲染，逐项比对 DOM / 盒模型 / CSS / SVG / 图片 / Canvas / 动态脚本的差异。</text>
+  <text class="meta">口径：本页不含任何外网资源，全部为内联 data URI；每个用例带 data-probe 探针，脚本把实测值写入 #report。</text>
+  <text class="meta">基准：WebView 侧用本机 Chromium 内核（Edge/Chrome，与 WebView2 同引擎）的无头模式跑同一份页面，视口与 CSS 像素 1:1；两端都用同一段自检脚本采集，避免人工口径差。</text>
+</header>
+
+<main id="cases">
+
+<!-- ============================ 文档 / DOM ============================ -->
+<section class="case" id="c-html-headings" data-cat="文档" data-title="标题层级 h1–h6">
+  <h2 class="case-title">01 · 标题层级 h1–h6</h2>
+  <p class="expect">预期：六级标题字号递减（h1 最大），均加粗、独占一行。</p>
+  <div class="stage">
+    <h1 data-probe="h1" data-check="font-size,font-weight,margin-top,line-height">h1 一级标题</h1>
+    <h2 data-probe="h2" data-check="font-size,font-weight,margin-top">h2 二级标题</h2>
+    <h3 data-probe="h3" data-check="font-size,font-weight">h3 三级标题</h3>
+    <h4 data-probe="h4" data-check="font-size,font-weight">h4 四级标题</h4>
+    <h5 data-probe="h5" data-check="font-size,font-weight">h5 五级标题</h5>
+    <h6 data-probe="h6" data-check="font-size,font-weight">h6 六级标题</h6>
+  </div>
+</section>
+
+<section class="case" id="c-html-inline" data-cat="文档" data-title="行内语义元素">
+  <h2 class="case-title">02 · 行内语义元素</h2>
+  <p class="expect">预期：strong 加粗、em 斜体、u 下划线、s 删除线、mark 黄底、sub/sup 上下标、code/kbd 等宽。</p>
+  <div class="stage">
+    <p class="row" data-probe="inline-mix" data-check="font-size">普通 <strong>strong 加粗</strong> <em>em 斜体</em> <b>b 粗</b> <i>i 斜</i> <u>u 下划线</u> <s>s 删除线</s> <small>small 小字</small> <mark>mark 高亮</mark></p>
+    <p class="row" data-probe="inline-sub" data-check="font-size,vertical-align">H<sub>2</sub>O 与 x<sup>2</sup>，<code>code 等宽</code>，<kbd>Ctrl</kbd>+<kbd>C</kbd>，<abbr title="HyperText Markup Language">HTML</abbr></p>
+  </div>
+</section>
+
+<section class="case" id="c-html-block" data-cat="文档" data-title="块级文本：p / blockquote / pre / hr">
+  <h2 class="case-title">03 · 块级文本</h2>
+  <p class="expect">预期：p 有上下外边距；blockquote 左缩进带竖线；pre 保留空格换行且等宽；hr 画横线。</p>
+  <div class="stage">
+    <p class="row" data-probe="para" data-check="margin-top,margin-bottom">普通段落，用于确认段落间距与折行。</p>
+    <blockquote class="row" data-probe="quote" data-check="margin-left,padding-left,border-left-width">引用块：缩进 + 左边框竖线。</blockquote>
+    <pre class="row" data-probe="pre" data-check="font-family,white-space">pre 保留    空格
+  和换行
+    缩进</pre>
+    <hr data-probe="hr" data-check="border-top-width,height">
+  </div>
+</section>
+
+<section class="case" id="c-html-lists" data-cat="文档" data-title="列表 ul / ol / dl">
+  <h2 class="case-title">04 · 列表</h2>
+  <p class="expect">预期：ul 圆点、ol 数字（可 type 切换）、嵌套缩进、dl/dt/dd 的层级缩进。</p>
+  <div class="stage">
+    <ul class="row" data-probe="ul" data-check="list-style-type,padding-left">
+      <li>无序一</li>
+      <li>无序二
+        <ul><li>嵌套 A</li><li>嵌套 B</li></ul>
+      </li>
+    </ul>
+    <ol class="row" data-probe="ol" data-check="list-style-type,padding-left">
+      <li>有序一</li>
+      <li>有序二</li>
+      <li>有序三</li>
+    </ol>
+    <dl class="row" data-probe="dl" data-check="margin-left">
+      <dt>术语 dt</dt><dd>定义 dd，应有缩进</dd>
+    </dl>
+  </div>
+</section>
+
+<section class="case" id="c-html-table" data-cat="文档" data-title="表格 table">
+  <h2 class="case-title">05 · 表格</h2>
+  <p class="expect">预期：caption 居中；表头加粗；colspan/rowspan 跨列跨行；border-collapse 后单元格无双重边框。</p>
+  <div class="stage">
+    <table data-probe="table" data-check="border-collapse,width" border="1" cellspacing="0" cellpadding="4" style="border-collapse: collapse; width: 480px;">
+      <caption>季度营收（万元）</caption>
+      <thead>
+        <tr><th>季度</th><th>营收</th><th>同比</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Q1</td><td>120</td><td>+8%</td></tr>
+        <tr><td rowspan="2">Q2 合并</td><td>150</td><td>+12%</td></tr>
+        <tr><td>160</td><td>+15%</td></tr>
+        <tr><td colspan="3" style="text-align:center;">合计 430</td></tr>
+      </tbody>
+      <tfoot>
+        <tr><td>备注</td><td colspan="2">数据为示例</td></tr>
+      </tfoot>
+    </table>
+  </div>
+</section>
+
+<section class="case" id="c-html-details" data-cat="文档" data-title="折叠 details / summary">
+  <h2 class="case-title">06 · 折叠块</h2>
+  <p class="expect">预期：第一个 open 展开并显示正文，第二个关闭只显示摘要，摘要带三角标记。</p>
+  <div class="stage">
+    <details open data-probe="details-open" data-check="display">
+      <summary>展开状态（open）</summary>
+      <p class="row">这段正文默认可见。</p>
+    </details>
+    <details data-probe="details-closed" data-check="display">
+      <summary>收起状态</summary>
+      <p class="row">这段正文默认不可见。</p>
+    </details>
+  </div>
+</section>
+
+<section class="case" id="c-html-figure" data-cat="文档" data-title="图文 figure / figcaption">
+  <h2 class="case-title">07 · 图文组合</h2>
+  <p class="expect">预期：figure 上下留白、图注居中、小字号。</p>
+  <div class="stage">
+    <figure data-probe="figure" data-check="margin-top,margin-bottom">
+      <img alt="红块" width="120" height="48" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAAUSURBVBhXY7yjpvafgYGBgYkBCgAhXgIra1DRWgAAAABJRU5ErkJggg==">
+      <figcaption>图 7-1 由 2×2 PNG 拉伸得到的纯红块</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="case" id="c-html-semantic" data-cat="文档" data-title="语义容器 header/nav/main/aside/footer">
+  <h2 class="case-title">08 · 语义容器</h2>
+  <p class="expect">预期：语义标签按块级盒渲染，样式生效（背景 / 内边距 / 边框），不出现内容塌陷。</p>
+  <div class="stage">
+    <div data-probe="semantic" data-check="display" style="border:1px solid #d0d7de;">
+      <header style="background:#eef3f8;padding:6px;">header 头</header>
+      <nav style="background:#eaf7ee;padding:6px;">nav 导航</nav>
+      <div style="display:flex;">
+        <main style="flex:1;padding:6px;">main 主内容区</main>
+        <aside style="width:120px;background:#fdf3e7;padding:6px;">aside 侧栏</aside>
+      </div>
+      <footer style="background:#f3eef8;padding:6px;">footer 尾</footer>
+    </div>
+  </div>
+</section>
+
+<section class="case" id="c-html-entities" data-cat="文档" data-title="字符实体与转义">
+  <h2 class="case-title">09 · 字符实体</h2>
+  <p class="expect">预期：实体按符号显示（&amp; &lt; &gt; &nbsp; &copy; &times; &#x4E2D;），尖括号不破坏标签结构。</p>
+  <div class="stage">
+    <p class="row" data-probe="entities" data-check="font-size">A &amp; B，2 &lt; 3，5 &gt; 4，nbsp[&nbsp;&nbsp;]复制&copy; 乘号&times; 汉字&#x4E2D;</p>
+  </div>
+</section>
+
+<section class="case" id="c-html-anchor" data-cat="文档" data-title="链接 a">
+  <h2 class="case-title">10 · 链接</h2>
+  <p class="expect">预期：链接默认蓝色下划线，显式 style 覆盖后按覆盖样式渲染。</p>
+  <div class="stage">
+    <p class="row" data-probe="anchor" data-check="color,text-decoration-line">
+      <a href="#c-html-anchor">默认链接</a> ·
+      <a href="#c-html-anchor" style="color:#b91c1c;text-decoration:none;">自定义红色无下划线</a>
+    </p>
+  </div>
+</section>
+
+<!-- ============================ 表单 ============================ -->
+<section class="case" id="c-form-text" data-cat="表单" data-title="文本类输入框">
+  <h2 class="case-title">11 · 文本类输入框</h2>
+  <p class="expect">预期：各类 input 有统一边框与内边距；password 掩码；number/date 有控件样式；宽度可按 size 变化。</p>
+  <div class="stage">
+    <p class="row"><span class="lbl">text</span><input type="text" value="文本值" size="18" data-probe="in-text" data-check="height,width,border-top-width,padding-left"></p>
+    <p class="row"><span class="lbl">password</span><input type="password" value="secret" size="18"></p>
+    <p class="row"><span class="lbl">search</span><input type="search" value="搜索词" size="18"></p>
+    <p class="row"><span class="lbl">email</span><input type="email" value="a@b.com" size="18"></p>
+    <p class="row"><span class="lbl">number</span><input type="number" value="42" min="0" max="100"></p>
+    <p class="row"><span class="lbl">date</span><input type="date" value="2026-12-16"></p>
+    <p class="row"><span class="lbl">placeholder</span><input type="text" placeholder="占位提示文字"></p>
+    <p class="row"><span class="lbl">disabled</span><input type="text" value="禁用" disabled></p>
+    <p class="row"><span class="lbl">readonly</span><input type="text" value="只读" readonly></p>
+  </div>
+</section>
+
+<section class="case" id="c-form-check" data-cat="表单" data-title="勾选与单选">
+  <h2 class="case-title">12 · 勾选与单选</h2>
+  <p class="expect">预期：checkbox 勾选态可见勾号；radio 同组互斥，已选中项有圆点。</p>
+  <div class="stage">
+    <p class="row" data-probe="checkbox" data-check="width,height">
+      <label><input type="checkbox" checked> 已勾选</label>
+      <label><input type="checkbox"> 未勾选</label>
+      <label><input type="checkbox" disabled> 禁用勾选</label>
+    </p>
+    <p class="row" data-probe="radio" data-check="width,height">
+      <label><input type="radio" name="g1" checked> 选项 A</label>
+      <label><input type="radio" name="g1"> 选项 B</label>
+      <label><input type="radio" name="g1"> 选项 C</label>
+    </p>
+  </div>
+</section>
+
+<section class="case" id="c-form-range" data-cat="表单" data-title="滑块与取色器">
+  <h2 class="case-title">13 · 滑块与取色器</h2>
+  <p class="expect">预期：range 轨道 + 滑块位置对应 value=60；color 显示色块且 value 为 #ff8800。</p>
+  <div class="stage">
+    <p class="row"><span class="lbl">range 60</span><input type="range" min="0" max="100" value="60" data-probe="in-range" data-check="width,height"></p>
+    <p class="row"><span class="lbl">color</span><input type="color" value="#ff8800"></p>
+    <p class="row"><span class="lbl">file</span><input type="file"></p>
+  </div>
+</section>
+
+<section class="case" id="c-form-textarea" data-cat="表单" data-title="多行文本 textarea">
+  <h2 class="case-title">14 · 多行文本</h2>
+  <p class="expect">预期：rows/cols 决定初始尺寸，内容换行保留，可滚动。</p>
+  <div class="stage">
+    <p class="row" data-probe="textarea" data-check="width,height,resize">
+      <textarea rows="3" cols="40">第一行
+第二行（含较长文本用于确认换行行为）</textarea>
+    </p>
+  </div>
+</section>
+
+<section class="case" id="c-form-select" data-cat="表单" data-title="下拉选择 select">
+  <h2 class="case-title">15 · 下拉选择</h2>
+  <p class="expect">预期：单选显示当前选中项；optgroup 显示分组标题；multiple 呈列表状可多选高亮。</p>
+  <div class="stage">
+    <p class="row">
+      <span class="lbl">单选</span>
+      <select data-probe="select" data-check="height,width">
+        <option>未分组选项</option>
+        <optgroup label="分组一">
+          <option selected>已选中项</option>
+          <option>普通项</option>
+        </optgroup>
+      </select>
+    </p>
+    <p class="row">
+      <span class="lbl">多选</span>
+      <select multiple size="4" data-probe="select-multi" data-check="height,width">
+        <option selected>第一项</option>
+        <option>第二项</option>
+        <option selected>第三项</option>
+        <option>第四项</option>
+      </select>
+    </p>
+  </div>
+</section>
+
+<section class="case" id="c-form-button" data-cat="表单" data-title="按钮 button">
+  <h2 class="case-title">16 · 按钮</h2>
+  <p class="expect">预期：原生按钮有立体边框与内边距；禁用态置灰；submit/reset 外观一致。</p>
+  <div class="stage">
+    <p class="row" data-probe="button" data-check="height,padding-left,border-top-width">
+      <button type="button">普通按钮</button>
+      <button type="submit">提交</button>
+      <button type="reset">重置</button>
+      <button type="button" disabled>禁用按钮</button>
+      <input type="button" value="input 按钮">
+      <input type="submit" value="input 提交">
+    </p>
+  </div>
+</section>
+
+<section class="case" id="c-form-fieldset" data-cat="表单" data-title="分组 fieldset / legend / label">
+  <h2 class="case-title">17 · 表单分组</h2>
+  <p class="expect">预期：fieldset 有边框，legend 嵌入边框线；label for 与控件关联（点击标签聚焦）。</p>
+  <div class="stage">
+    <fieldset data-probe="fieldset" data-check="border-top-width,padding-top">
+      <legend>分组标题</legend>
+      <p class="row"><label for="fld-name">姓名</label> <input id="fld-name" type="text" value="张三"></p>
+      <p class="row"><label>包裹式标签 <input type="text" value="值"></label></p>
+    </fieldset>
+  </div>
+</section>
+
+<section class="case" id="c-form-misc" data-cat="表单" data-title="progress / meter / output / datalist">
+  <h2 class="case-title">18 · 其它表单控件</h2>
+  <p class="expect">预期：progress 显示 35% 进度条；meter 显示区间值；output 显示文本；datalist 不占位。</p>
+  <div class="stage">
+    <p class="row"><span class="lbl">progress</span><progress value="35" max="100" data-probe="progress" data-check="width,height"></progress></p>
+    <p class="row"><span class="lbl">meter</span><meter value="0.6" min="0" max="1" low="0.25" high="0.75" optimum="0.5"></meter></p>
+    <p class="row"><span class="lbl">output</span><output>计算结果：42</output></p>
+    <p class="row"><span class="lbl">datalist</span><input list="dl" type="text"><datalist id="dl"><option value="候选一"></option><option value="候选二"></option></datalist></p>
+  </div>
+</section>
+
+<!-- ============================ 排版 ============================ -->
+<section class="case" id="c-type-font" data-cat="排版" data-title="字体族 / 字号 / 字重 / 行高">
+  <h2 class="case-title">19 · 字体与字号</h2>
+  <p class="expect">预期：不同 font-family 回落可见；字号 10/14/20px 递增；bold/300 粗细不同；行高 1.0 与 2.0 行距明显不同。</p>
+  <div class="stage">
+    <p class="row" data-probe="font-sans" data-check="font-family,font-size,line-height">sans-serif 中文中文 Abc 012</p>
+    <p class="row" data-probe="font-serif" data-check="font-family,font-size" style="font-family:serif;">serif 中文中文 Abc 012</p>
+    <p class="row" data-probe="font-mono" data-check="font-family,font-size" style="font-family:monospace;">monospace 中文中文 Abc 012</p>
+    <p class="row" data-probe="font-size-20" data-check="font-size,font-weight" style="font-size:20px;font-weight:700;">20px / 700 加粗文本</p>
+    <p class="row" data-probe="font-size-10" data-check="font-size,font-weight" style="font-size:10px;font-weight:300;">10px / 300 细体文本</p>
+    <p class="row" data-probe="line-height-2" data-check="line-height" style="line-height:2;">行高 2.0 第一行<br>行高 2.0 第二行</p>
+  </div>
+</section>
+
+<section class="case" id="c-type-spacing" data-cat="排版" data-title="字距 / 词距 / 首行缩进">
+  <h2 class="case-title">20 · 间距与缩进</h2>
+  <p class="expect">预期：letter-spacing 拉开字距；word-spacing 拉开英文词距；text-indent 首行缩进 2em。</p>
+  <div class="stage">
+    <p class="row" data-probe="letter-spacing" data-check="letter-spacing">字距 letter spacing 测试</p>
+    <p class="row" data-probe="word-spacing" data-check="word-spacing" style="word-spacing:12px;">word spacing test words here</p>
+    <p class="row" data-probe="text-indent" data-check="text-indent" style="text-indent:2em;">首行缩进两个字符宽度，第二行不缩进，用于确认 text-indent 只作用于首行。</p>
+  </div>
+</section>
+
+<section class="case" id="c-type-decor" data-cat="排版" data-title="文本装饰与阴影">
+  <h2 class="case-title">21 · 装饰与阴影</h2>
+  <p class="expect">预期：下划线/删除线/上划线各就位；text-shadow 产生偏移阴影。</p>
+  <div class="stage">
+    <p class="row" data-probe="decor" data-check="text-decoration-line">
+      <span style="text-decoration:underline;">下划线</span>
+      <span style="text-decoration:line-through;">删除线</span>
+      <span style="text-decoration:overline;">上划线</span>
+      <span style="text-decoration:underline wavy #b91c1c;">波浪线</span>
+    </p>
+    <p class="row" data-probe="text-shadow" data-check="text-shadow" style="text-shadow:2px 2px 3px #8a8a8a;">带阴影的文本</p>
+  </div>
+</section>
+
+<section class="case" id="c-type-align" data-cat="排版" data-title="水平对齐">
+  <h2 class="case-title">22 · 水平对齐</h2>
+  <p class="expect">预期：left/center/right 逐行位置不同；justify 使非末行左右贴边。</p>
+  <div class="stage">
+    <p class="row fill" data-probe="align-left" data-check="text-align" style="text-align:left;">左对齐文本</p>
+    <p class="row fill" data-probe="align-center" data-check="text-align" style="text-align:center;">居中对齐文本</p>
+    <p class="row fill" data-probe="align-right" data-check="text-align" style="text-align:right;">右对齐文本</p>
+    <p class="row fill" data-probe="align-justify" data-check="text-align" style="text-align:justify;">两端对齐：这段文本需要足够长才能看出最后一行以外的行是否被拉伸到容器两侧，因此这里补充一些说明性文字内容。</p>
+  </div>
+</section>
+
+<section class="case" id="c-type-white-space" data-cat="排版" data-title="空白处理 white-space">
+  <h2 class="case-title">23 · 空白处理</h2>
+  <p class="expect">预期：normal 折叠空格并折行；nowrap 不折行；pre 保留全部空白；pre-wrap 保留空白但可折行。</p>
+  <div class="stage">
+    <p class="row" data-probe="ws-normal" data-check="white-space" style="width:320px;">normal   多个空格    被折叠，并且这段足够长的文本应当在容器边界折行。</p>
+    <p class="row" data-probe="ws-nowrap" data-check="white-space" style="width:320px;white-space:nowrap;overflow:hidden;">nowrap   多个空格被折叠，但这段足够长的文本不折行而应被裁切。</p>
+    <p class="row" data-probe="ws-pre" data-check="white-space" style="white-space:pre;">pre   保留   空格
+和第二行</p>
+    <p class="row" data-probe="ws-pre-wrap" data-check="white-space" style="width:320px;white-space:pre-wrap;">pre-wrap   保留   空格但允许在容器 320px 处折行以便观察差异。</p>
+  </div>
+</section>
+
+<section class="case" id="c-type-wrap" data-cat="排版" data-title="断词与长串折行">
+  <h2 class="case-title">24 · 断词（长串）</h2>
+  <p class="expect">预期：break-all 任意断行；keep-all 保持词内不断；overflow-wrap:anywhere 允许长 URL 换行。</p>
+  <div class="stage">
+    <p class="row" data-probe="wrap-break-all" data-check="word-break" style="width:300px;word-break:break-all;">https://example.com/very/long/path/segment/abcdefghijklmnopqrstuvwxyz0123456789</p>
+    <p class="row" data-probe="wrap-anywhere" data-check="overflow-wrap" style="width:300px;overflow-wrap:anywhere;">abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ</p>
+  </div>
+</section>
+
+<section class="case" id="c-type-ellipsis" data-cat="排版" data-title="单行省略号">
+  <h2 class="case-title">25 · 省略号</h2>
+  <p class="expect">预期：容器 240px、不折行、溢出隐藏时末尾显示「…」。</p>
+  <div class="stage">
+    <p class="row" data-probe="ellipsis" data-check="text-overflow,overflow-x,white-space"
+       style="width:240px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border:1px solid #d0d7de;">这是一段很长很长很长很长很长很长很长的文本</p>
+  </div>
+</section>
+
+<section class="case" id="c-type-transform" data-cat="排版" data-title="大小写转换">
+  <h2 class="case-title">26 · 大小写</h2>
+  <p class="expect">预期：uppercase 全大写、lowercase 全小写、capitalize 每词首字母大写。</p>
+  <div class="stage">
+    <p class="row" data-probe="tt-upper" data-check="text-transform" style="text-transform:uppercase;">ShoneHtml Render Test</p>
+    <p class="row" data-probe="tt-lower" data-check="text-transform" style="text-transform:lowercase;">ShoneHtml Render Test</p>
+    <p class="row" data-probe="tt-cap" data-check="text-transform" style="text-transform:capitalize;">shone html render test</p>
+  </div>
+</section>
+
+<section class="case" id="c-type-columns" data-cat="排版" data-title="分栏 columns">
+  <h2 class="case-title">27 · 多栏排版</h2>
+  <p class="expect">预期：column-count:3 + column-gap 后文本分三栏流动。</p>
+  <div class="stage">
+    <div class="row" data-probe="columns" data-check="column-count,column-gap"
+         style="column-count:3;column-gap:20px;">分栏测试文本。分栏属于较高级的排版特性，很多轻量引擎只实现块级与行内布局，因此这里用足够长的中文段落来观察是否真的分成三栏、栏间距是否为 20px，以及栏内文本的先后顺序是否与源码一致。补充更多文字以确保内容高度足以撑开多栏。</div>
+  </div>
+</section>
+
+<section class="case" id="c-type-cjk" data-cat="排版" data-title="中英混排与全角标点">
+  <h2 class="case-title">28 · 中英混排</h2>
+  <p class="expect">预期：中英混排基线对齐；全角标点占一个汉字宽度；数字用半角宽度。</p>
+  <div class="stage">
+    <p class="row" data-probe="cjk" data-check="font-size,line-height">中文段落，English words，数字 12345.67，标点「，。；：？！」，括号（全角）。</p>
+    <p class="row" data-probe="cjk-ruby" data-check="font-size">
+      <ruby>漢<rt>kan</rt></ruby> 与 <ruby>字<rt>ji</rt></ruby> 的注音
+    </p>
+  </div>
+</section>
+
+<!-- ============================ CSS 盒模型 / 布局 ============================ -->
+<section class="case" id="c-css-box" data-cat="CSS" data-title="盒模型 margin / padding / border">
+  <h2 class="case-title">29 · 盒模型</h2>
+  <p class="expect">预期：外层 240×80，内边距 12px、边框 4px、外边距 16px；inner 填满内容盒。</p>
+  <div class="stage">
+    <div data-probe="box-outer" data-check="width,height,padding-left,border-left-width,margin-top"
+         style="width:240px;height:80px;padding:12px;border:4px solid #0b4f8a;margin:16px 0;background:#eef3f8;">
+      <div class="fill" style="width:100%;height:100%;">内容盒</div>
+    </div>
+  </div>
+</section>
+
+<section class="case" id="c-css-border" data-cat="CSS" data-title="边框样式与圆角">
+  <h2 class="case-title">30 · 边框与圆角</h2>
+  <p class="expect">预期：solid/dashed/dotted/double 有明显差别；border-radius 50% 呈圆形。</p>
+  <div class="stage">
+    <p class="row">
+      <span data-probe="b-solid" data-check="border-top-style,border-top-width" style="display:inline-block;width:96px;height:40px;border:3px solid #0b4f8a;" class="box"></span>
+      <span data-probe="b-dashed" data-check="border-top-style" style="display:inline-block;width:96px;height:40px;border:3px dashed #0b4f8a;" class="box"></span>
+      <span data-probe="b-dotted" data-check="border-top-style" style="display:inline-block;width:96px;height:40px;border:3px dotted #0b4f8a;" class="box"></span>
+      <span data-probe="b-double" data-check="border-top-style" style="display:inline-block;width:96px;height:40px;border:5px double #0b4f8a;" class="box"></span>
+      <span data-probe="b-round" data-check="border-top-left-radius" style="display:inline-block;width:44px;height:44px;border-radius:50%;background:#0b4f8a;" class="box"></span>
+    </p>
+  </div>
+</section>
+
+<section class="case" id="c-css-shadow" data-cat="CSS" data-title="阴影与轮廓">
+  <h2 class="case-title">31 · 阴影与轮廓</h2>
+  <p class="expect">预期：box-shadow 在右下方投出柔和阴影；outline 画在边框外侧且不占布局。</p>
+  <div class="stage">
+    <p class="row">
+      <span data-probe="box-shadow" data-check="box-shadow" style="display:inline-block;width:120px;height:48px;background:#fff;border:1px solid #d0d7de;box-shadow:4px 4px 8px rgba(0,0,0,0.35);" class="box"></span>
+      <span data-probe="outline" data-check="outline-style,outline-width" style="display:inline-block;width:120px;height:48px;margin-left:24px;background:#eef3f8;outline:3px dashed #b91c1c;" class="box"></span>
+    </p>
+  </div>
+</section>
+
+<section class="case" id="c-css-background" data-cat="CSS" data-title="背景：纯色 / 渐变 / 图片 / 定位">
+  <h2 class="case-title">32 · 背景</h2>
+  <p class="expect">预期：线性渐变左蓝右黄；径向渐变中心白边缘灰；背景图 2×2 红块平铺；position/size 生效。</p>
+  <div class="stage">
+    <p class="row">
+      <span data-probe="bg-linear" data-check="background-image" style="display:inline-block;width:160px;height:64px;background-image:linear-gradient(to right,#0b4f8a,#f5c542);" class="box"></span>
+      <span data-probe="bg-radial" data-check="background-image" style="display:inline-block;width:160px;height:64px;background-image:radial-gradient(circle at center,#ffffff,#8a8a8a);" class="box"></span>
+      <span data-probe="bg-image" data-check="background-image,background-repeat" style="display:inline-block;width:160px;height:64px;background-image:url('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAAUSURBVBhXY1SIOvGfgYGBgYkBCgAhoAJFNkAstwAAAABJRU5ErkJggg==');background-repeat:repeat;" class="box"></span>
+      <span data-probe="bg-size" data-check="background-size,background-position" style="display:inline-block;width:160px;height:64px;background-image:url('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAAUSURBVBhXY7yjpvafgYGBgYkBCgAhXgIra1DRWgAAAABJRU5ErkJggg==');background-size:48px 48px;background-position:center;background-repeat:no-repeat;border:1px solid #d0d7de;" class="box"></span>
+    </p>
+  </div>
+</section>
+
+<section class="case" id="c-css-display" data-cat="CSS" data-title="display 取值">
+  <h2 class="case-title">33 · display</h2>
+  <p class="expect">预期：block 独占一行；inline 与文字同行；inline-block 同行且可设宽高；none 完全不占位。</p>
+  <div class="stage">
+    <div data-probe="d-block" data-check="display" style="display:block;background:#eef3f8;padding:4px;">block 独占一行</div>
+    <p class="row">文本前 <span data-probe="d-inline" data-check="display" style="display:inline;background:#fdf3e7;">inline 同行</span> 文本后</p>
+    <p class="row">文本前 <span data-probe="d-inline-block" data-check="display,width,height" style="display:inline-block;width:120px;height:28px;background:#eaf7ee;">inline-block</span> 文本后</p>
+    <p class="row">文本前 <span data-probe="d-none" data-check="display" style="display:none;">display:none 不可见也不占位</span> 文本后</p>
+  </div>
+</section>
+
+<section class="case" id="c-css-position" data-cat="CSS" data-title="定位 position">
+  <h2 class="case-title">34 · 定位</h2>
+  <p class="expect">预期：relative 相对原位置偏移；absolute 相对最近定位祖先（本用例 stage）定位；sticky 在滚动容器内吸附。</p>
+  <div class="stage" style="position:relative;height:150px;border:1px dashed #d0d7de;">
+    <div data-probe="pos-static" data-check="position" style="background:#eaeef2;padding:4px;">static 基准块</div>
+    <div data-probe="pos-relative" data-check="position,left,top" style="position:relative;left:24px;top:4px;background:#eef3f8;padding:4px;width:200px;">relative 偏移 24px / 4px</div>
+    <div data-probe="pos-absolute" data-check="position,right,top" style="position:absolute;right:8px;top:8px;background:#fdf3e7;padding:4px;width:160px;">absolute 右上</div>
+    <div data-probe="pos-sticky" data-check="position" style="position:sticky;top:0;background:#eaf7ee;padding:4px;width:200px;">sticky 吸附</div>
+  </div>
+</section>
+
+<section class="case" id="c-css-float" data-cat="CSS" data-title="浮动 float / clear">
+  <h2 class="case-title">35 · 浮动</h2>
+  <p class="expect">预期：左浮动蓝色块贴左，文字环绕右侧；clear 之后内容换到下方。</p>
+  <div class="stage" data-probe="float-wrap" data-check="height">
+    <div style="float:left;width:96px;height:64px;background:#0b4f8a;margin:0 8px 4px 0;" data-probe="float-left" data-check="float"></div>
+    <p class="row">这段文字应当环绕在左浮动块的右侧，用来确认 float 是否真的影响行盒的可用宽度，而不是简单地把浮动元素当普通块处理。</p>
+    <p class="row" data-probe="clear" data-check="clear" style="clear:both;background:#eef3f8;">clear:both 之后从浮动块下方开始。</p>
+  </div>
+</section>
+
+<section class="case" id="c-css-flex" data-cat="CSS" data-title="Flex 布局">
+  <h2 class="case-title">36 · Flex</h2>
+  <p class="expect">预期：横向三项按 justify-content 分布、grow 的中间项最宽；纵向列方向按 align-items 拉伸。</p>
+  <div class="stage">
+    <div data-probe="flex-row" data-check="display,justify-content,align-items"
+         style="display:flex;justify-content:space-between;align-items:center;height:56px;background:#f6f8fa;padding:4px;">
+      <div style="width:60px;height:32px;background:#0b4f8a;"></div>
+      <div data-probe="flex-grow" data-check="flex-grow" style="flex-grow:1;height:32px;background:#f5c542;margin:0 8px;"></div>
+      <div style="width:60px;height:32px;background:#0b4f8a;"></div>
+    </div>
+    <div data-probe="flex-column" data-check="flex-direction,align-items"
+         style="display:flex;flex-direction:column;align-items:flex-start;height:96px;background:#f6f8fa;margin-top:8px;padding:4px;">
+      <div style="width:80px;height:20px;background:#0b4f8a;"></div>
+      <div style="width:120px;height:20px;background:#0b4f8a;margin-top:4px;"></div>
+    </div>
+  </div>
+</section>
+
+<section class="case" id="c-css-grid" data-cat="CSS" data-title="Grid 布局">
+  <h2 class="case-title">37 · Grid</h2>
+  <p class="expect">预期：三列等宽、gap 10px；第三项跨两列；第四项占据剩余位置。</p>
+  <div class="stage">
+    <div data-probe="grid" data-check="display,grid-template-columns,gap"
+         style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;background:#f6f8fa;padding:8px;">
+      <div style="height:32px;background:#0b4f8a;"></div>
+      <div style="height:32px;background:#f5c542;"></div>
+      <div data-probe="grid-span" data-check="grid-column-start" style="grid-column:span 2;height:32px;background:#eaf7ee;"></div>
+      <div style="height:32px;background:#fdf3e7;"></div>
+    </div>
+  </div>
+</section>
+
+<section class="case" id="c-css-overflow" data-cat="CSS" data-title="溢出 overflow">
+  <h2 class="case-title">38 · 溢出</h2>
+  <p class="expect">预期：hidden 裁切无滚动条；auto 高度受限出现纵向滚动条；scroll 强制出现滚动条。</p>
+  <div class="stage">
+    <p class="row">
+      <span data-probe="of-hidden" data-check="overflow-x,overflow-y" style="display:inline-block;width:150px;height:56px;overflow:hidden;background:#eef3f8;" class="box">溢出隐藏：这段文本与后续内容超出一块 150×56 的区域，需要被裁切而不是撑高容器。</span>
+      <span data-probe="of-auto" data-check="overflow-y" style="display:inline-block;width:150px;height:56px;overflow-y:auto;background:#f6f8fa;margin-left:12px;" class="box">溢出自动：内容比较长需要滚动，观察是否出现滚动条或至少不撑高容器，这段文字继续加长以确认。</span>
+      <span data-probe="of-scroll" data-check="overflow-y" style="display:inline-block;width:150px;height:56px;overflow-y:scroll;background:#fdf3e7;margin-left:12px;" class="box">溢出滚动</span>
+    </p>
+  </div>
+</section>
+
+<section class="case" id="c-css-transform" data-cat="CSS" data-title="变换 transform">
+  <h2 class="case-title">39 · 变换</h2>
+  <p class="expect">预期：translate 平移、rotate 旋转 15°、scale 缩小到 0.7、skew 倾斜，均不改变布局占位。</p>
+  <div class="stage" style="height:110px;">
+    <div data-probe="tf-translate" data-check="transform" style="width:72px;height:36px;background:#0b4f8a;transform:translate(20px,6px);"></div>
+    <div data-probe="tf-rotate" data-check="transform" style="width:72px;height:36px;background:#f5c542;transform:rotate(15deg);margin-top:6px;"></div>
+    <div data-probe="tf-scale" data-check="transform" style="width:72px;height:36px;background:#eaf7ee;transform:scale(0.7);margin-top:6px;"></div>
+    <div data-probe="tf-skew" data-check="transform" style="width:72px;height:36px;background:#fdf3e7;transform:skewX(12deg);margin-top:6px;"></div>
+  </div>
+</section>
+
+<section class="case" id="c-css-var" data-cat="CSS" data-title="自定义属性与 calc">
+  <h2 class="case-title">40 · 变量与计算</h2>
+  <p class="expect">预期：CSS 变量取到 #b91c1c 与 18px；calc(100% - 60px) 得到 300px 宽（容器 360px）。</p>
+  <div class="stage" style="--brand:#b91c1c;--pad:18px;">
+    <p class="row" data-probe="var-color" data-check="color" style="color:var(--brand);">使用 var(--brand) 的颜色</p>
+    <p class="row" data-probe="var-size" data-check="font-size" style="font-size:var(--pad);">使用 var(--pad) 的字号</p>
+    <div data-probe="calc" data-check="width" style="width:calc(100% - 60px);height:20px;background:#0b4f8a;max-width:360px;"></div>
+  </div>
+</section>
+
+<section class="case" id="c-css-pseudo" data-cat="CSS" data-title="伪元素与结构伪类">
+  <h2 class="case-title">41 · 伪元素 / 伪类</h2>
+  <p class="expect">预期：::before 显示「★」、::after 显示「✔」；列表第一项（:first-child）红色。</p>
+  <div class="stage">
+    <style>
+      .pseudo-target::before { content: "★ "; color: #f5a623; }
+      .pseudo-target::after { content: " ✔"; color: #1a7f37; }
+      .pseudo-list li:first-child { color: #b91c1c; font-weight: 700; }
+    </style>
+    <p class="row pseudo-target" data-probe="pseudo-content" data-check="color">伪元素包围的文本</p>
+    <ul class="row pseudo-list" data-probe="pseudo-first-child">
+      <li>第一项（应着红加粗）</li>
+      <li>第二项（正常）</li>
+    </ul>
+  </div>
+</section>
+
+<section class="case" id="c-css-opacity" data-cat="CSS" data-title="透明度与可见性">
+  <h2 class="case-title">42 · 透明度</h2>
+  <p class="expect">预期：opacity 0.5 半透明；visibility:hidden 隐藏但保留占位；display:none 不占位。</p>
+  <div class="stage">
+    <p class="row">
+      <span data-probe="op-half" data-check="opacity" style="display:inline-block;width:80px;height:36px;background:#0b4f8a;opacity:0.5;" class="box"></span>
+      <span data-probe="op-hidden" data-check="visibility" style="display:inline-block;width:80px;height:36px;background:#0b4f8a;visibility:hidden;margin-left:12px;" class="box"></span>
+      <span data-probe="op-none" data-check="display" style="display:none;width:80px;height:36px;background:#0b4f8a;margin-left:12px;" class="box"></span>
+    </p>
+  </div>
+</section>
+
+<section class="case" id="c-css-zindex" data-cat="CSS" data-title="层叠顺序 z-index">
+  <h2 class="case-title">43 · 层叠</h2>
+  <p class="expect">预期：z-index:2 的绿色块覆盖蓝色块；z-index:1 的黄色块在其下。</p>
+  <div class="stage" style="position:relative;height:80px;">
+    <div style="position:absolute;left:0;top:0;width:120px;height:56px;background:#0b4f8a;z-index:1;"></div>
+    <div data-probe="z-high" data-check="z-index" style="position:absolute;left:40px;top:14px;width:120px;height:56px;background:#1a7f37;z-index:2;"></div>
+    <div data-probe="z-low" data-check="z-index" style="position:absolute;left:80px;top:0;width:120px;height:56px;background:#f5c542;z-index:0;"></div>
+  </div>
+</section>
+
+<section class="case" id="c-css-media" data-cat="CSS" data-title="媒体查询 @media">
+  <h2 class="case-title">44 · 媒体查询</h2>
+  <p class="expect">预期：视口宽 ≥1024px 时显示蓝色「宽屏」块；否则显示橙色「窄屏」块。</p>
+  <div class="stage">
+    <style>
+      .mq-wide { display: none; background: #0b4f8a; color: #fff; padding: 6px; }
+      .mq-narrow { display: block; background: #f5a623; padding: 6px; }
+      @media (min-width: 1024px) { .mq-wide { display: block; } .mq-narrow { display: none; } }
+    </style>
+    <div class="mq-wide" data-probe="mq-wide" data-check="display">宽屏分支（≥1024px）</div>
+    <div class="mq-narrow" data-probe="mq-narrow" data-check="display">窄屏分支（&lt;1024px）</div>
+  </div>
+</section>
+
+<section class="case" id="c-css-aspect" data-cat="CSS" data-title="宽高比 aspect-ratio">
+  <h2 class="case-title">45 · 宽高比</h2>
+  <p class="expect">预期：宽 160px、aspect-ratio 16/9 时高度应为 90px。</p>
+  <div class="stage">
+    <div data-probe="aspect" data-check="aspect-ratio,width,height"
+         style="width:160px;aspect-ratio:16/9;background:#eef3f8;border:1px solid #d0d7de;"></div>
+  </div>
+</section>
+
+<!-- ============================ SVG ============================ -->
+<section class="case" id="c-svg-shapes" data-cat="SVG" data-title="基础图形 rect/circle/ellipse/line/polygon">
+  <h2 class="case-title">46 · SVG 基础图形</h2>
+  <p class="expect">预期：蓝矩形、红圆、绿椭圆、黑线段、紫色五边形依次绘制，均带描边。</p>
+  <div class="stage">
+    <svg width="480" height="90" viewBox="0 0 480 90" data-probe="svg-shapes" data-check="width,height">
+      <rect x="4" y="10" width="80" height="60" fill="#0b4f8a" stroke="#1f2328" stroke-width="2"/>
+      <circle cx="150" cy="40" r="30" fill="#d32f2f" stroke="#1f2328" stroke-width="2"/>
+      <ellipse cx="240" cy="40" rx="40" ry="24" fill="#1a7f37" stroke="#1f2328" stroke-width="2"/>
+      <line x1="300" y1="12" x2="380" y2="68" stroke="#1f2328" stroke-width="3"/>
+      <polygon points="420,12 462,32 452,70 388,70 378,32" fill="#7b1fa2" stroke="#1f2328" stroke-width="2"/>
+    </svg>
+  </div>
+</section>
+
+<section class="case" id="c-svg-path" data-cat="SVG" data-title="路径 path 与填充规则">
+  <h2 class="case-title">47 · SVG 路径</h2>
+  <p class="expect">预期：左侧贝塞尔曲线路径填充橙色；右侧五角星（多段 path）填充金色并带描边。</p>
+  <div class="stage">
+    <svg width="360" height="100" viewBox="0 0 360 100" data-probe="svg-path">
+      <path d="M10 80 C 40 10, 80 10, 110 80 Z" fill="#f5a623" stroke="#1f2328" stroke-width="2"/>
+      <path d="M200 20 L 215 62 L 258 62 L 223 88 L 236 12 L 200 20 Z" fill="#f5c542" stroke="#1f2328" stroke-width="2"/>
+      <path d="M300 20 q 40 0 40 40 t -40 40" fill="none" stroke="#0b4f8a" stroke-width="4"/>
+    </svg>
+  </div>
+</section>
+
+<section class="case" id="c-svg-stroke" data-cat="SVG" data-title="描边属性 stroke">
+  <h2 class="case-title">48 · SVG 描边</h2>
+  <p class="expect">预期：虚线间距明显；圆头/平头端点不同；拐角 miter/round/bevel 有差别。</p>
+  <div class="stage">
+    <svg width="480" height="90" viewBox="0 0 480 90" data-probe="svg-stroke">
+      <line x1="10" y1="20" x2="150" y2="20" stroke="#0b4f8a" stroke-width="6" stroke-dasharray="14 8"/>
+      <line x1="10" y1="45" x2="150" y2="45" stroke="#0b4f8a" stroke-width="8" stroke-linecap="round"/>
+      <line x1="10" y1="70" x2="150" y2="70" stroke="#0b4f8a" stroke-width="8" stroke-linecap="butt"/>
+      <polyline points="200,70 230,20 260,70" fill="none" stroke="#d32f2f" stroke-width="6" stroke-linejoin="miter"/>
+      <polyline points="300,70 330,20 360,70" fill="none" stroke="#d32f2f" stroke-width="6" stroke-linejoin="round"/>
+      <polyline points="400,70 430,20 460,70" fill="none" stroke="#d32f2f" stroke-width="6" stroke-linejoin="bevel"/>
+    </svg>
+  </div>
+</section>
+
+<section class="case" id="c-svg-gradient" data-cat="SVG" data-title="渐变 linear / radial">
+  <h2 class="case-title">49 · SVG 渐变</h2>
+  <p class="expect">预期：左块自左向右蓝→黄线性渐变；右块中心亮、边缘暗的径向渐变。</p>
+  <div class="stage">
+    <svg width="360" height="90" viewBox="0 0 360 90" data-probe="svg-gradient">
+      <defs>
+        <linearGradient id="lg" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stop-color="#0b4f8a"/>
+          <stop offset="100%" stop-color="#f5c542"/>
+        </linearGradient>
+        <radialGradient id="rg" cx="0.5" cy="0.5" r="0.5">
+          <stop offset="0%" stop-color="#ffffff"/>
+          <stop offset="100%" stop-color="#1f2328"/>
+        </radialGradient>
+      </defs>
+      <rect x="4" y="10" width="170" height="70" fill="url(#lg)"/>
+      <rect x="186" y="10" width="170" height="70" fill="url(#rg)"/>
+    </svg>
+  </div>
+</section>
+
+<section class="case" id="c-svg-text" data-cat="SVG" data-title="SVG 文本 text/tspan">
+  <h2 class="case-title">50 · SVG 文本</h2>
+  <p class="expect">预期：三段文字分别为左对齐/居中/右对齐；tspan 换色；字号 16px。</p>
+  <div class="stage">
+    <svg width="420" height="90" viewBox="0 0 420 90" data-probe="svg-text">
+      <text x="10" y="26" font-size="16" fill="#1f2328">左对齐 start</text>
+      <text x="210" y="48" font-size="16" text-anchor="middle" fill="#0b4f8a">居中 middle</text>
+      <text x="410" y="70" font-size="16" text-anchor="end" fill="#d32f2f">右对齐 end</text>
+      <text x="10" y="86" font-size="14" fill="#57606a"><tspan fill="#1a7f37">tspan 绿</tspan> + 黑</text>
+    </svg>
+  </div>
+</section>
+
+<section class="case" id="c-svg-transform" data-cat="SVG" data-title="SVG 内部变换">
+  <h2 class="case-title">51 · SVG 变换</h2>
+  <p class="expect">预期：同一矩形经过 translate / rotate / scale 后出现在不同位置与角度。</p>
+  <div class="stage">
+    <svg width="420" height="100" viewBox="0 0 420 100" data-probe="svg-transform">
+      <rect x="0" y="30" width="60" height="40" fill="#0b4f8a"/>
+      <rect x="0" y="30" width="60" height="40" fill="#f5c542" transform="translate(90,0)"/>
+      <rect x="0" y="30" width="60" height="40" fill="#1a7f37" transform="translate(210,50) rotate(-20)"/>
+      <rect x="0" y="30" width="60" height="40" fill="#d32f2f" transform="translate(320,30) scale(0.7,1.2)"/>
+    </svg>
+  </div>
+</section>
+
+<section class="case" id="c-svg-viewbox" data-cat="SVG" data-title="viewBox 缩放">
+  <h2 class="case-title">52 · viewBox</h2>
+  <p class="expect">预期：同一 100×100 viewBox 内容，在 100×100 与 200×100 两种尺寸下按比例缩放（后者横向拉伸或居中留白）。</p>
+  <div class="stage">
+    <svg width="100" height="100" viewBox="0 0 100 100" data-probe="svg-vb-square" style="border:1px solid #d0d7de;">
+      <circle cx="50" cy="50" r="40" fill="#0b4f8a"/>
+    </svg>
+    <svg width="200" height="100" viewBox="0 0 100 100" data-probe="svg-vb-wide" style="border:1px solid #d0d7de;margin-left:12px;">
+      <circle cx="50" cy="50" r="40" fill="#d32f2f"/>
+    </svg>
+  </div>
+</section>
+
+<section class="case" id="c-svg-use" data-cat="SVG" data-title="defs / symbol / use">
+  <h2 class="case-title">53 · 复用 use</h2>
+  <p class="expect">预期：同一个 symbol 被 use 引用三次，分别缩放并换色，呈三个不同大小的星形。</p>
+  <div class="stage">
+    <svg width="300" height="100" viewBox="0 0 300 100" data-probe="svg-use">
+      <defs>
+        <symbol id="star" viewBox="0 0 100 100">
+          <polygon points="50,5 61,38 96,38 68,59 79,92 50,71 21,92 32,59 4,38 39,38" fill="currentColor"/>
+        </symbol>
+      </defs>
+      <use href="#star" x="0" y="10" width="60" height="60" color="#0b4f8a"/>
+      <use href="#star" x="80" y="10" width="60" height="60" color="#f5c542"/>
+      <use href="#star" x="160" y="10" width="60" height="60" color="#d32f2f"/>
+    </svg>
+  </div>
+</section>
+
+<section class="case" id="c-svg-clip" data-cat="SVG" data-title="裁剪 clipPath">
+  <h2 class="case-title">54 · SVG 裁剪</h2>
+  <p class="expect">预期：左侧整块渐变；右侧同一渐变被圆形裁剪，只保留圆内部分。</p>
+  <div class="stage">
+    <svg width="360" height="100" viewBox="0 0 360 100" data-probe="svg-clip">
+      <defs>
+        <linearGradient id="lg2" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#0b4f8a"/><stop offset="100%" stop-color="#f5c542"/>
+        </linearGradient>
+        <clipPath id="circle-clip"><circle cx="270" cy="50" r="42"/></clipPath>
+      </defs>
+      <rect x="4" y="8" width="170" height="84" fill="url(#lg2)"/>
+      <rect x="186" y="8" width="170" height="84" fill="url(#lg2)" clip-path="url(#circle-clip)"/>
+    </svg>
+  </div>
+</section>
+
+<section class="case" id="c-svg-filter" data-cat="SVG" data-title="滤镜 filter">
+  <h2 class="case-title">55 · SVG 滤镜</h2>
+  <p class="expect">预期：左边实心块；中间高斯模糊；右边投影。</p>
+  <div class="stage">
+    <svg width="360" height="100" viewBox="0 0 360 100" data-probe="svg-filter">
+      <defs>
+        <filter id="blur"><feGaussianBlur stdDeviation="4"/></filter>
+        <filter id="drop"><feDropShadow dx="4" dy="4" stdDeviation="3" flood-color="#000" flood-opacity="0.5"/></filter>
+      </defs>
+      <rect x="12" y="24" width="80" height="52" fill="#0b4f8a"/>
+      <rect x="120" y="24" width="80" height="52" fill="#0b4f8a" filter="url(#blur)"/>
+      <rect x="228" y="24" width="80" height="52" fill="#0b4f8a" filter="url(#drop)"/>
+    </svg>
+  </div>
+</section>
+
+<section class="case" id="c-svg-img" data-cat="SVG" data-title="SVG 作为图片 img">
+  <h2 class="case-title">56 · SVG 图片</h2>
+  <p class="expect">预期：data:image/svg+xml 图片解码为 120×60 蓝底黄圆。</p>
+  <div class="stage">
+    <img width="120" height="60" alt="SVG 图片加载失败"
+         data-probe="img-svg" data-check="width,height"
+         src="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%20120%2060'%3E%3Crect%20width='120'%20height='60'%20fill='%23245a88'/%3E%3Ccircle%20cx='60'%20cy='30'%20r='20'%20fill='%23ffcc44'/%3E%3C/svg%3E">
+  </div>
+</section>
+
+<!-- ============================ 图片 ============================ -->
+<section class="case" id="c-img-basic" data-cat="图片" data-title="PNG / JPEG 基础图片">
+  <h2 class="case-title">57 · 基础图片</h2>
+  <p class="expect">预期：左侧 120×48 纯红（2×2 PNG 放大）；右侧 96×48 纯绿（4×4 JPEG 放大）。</p>
+  <div class="stage">
+    <img alt="红色 PNG" width="120" height="48" data-probe="img-png" data-check="width,height"
+         src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAAUSURBVBhXY7yjpvafgYGBgYkBCgAhXgIra1DRWgAAAABJRU5ErkJggg==">
+    <img alt="绿色 JPEG" width="96" height="48" data-probe="img-jpeg" data-check="width,height" style="margin-left:12px;"
+         src="data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAAEAAQDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDyqiiivyI/Cj//2Q==">
+  </div>
+</section>
+
+<section class="case" id="c-img-fit" data-cat="图片" data-title="object-fit 填充方式">
+  <h2 class="case-title">58 · object-fit</h2>
+  <p class="expect">预期：三个 96×64 框内分别 fill（拉伸铺满）、contain（完整显示留边）、cover（裁切铺满）。</p>
+  <div class="stage">
+    <img alt="fill" width="96" height="64" data-probe="fit-fill" data-check="object-fit"
+         style="object-fit:fill;border:1px solid #d0d7de;"
+         src="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2080%2040'%3E%3Crect%20width='80'%20height='40'%20fill='%230b4f8a'/%3E%3Ccircle%20cx='40'%20cy='20'%20r='12'%20fill='%23ffcc44'/%3E%3C/svg%3E">
+    <img alt="contain" width="96" height="64" data-probe="fit-contain" data-check="object-fit"
+         style="object-fit:contain;border:1px solid #d0d7de;margin-left:8px;"
+         src="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2080%2040'%3E%3Crect%20width='80'%20height='40'%20fill='%230b4f8a'/%3E%3Ccircle%20cx='40'%20cy='20'%20r='12'%20fill='%23ffcc44'/%3E%3C/svg%3E">
+    <img alt="cover" width="96" height="64" data-probe="fit-cover" data-check="object-fit"
+         style="object-fit:cover;border:1px solid #d0d7de;margin-left:8px;"
+         src="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2080%2040'%3E%3Crect%20width='80'%20height='40'%20fill='%230b4f8a'/%3E%3Ccircle%20cx='40'%20cy='20'%20r='12'%20fill='%23ffcc44'/%3E%3C/svg%3E">
+  </div>
+</section>
+
+<section class="case" id="c-img-broken" data-cat="图片" data-title="加载失败与尺寸占位">
+  <h2 class="case-title">59 · 图片失败</h2>
+  <p class="expect">预期：无 src 时显示 alt 文本 + 破图占位；显式宽高仍保留占位；不撑破布局。</p>
+  <div class="stage">
+    <img alt="这里应显示 alt 文本" width="160" height="56" data-probe="img-broken" data-check="width,height"
+         style="border:1px dashed #b91c1c;" src="data:image/png;base64,AAAA">
+    <img alt="无尺寸的 alt" data-probe="img-broken-nosize">
+  </div>
+</section>
+
+<!-- ============================ Canvas ============================ -->
+<section class="case" id="c-canvas-shapes" data-cat="Canvas" data-title="2D 基本图形">
+  <h2 class="case-title">60 · Canvas 基本图形</h2>
+  <p class="expect">预期：320×80 画布上出现蓝矩形、红描边矩形、绿色圆、橙色三角形。</p>
+  <div class="stage">
+    <canvas width="320" height="80" data-canvas="shapes" data-probe="canvas-shapes" data-check="width,height"
+            style="border:1px solid #d0d7de;"></canvas>
+  </div>
+</section>
+
+<section class="case" id="c-canvas-gradient" data-cat="Canvas" data-title="Canvas 渐变">
+  <h2 class="case-title">61 · Canvas 渐变</h2>
+  <p class="expect">预期：左半线性渐变（蓝→黄），右半径向渐变（白→灰）。</p>
+  <div class="stage">
+    <canvas width="320" height="80" data-canvas="gradient" data-probe="canvas-gradient"
+            style="border:1px solid #d0d7de;"></canvas>
+  </div>
+</section>
+
+<section class="case" id="c-canvas-text" data-cat="Canvas" data-title="Canvas 文本">
+  <h2 class="case-title">62 · Canvas 文本</h2>
+  <p class="expect">预期：三行文本（16px 黑、20px 蓝、14px 红）与一条 measureText 宽度参考线。</p>
+  <div class="stage">
+    <canvas width="320" height="80" data-canvas="text" data-probe="canvas-text"
+            style="border:1px solid #d0d7de;"></canvas>
+  </div>
+</section>
+
+<section class="case" id="c-canvas-transform" data-cat="Canvas" data-title="Canvas 变换与裁剪">
+  <h2 class="case-title">63 · Canvas 变换</h2>
+  <p class="expect">预期：平移后的方块、旋转 20° 的方块、缩放 0.6 的方块，以及仅在圆内可见的裁剪区。</p>
+  <div class="stage">
+    <canvas width="320" height="80" data-canvas="transform" data-probe="canvas-transform"
+            style="border:1px solid #d0d7de;"></canvas>
+  </div>
+</section>
+
+<section class="case" id="c-canvas-image" data-cat="Canvas" data-title="Canvas 合成与透明度">
+  <h2 class="case-title">64 · Canvas 合成</h2>
+  <p class="expect">预期：半透明红块叠加在蓝块上呈紫色混合区；globalCompositeOperation 叠加区可见差异。</p>
+  <div class="stage">
+    <canvas width="320" height="80" data-canvas="composite" data-probe="canvas-composite"
+            style="border:1px solid #d0d7de;"></canvas>
+  </div>
+</section>
+
+<!-- ============================ 动态脚本 ============================ -->
+<section class="case" id="c-js-dom" data-cat="动态" data-title="DOM 读写与样式更新">
+  <h2 class="case-title">65 · DOM 读写</h2>
+  <p class="expect">预期：脚本把文本改为「脚本已写入」、底色改为绿色、设置 data 属性与 innerHTML。</p>
+  <div class="stage">
+    <p class="row" id="dyn-text" data-probe="js-text" data-check="color,background-color">脚本尚未执行</p>
+    <div class="row" id="dyn-html" data-probe="js-html">（innerHTML 结果）</div>
+  </div>
+</section>
+
+<section class="case" id="c-js-event" data-cat="动态" data-title="事件监听与冒泡">
+  <h2 class="case-title">66 · 事件</h2>
+  <p class="expect">预期：页面加载后由脚本派发一次 click，按钮显示「被点击 1 次」，气泡阶段父节点计数为 1。</p>
+  <div class="stage">
+    <div class="row" id="dyn-parent" data-probe="js-bubble">父容器计数：<span id="dyn-bubble">0</span></div>
+    <button type="button" id="dyn-btn" data-probe="js-click">点击次数：0</button>
+  </div>
+</section>
+
+<section class="case" id="c-js-timer" data-cat="动态" data-title="定时器 setTimeout">
+  <h2 class="case-title">67 · 定时器</h2>
+  <p class="expect">预期：脚本启动后 50ms 内把文本改为「定时器已触发」，测试工具会等待稳定期后再取值。</p>
+  <div class="stage">
+    <p class="row" id="dyn-timer" data-probe="js-timer">定时器尚未触发</p>
+  </div>
+</section>
+
+<section class="case" id="c-js-classlist" data-cat="动态" data-title="classList 与 dataset">
+  <h2 class="case-title">68 · classList / dataset</h2>
+  <p class="expect">预期：classList 添加后样式生效（黄底）；dataset 设置后 getAttribute 可读到。</p>
+  <div class="stage">
+    <style>.cl-on { background: #f5c542; padding: 4px; }</style>
+    <p class="row" id="dyn-class" data-probe="js-class" data-check="background-color">classList 目标</p>
+    <p class="row" id="dyn-data" data-probe="js-dataset" data-check="color">dataset 目标</p>
+  </div>
+</section>
+
+<section class="case" id="c-js-json" data-cat="动态" data-title="JSON 解析与序列化">
+  <h2 class="case-title">69 · JSON</h2>
+  <p class="expect">预期：JSON.parse 后取到的 name 为 shone、nums 求和为 60；stringify 输出紧凑 JSON。</p>
+  <div class="stage">
+    <p class="row" id="dyn-json" data-probe="js-json">（JSON 计算结果）</p>
+  </div>
+</section>
+
+<section class="case" id="c-js-storage" data-cat="动态" data-title="存储与能力探测">
+  <h2 class="case-title">70 · 存储与能力</h2>
+  <p class="expect">预期：localStorage 可用时写入并读回一致；不可用时文本明确标注「不支持」而不是抛错中断。</p>
+  <div class="stage">
+    <p class="row" id="dyn-store" data-probe="js-storage">（存储探测结果）</p>
+  </div>
+</section>
+
+</main>
+
+<div id="report" style="display:none;"></div>
+<div id="report-escaped" style="display:none;"></div>
+
+<script>
+(function () {
+  var report = { probes: [], canvases: [], images: [], cases: [], errors: [], capabilities: {}, userAgent: "", pageHeight: 0, viewportWidth: 0, viewportHeight: 0 };
+  try { report.userAgent = String(navigator.userAgent || ""); } catch (e) { report.userAgent = "ERR"; }
+  try { report.viewportWidth = window.innerWidth || 0; } catch (e) { report.viewportWidth = 0; }
+  try { report.viewportHeight = window.innerHeight || 0; } catch (e) { report.viewportHeight = 0; }
+  try {
+    var root = document.documentElement, bod = document.body;
+    report.pageHeight = Math.max(root ? root.scrollHeight : 0, bod ? bod.scrollHeight : 0,
+                                 root ? root.offsetHeight : 0, bod ? bod.offsetHeight : 0);
+  } catch (e) { report.pageHeight = 0; }
+
+  function num(v) {
+    if (v === null || v === undefined) return null;
+    var n = parseFloat(v);
+    return isNaN(n) ? null : Math.round(n * 100) / 100;
+  }
+  function round(r) {
+    return { x: Math.round(r.left * 100) / 100, y: Math.round(r.top * 100) / 100,
+             w: Math.round(r.width * 100) / 100, h: Math.round(r.height * 100) / 100 };
+  }
+  function text(el) {
+    var t = "";
+    try { t = String(el.textContent === null || el.textContent === undefined ? "" : el.textContent); } catch (e) { t = "ERR"; }
+    t = t.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ");
+    if (t.length > 60) t = t.substring(0, 60) + "…";
+    return t;
+  }
+  function computed(el) {
+    try {
+      if (window.getComputedStyle) return window.getComputedStyle(el, null);
+      if (document.defaultView && document.defaultView.getComputedStyle) return document.defaultView.getComputedStyle(el, null);
+      return null;
+    } catch (e) { return null; }
+  }
+
+  // ---- 1. 通用探针：位置 / 实测样式 / 文本 ----
+  var probes = [];
+  try { probes = document.querySelectorAll("[data-probe]"); } catch (e) { report.errors.push("querySelectorAll: " + e.message); }  for (var i = 0; i < probes.length; i++) {
+    var el = probes[i];
+    var item = { id: "", case: "", tag: "", text: "", rect: null, checks: {}, missing: [] };
+    try {
+      item.id = el.getAttribute("data-probe") || ("probe" + i);
+      var section = el;
+      while (section && !(section.className && String(section.className).indexOf("case") >= 0)) section = section.parentNode;
+      item.case = section && section.id ? section.id : "";
+      item.tag = String(el.tagName || "").toLowerCase();
+      item.text = text(el);
+      var r = el.getBoundingClientRect();
+      item.rect = round(r);
+      var cs = computed(el);
+      var want = el.getAttribute("data-check");
+      if (want) {
+        var names = String(want).split(",");
+        for (var k = 0; k < names.length; k++) {
+          var prop = names[k].replace(/^\s+|\s+$/g, "");
+          if (!prop) continue;
+          var value = null;
+          if (cs) { try { value = cs.getPropertyValue(prop); } catch (e2) { value = null; } }
+          if (value === null || value === "" || value === undefined) {
+            try { value = el.style && el.style.getPropertyValue ? el.style.getPropertyValue(prop) : null; } catch (e3) { value = null; }
+          }
+          if (value === null || value === "") item.missing.push(prop);
+          item.checks[prop] = value === null || value === undefined ? "" : String(value);
+        }
+      }
+    } catch (e) { item.missing.push("EXCEPTION:" + (e && e.message ? e.message : e)); }
+    report.probes.push(item);
+  }
+
+  // ---- 1b. 用例卡片位置（供报告裁剪截图）----
+  var sections = [];
+  try { sections = document.querySelectorAll("section.case"); } catch (e) { report.errors.push("cases: " + e.message); }
+  for (var s = 0; s < sections.length; s++) {
+    var sec = sections[s];
+    try {
+      report.cases.push({
+        id: sec.id,
+        cat: sec.getAttribute("data-cat") || "",
+        title: sec.getAttribute("data-title") || "",
+        rect: round(sec.getBoundingClientRect())
+      });
+    } catch (e) {
+      report.cases.push({ id: sec.id, cat: "", title: "", rect: null });
+    }
+  }
+
+  // ---- 2. Canvas 像素统计（能读就读，读不到记为 unsupported）----
+  function paintCanvas(canvas) {
+    var ctx = null;
+    try { ctx = canvas.getContext ? canvas.getContext("2d") : null; } catch (e) { ctx = null; }
+    return ctx;
+  }
+  var canvases = [];
+  try { canvases = document.querySelectorAll("canvas[data-canvas]"); } catch (e) { }
+  for (var c = 0; c < canvases.length; c++) {
+    var cv = canvases[c];
+    var rec = { name: cv.getAttribute("data-canvas"), w: cv.width, h: cv.height, painted: null, lit: null, error: null, sample: "" };
+    try {
+      var ctx2 = paintCanvas(cv);
+      if (!ctx2) { rec.error = "no2dcontext"; }
+      else if (!ctx2.getImageData) { rec.error = "no-getImageData"; }
+      else {
+        var data = ctx2.getImageData(0, 0, cv.width, cv.height).data;
+        var lit = 0, first = -1, samples = [];
+        for (var p = 0; p < data.length; p += 4) {
+          if (data[p + 3] !== 0) {
+            lit++;
+            if (first < 0) first = p / 4;
+          }
+        }
+        rec.lit = lit;
+        rec.painted = lit > 0;
+        // 取 4 个固定采样点，便于跨引擎比对颜色（用取模替代 Math.floor，避免因函数缺失丢掉整组数据）
+        var halfW = (cv.width - cv.width % 2) / 2;
+        var halfH = (cv.height - cv.height % 2) / 2;
+        var thirdW = (cv.width - cv.width % 3) / 3;
+        var thirdH = (cv.height - cv.height % 3) / 3;
+        var points = [[10, 10], [halfW, halfH], [cv.width - 10, cv.height - 10], [thirdW, thirdH]];
+        for (var q = 0; q < points.length; q++) {
+          var px = points[q][0], py = points[q][1];
+          var idx = (py * cv.width + px) * 4;
+          samples.push(px + "," + py + "=" + data[idx] + "/" + data[idx + 1] + "/" + data[idx + 2] + "/" + data[idx + 3]);
+        }
+        rec.sample = samples.join(" ");
+      }
+    } catch (e) { rec.error = "EXCEPTION:" + (e && e.message ? e.message : e); }
+    report.canvases.push(rec);
+  }
+
+  // ---- 3. 图片解码状态 ----
+  var imgs = [];
+  try { imgs = document.querySelectorAll("img"); } catch (e) { }
+  for (var m = 0; m < imgs.length; m++) {
+    var im = imgs[m];
+    report.images.push({
+      probe: im.getAttribute("data-probe") || "",
+      naturalWidth: im.naturalWidth === undefined ? null : im.naturalWidth,
+      naturalHeight: im.naturalHeight === undefined ? null : im.naturalHeight,
+      complete: im.complete === undefined ? null : im.complete,
+      width: im.width, height: im.height,
+      alt: im.getAttribute("alt") || ""
+    });
+  }
+
+  // ---- 4. 能力探测 ----
+  function has(name) { try { return typeof window[name] !== "undefined"; } catch (e) { return false; } }
+  function can(fn) { try { return !!fn(); } catch (e) { return false; } }
+  report.capabilities = {
+    getComputedStyle: has("getComputedStyle"),
+    requestAnimationFrame: has("requestAnimationFrame"),
+    matchMedia: has("matchMedia"),
+    localStorage: has("localStorage"),
+    customElements: has("customElements"),
+    IntersectionObserver: has("IntersectionObserver"),
+    ResizeObserver: has("ResizeObserver"),
+    fetch: has("fetch"),
+    Promise: has("Promise"),
+    classList: (function () { try { return typeof document.body.classList !== "undefined"; } catch (e) { return false; } })(),
+    canvas2d: (function () { try { return !!document.createElement("canvas").getContext("2d"); } catch (e) { return false; } })(),
+    parseInt: can(function () { return parseInt("42px", 10) === 42; }),
+    parseFloat: can(function () { return parseFloat("1.5em") === 1.5; }),
+    mathFloor: can(function () { return Math.floor(1.7) === 1; }),
+    mathRound: can(function () { return Math.round(1.5) === 2; }),
+    mathMax: can(function () { return Math.max(1, 2) === 2; }),
+    mathAbs: can(function () { return Math.abs(-2) === 2; }),
+    json: can(function () { var v = JSON.parse('{"a":1}'); return JSON.stringify(v) === '{"a":1}'; }),
+    objectKeys: can(function () { return Object.keys({ a: 1 }).length === 1; }),
+    arrayIsArray: can(function () { return Array.isArray([]) === true; }),
+    arrayForEach: can(function () { var n = 0; [1, 2].forEach(function () { n = n + 1; }); return n === 2; }),
+    stringTrim: can(function () { return " a ".trim() === "a"; }),
+    querySelectorAll: can(function () { return document.querySelectorAll("body").length === 1; }),
+    elementRect: can(function () { return document.querySelectorAll("body")[0].getBoundingClientRect().width > 0; }),
+    createEvent: can(function () { return typeof document.createEvent === "function"; }),
+    scrollTo: can(function () { return typeof window.scrollTo === "function"; }),
+    dataset: can(function () { var d = document.createElement("div"); d.dataset.k = "v"; return d.getAttribute("data-k") === "v"; })
+  };
+
+  // ===================== 用例自身的动态行为 =====================
+  function $(id) { try { return document.getElementById(id); } catch (e) { return null; } }
+
+  // 65 DOM 读写
+  try {
+    var t = $("dyn-text");
+    if (t) {
+      t.textContent = "脚本已写入";
+      t.style.color = "#14532d";
+      t.style.backgroundColor = "#dcfce7";
+      t.setAttribute("data-state", "ok");
+    }
+    var h = $("dyn-html");
+    if (h) h.innerHTML = "innerHTML <strong>注入</strong> <em>成功</em>";
+  } catch (e) { report.errors.push("dom:" + (e && e.message ? e.message : e)); }
+
+  // 66 事件
+  try {
+    var btn = $("dyn-btn"), bubble = $("dyn-bubble"), parent = $("dyn-parent");
+    var clicks = 0;
+    if (bubble) bubble.textContent = "0";
+    if (btn) {
+      btn.onclick = function () {
+        clicks = clicks + 1;
+        btn.textContent = "点击次数：" + clicks;
+      };
+      if (btn.addEventListener) {
+        var handler = function () {
+          if (bubble) {
+            var current = bubble.textContent === "" ? 0 : Number(bubble.textContent);
+            bubble.textContent = String(current + 1);
+          }
+        };
+        btn.addEventListener("click", handler, false);
+      }
+      try {
+        var ev = document.createEvent ? document.createEvent("MouseEvents") : null;
+        if (ev && ev.initEvent) { ev.initEvent("click", true, true); btn.dispatchEvent(ev); }
+        else if (btn.click) btn.click();
+      } catch (e2) { report.errors.push("event-dispatch:" + (e2 && e2.message ? e2.message : e2)); }
+    }
+  } catch (e) { report.errors.push("event:" + (e && e.message ? e.message : e)); }
+
+  // 67 定时器
+  try {
+    var tm = $("dyn-timer");
+    if (tm) {
+      if (typeof setTimeout === "function") {
+        setTimeout(function () { tm.textContent = "定时器已触发"; tm.style.color = "#0b4f8a"; }, 50);
+      } else {
+        tm.textContent = "无 setTimeout";
+      }
+    }
+  } catch (e) { report.errors.push("timer:" + (e && e.message ? e.message : e)); }
+
+  // 68 classList / dataset
+  try {
+    var cl = $("dyn-class");
+    if (cl) {
+      if (cl.classList && cl.classList.add) cl.classList.add("cl-on");
+      else cl.className = String(cl.className || "") + " cl-on";
+    }
+    var ds = $("dyn-data");
+    if (ds) {
+      try { ds.dataset.role = "probe"; } catch (e2) { ds.setAttribute("data-role", "probe"); }
+      var read = ds.getAttribute("data-role");
+      ds.textContent = "dataset.role=" + (read === null ? "null" : read);
+      ds.style.color = "#7b1fa2";
+    }
+  } catch (e) { report.errors.push("classlist:" + (e && e.message ? e.message : e)); }
+
+  // 69 JSON
+  try {
+    var j = $("dyn-json");
+    if (j) {
+      var parsed = JSON.parse('{"name":"shone","nums":[10,20,30]}');
+      var sum = 0;
+      for (var n = 0; n < parsed.nums.length; n++) sum += parsed.nums[n];
+      j.textContent = "name=" + parsed.name + " sum=" + sum + " → " + JSON.stringify({ ok: true, sum: sum });
+    }
+  } catch (e) { report.errors.push("json:" + (e && e.message ? e.message : e)); }
+
+  // 70 storage
+  try {
+    var st = $("dyn-store");
+    if (st) {
+      var ok = false, note = "";
+      try {
+        if (window.localStorage) {
+          localStorage.setItem("shone-probe", "42");
+          ok = localStorage.getItem("shone-probe") === "42";
+          note = ok ? "localStorage 可用" : "localStorage 读回不一致";
+          localStorage.removeItem("shone-probe");
+        } else note = "无 localStorage";
+      } catch (e2) { note = "localStorage 抛错：" + (e2 && e2.message ? e2.message : e2); }
+      st.textContent = note;
+      st.setAttribute("data-ok", ok ? "1" : "0");
+    }
+  } catch (e) { report.errors.push("storage:" + (e && e.message ? e.message : e)); }
+
+  // ===================== Canvas 绘制 =====================
+  function ctxOf(name) {
+    var list = document.querySelectorAll("canvas[data-canvas]");
+    for (var i2 = 0; i2 < list.length; i2++)
+      if (list[i2].getAttribute("data-canvas") === name)
+        try { return list[i2].getContext("2d"); } catch (e) { return null; }
+    return null;
+  }
+
+  try {
+    var s = ctxOf("shapes");
+    if (s) {
+      s.fillStyle = "#0b4f8a"; s.fillRect(8, 8, 60, 60);
+      s.strokeStyle = "#d32f2f"; s.lineWidth = 3; s.strokeRect(80, 8, 60, 60);
+      s.beginPath(); s.arc(190, 40, 28, 0, Math.PI * 2, false); s.fillStyle = "#1a7f37"; s.fill();
+      s.beginPath(); s.moveTo(238, 68); s.lineTo(268, 12); s.lineTo(298, 68); s.closePath();
+      s.fillStyle = "#f5a623"; s.fill();
+      s.strokeStyle = "#1f2328"; s.lineWidth = 2; s.stroke();
+    }
+  } catch (e) { report.errors.push("canvas-shapes:" + (e && e.message ? e.message : e)); }
+
+  try {
+    var gctx = ctxOf("gradient");
+    if (gctx) {
+      var lg = gctx.createLinearGradient(0, 0, 150, 0);
+      lg.addColorStop(0, "#0b4f8a"); lg.addColorStop(1, "#f5c542");
+      gctx.fillStyle = lg; gctx.fillRect(0, 0, 150, 80);
+      var rg = gctx.createRadialGradient(235, 40, 4, 235, 40, 70);
+      rg.addColorStop(0, "#ffffff"); rg.addColorStop(1, "#6b7280");
+      gctx.fillStyle = rg; gctx.fillRect(155, 0, 165, 80);
+    }
+  } catch (e) { report.errors.push("canvas-gradient:" + (e && e.message ? e.message : e)); }
+
+  try {
+    var tctx = ctxOf("text");
+    if (tctx) {
+      tctx.fillStyle = "#1f2328"; tctx.font = "16px sans-serif"; tctx.fillText("Canvas 16px 文本", 8, 24);
+      tctx.fillStyle = "#0b4f8a"; tctx.font = "20px sans-serif"; tctx.fillText("20px 蓝色", 8, 50);
+      tctx.fillStyle = "#d32f2f"; tctx.font = "14px sans-serif"; tctx.fillText("14px 红色", 8, 72);
+      if (tctx.measureText) {
+        var wpx = tctx.measureText("Canvas 16px 文本").width;
+        tctx.strokeStyle = "#b91c1c"; tctx.lineWidth = 1;
+        tctx.beginPath(); tctx.moveTo(8 + wpx, 8); tctx.lineTo(8 + wpx, 76); tctx.stroke();
+        tctx.fillStyle = "#57606a"; tctx.font = "10px sans-serif";
+        tctx.fillText("w=" + Math.round(wpx), 8 + wpx + 4, 16);
+      }
+    }
+  } catch (e) { report.errors.push("canvas-text:" + (e && e.message ? e.message : e)); }
+
+  try {
+    var tf = ctxOf("transform");
+    if (tf) {
+      tf.fillStyle = "#0b4f8a"; tf.fillRect(0, 0, 40, 40);
+      tf.save(); tf.translate(70, 0); tf.fillStyle = "#f5c542"; tf.fillRect(0, 0, 40, 40); tf.restore();
+      tf.save(); tf.translate(160, 40); tf.rotate(Math.PI / 9); tf.fillStyle = "#1a7f37"; tf.fillRect(-20, -20, 40, 40); tf.restore();
+      tf.save(); tf.translate(250, 40); tf.scale(0.6, 0.6); tf.fillStyle = "#d32f2f"; tf.fillRect(-30, -30, 60, 60); tf.restore();
+      tf.save(); tf.beginPath(); tf.arc(40, 60, 18, 0, Math.PI * 2, false); tf.clip();
+      tf.fillStyle = "#7b1fa2"; tf.fillRect(0, 0, 320, 80); tf.restore();
+    }
+  } catch (e) { report.errors.push("canvas-transform:" + (e && e.message ? e.message : e)); }
+
+  try {
+    var co = ctxOf("composite");
+    if (co) {
+      co.fillStyle = "#0b4f8a"; co.fillRect(8, 8, 90, 64);
+      co.globalAlpha = 0.5; co.fillStyle = "#d32f2f"; co.fillRect(48, 20, 90, 52); co.globalAlpha = 1;
+      if (co.globalCompositeOperation !== undefined) {
+        co.fillStyle = "#1a7f37"; co.fillRect(170, 8, 60, 64);
+        co.globalCompositeOperation = "multiply";
+        co.fillStyle = "#f5c542"; co.fillRect(200, 24, 90, 48);
+        co.globalCompositeOperation = "source-over";
+      }
+      if (co.createPattern) {
+        try {
+          var tiny = document.createElement("canvas"); tiny.width = 2; tiny.height = 2;
+          var tc = tiny.getContext("2d"); tc.fillStyle = "#e5e7eb"; tc.fillRect(0, 0, 2, 2);
+          var pat = co.createPattern(tiny, "repeat");
+          if (pat) { co.fillStyle = pat; co.fillRect(8, 72, 304, 8); }
+        } catch (e2) { report.errors.push("canvas-pattern:" + (e2 && e2.message ? e2.message : e2)); }
+      }
+    }
+  } catch (e) { report.errors.push("canvas-composite:" + (e && e.message ? e.message : e)); }
+
+  // 输出：JSON 写入 #report 的文本，两个引擎读取同一份结果
+  try {
+    var node = $("report");
+    if (node) node.textContent = JSON.stringify(report);
+  } catch (e) {
+    var node2 = $("report");
+    if (node2) node2.textContent = '{"fatal":' + JSON.stringify(String(e && e.message ? e.message : e)) + '}';
+  }
+
+  // 镜像副本：用 encodeURIComponent 转成纯 ASCII，便于无头 Chromium 用 --dump-dom 直接抠出 JSON
+  // （dump-dom 输出的是 HTML，未转义的 JSON 会被 < > & 破坏）。转不了就静默跳过，不影响主输出。
+  try {
+    var mirror = $("report-escaped");
+    var source = $("report");
+    if (mirror && source) mirror.textContent = encodeURIComponent(source.textContent);
+  } catch (e) { }
+})();
+</script>
+</body>
+</html>

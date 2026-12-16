@@ -65,7 +65,7 @@ internal sealed class HtmlPublicNetwork : IDisposable
             _network = network;
             var options = network._options;
             _responseLimit = Math.Min(options.MaximumResponseBytes, 8 * 1024 * 1024);
-            _budget = new Budget(Math.Min(options.MaximumPageResources, 128), Math.Min(options.MaximumRedirects, 20),
+            _budget = new Budget(options.MaximumPageResources, Math.Min(options.MaximumRedirects, 20),
                 Math.Min(options.MaximumPageResourceBytes, 32 * 1024 * 1024));
         }
 
@@ -487,9 +487,9 @@ internal sealed class HtmlPublicNetwork : IDisposable
         private readonly object _gate = new();
         private int _resources = resources;
         private int _redirects = redirects;
-        private int _connections = resources + redirects + 1;
+        private long _connections = 1L + resources + redirects;
         private long _bytes = bytes;
-        private long _wireBytes = 2 * bytes + (resources + redirects + 1L) * 64 * 1024;
+        private long _wireBytes = 2 * bytes + (1L + resources + redirects) * 64 * 1024;
         private bool _navigation;
         private string? _exhaustion;
 

@@ -92,6 +92,7 @@ internal sealed partial class HtmlScriptHost
     private void FireDomContentLoaded()
     {
         _domContentLoaded = true;
+        _options.OnDomContentLoaded?.Invoke();
         Dispatch(GetWrapper(_page.Document), NewEvent("DOMContentLoaded", true, false));
         DrainJobs("DOMContentLoaded");
     }
@@ -151,7 +152,7 @@ internal sealed partial class HtmlScriptHost
             {
                 if (dependency is not null) await dependency.ConfigureAwait(false);
                 graph ??= await DownloadGraphAsync(script).ConfigureAwait(false);
-                if (!PostTask(source, () =>
+                if (!PostLoadingTask(source, () =>
                 {
                     if (dependency is null && script.External && !CheckWrittenScriptBytes(graph.Sources[graph.Root].Source.Size)) return;
                     EvaluateGraph(script, graph, done);
@@ -162,7 +163,7 @@ internal sealed partial class HtmlScriptHost
                 var resource = await DownloadScriptAsync(address!, module: false).ConfigureAwait(false);
                 source = $"script[{script.Index}] ({resource.Address.AbsoluteUri})";
                 var text = resource.DecodeText();
-                if (!PostTask(source, () =>
+                if (!PostLoadingTask(source, () =>
                 {
                     if (!CheckWrittenScriptBytes(resource.Bytes.Length)) return;
                     var success = false;
@@ -184,7 +185,7 @@ internal sealed partial class HtmlScriptHost
         }
         catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException or InvalidOperationException or FormatException or ArgumentException or ShoneJs.Parsing.JsSyntaxException)
         {
-            if (!PostTask(source, () =>
+            if (!PostLoadingTask(source, () =>
             {
                 _report?.Invoke(new HtmlScriptError(source, error));
                 FinishScript(script, done, success: false);
@@ -354,12 +355,12 @@ internal sealed partial class HtmlScriptHost
                         _shoneJs.RegisterModule(id, entry.Source.Parsed!, entry.Resolutions);
                         _registeredModules.Add(id);
                     }
-                promise = _shoneJs.EvaluateModule(graph.Root, _page.Lifetime);
+                promise = _shoneJs.EvaluateModule(graph.Root, _activeScript);
             }
             var then = (promise.Data as JsObject)?.Get("then").Data as JsFunction ?? throw new InvalidOperationException("Module did not return a promise.");
             void PostFinish(bool success, JsValue reason)
             {
-                if (!PostTask(source, () =>
+                if (!PostLoadingTask(source, () =>
                 {
                     if (!success) _report?.Invoke(new HtmlScriptError(source, new JsException(reason)));
                     FinishScript(script, done, success);

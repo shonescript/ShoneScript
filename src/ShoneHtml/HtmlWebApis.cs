@@ -165,7 +165,10 @@ internal sealed partial class HtmlScriptHost
 
     private void Constructor(string name, int arity, Func<JsValue[], JsValue> create, JsObject? prototype = null, bool callable = false)
     {
-        var function = new JsFunction((_, args) => callable ? create(args) : throw TypeError($"Use new {name}()"), arity, create);
+        var function = new JsFunction((_, args) => callable ? create(args) : throw TypeError($"Use new {name}()"), arity, create)
+        {
+            Prototype = _functionPrototype
+        };
         function.DefineOwnProperty("name", PropertyDescriptor.Data(JsValue.From(name), configurable: true));
         if (prototype is not null)
         {

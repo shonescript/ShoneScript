@@ -28,8 +28,13 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     private int _dispatchDepth;
     private bool _checkpointFailed;
     private readonly Action<HtmlScriptError>? _report;
+    private readonly HtmlPageOptions _options;
+    private TimeSpan _remainingLoadTime;
+    private CancellationToken _activeScript;
+    private bool _loadBudgetExceeded;
     private readonly ConditionalWeakTable<INode, NodeObject> _wrappers = new();
     private readonly JsObject _window;
+    private readonly JsObject? _functionPrototype;
     private readonly JsObject _nodePrototype;
     private readonly JsObject _elementPrototype;
     private readonly JsObject _htmlElementPrototype;
@@ -42,6 +47,8 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     {
         _page = page;
         _report = options.OnScriptError;
+        _options = options;
+        _remainingLoadTime = options.PageScriptTimeout;
         var engineOptions = new JsEngineOptions
         {
             MaximumLoopIterations = options.MaximumLoopIterations,
@@ -63,6 +70,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         };
         _tasks = new HtmlTaskQueue(page.Context, page.Lifetime, RunTask);
         var objectPrototype = _engine.Prototype("Object");
+        _functionPrototype = _v8 is null ? _engine.Prototype("Function") : null;
         _eventTargetPrototype = new JsObject { Prototype = objectPrototype };
         _nodePrototype = new JsObject { Prototype = _eventTargetPrototype };
         _elementPrototype = new JsObject { Prototype = _nodePrototype };
@@ -155,7 +163,10 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     // Stable host hook: one explicit pump is one task-queue turn.
     public void PumpFrame() => PumpTasks();
 
-    private bool PostTask(string source, Action action)
+    private bool PostTask(string source, Action action) => PostLoadingTask(source, () => Run(source, action));
+
+    // Parser continuations must finish even when the script they invoke times out.
+    private bool PostLoadingTask(string source, Action action)
     {
         if (_tasks.Post(source, action)) return true;
         if (!_page.Lifetime.IsCancellationRequested) TerminateRenderer("Page task queue limit exceeded.");
@@ -182,7 +193,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         try
         {
             _checkpointFailed = false;
-            Run(source, action);
+            Run(source, action, guard: false);
             DrainJobs(source);
             _page.PublishChanges();
         }
@@ -341,7 +352,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     private void DrainJobs(string source)
     {
         ThrowIfRendererFailed();
-        if (_checkpointFailed) return;
+        if (_checkpointFailed || _loadBudgetExceeded || _v8 is not null) return;
         var success = false;
         Run($"{source} Promise jobs", () => { _engine.DrainJobs(); success = true; });
         _checkpointFailed = !success;
@@ -351,12 +362,18 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             completion.TrySetException(new InvalidOperationException($"Promise checkpoint failed during {source}."));
     }
 
-    private void Run(string source, Action action)
+    private void Run(string source, Action action, bool guard = true)
     {
         ThrowIfRendererFailed();
         try
         {
-            if (!_page.Lifetime.IsCancellationRequested) action();
+            if (_page.Lifetime.IsCancellationRequested) return;
+            if (!guard || Renderer is not null || _activeScript.CanBeCanceled) action();
+            else if (!_loadBudgetExceeded) RunWithDeadline(action);
+        }
+        catch (TimeoutException error)
+        {
+            _report?.Invoke(new HtmlScriptError(source, error) { IsBudgetExceeded = true });
         }
         catch (OperationCanceledException) when (_page.Lifetime.IsCancellationRequested)
         {
@@ -372,9 +389,42 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         {
             // Unsupported APIs in one third-party bundle are isolated to that task;
             // later scripts, timers, and DOM updates continue through the page pump.
-            _report?.Invoke(new HtmlScriptError(source, error));
+            _report?.Invoke(new HtmlScriptError(source, error)
+            {
+                IsBudgetExceeded = error is InvalidOperationException failure && IsEngineBudgetError(failure)
+            });
         }
         ThrowIfRendererFailed();
+    }
+
+    private void RunWithDeadline(Action action)
+    {
+        var loading = _readyState != "complete";
+        var pageLimit = loading && _remainingLoadTime <= _options.ScriptTimeout;
+        var limit = pageLimit ? _remainingLoadTime : _options.ScriptTimeout;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_page.Lifetime);
+        _activeScript = deadline.Token;
+        var start = System.Diagnostics.Stopwatch.GetTimestamp();
+        try
+        {
+            deadline.CancelAfter(limit);
+            _engine.RunWithCancellation(action, _activeScript);
+            _activeScript.ThrowIfCancellationRequested();
+        }
+        catch (Exception error) when (deadline.IsCancellationRequested && !_page.Lifetime.IsCancellationRequested)
+        {
+            _loadBudgetExceeded = pageLimit;
+            throw new TimeoutException(pageLimit ? "Page script time budget exceeded." : "Script execution time budget exceeded.", error);
+        }
+        finally
+        {
+            _activeScript = default;
+            if (loading)
+            {
+                _remainingLoadTime -= System.Diagnostics.Stopwatch.GetElapsedTime(start);
+                if (_remainingLoadTime < TimeSpan.Zero) _remainingLoadTime = TimeSpan.Zero;
+            }
+        }
     }
 
     private static bool IsEngineBudgetError(InvalidOperationException error) => error is not JsException && error.Message is
@@ -411,10 +461,10 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     private static JsValue Arg(JsValue[] args, int index) => index < args.Length ? args[index] : JsValue.Undefined;
     private static JsValue NullableString(string? value) => value is null ? JsValue.Null : JsValue.From(value);
 
-    private static void Method(JsObject target, string name, int arity, Func<JsValue, JsValue[], JsValue> call) =>
+    private void Method(JsObject target, string name, int arity, Func<JsValue, JsValue[], JsValue> call) =>
         target.DefineOwnProperty(name, PropertyDescriptor.Data(HostFunction(call, arity), writable: true, configurable: true));
 
-    private static void Accessor(JsObject target, string name, Func<JsValue, JsValue> get, Action<JsValue, JsValue>? set = null) =>
+    private void Accessor(JsObject target, string name, Func<JsValue, JsValue> get, Action<JsValue, JsValue>? set = null) =>
         target.DefineOwnProperty(name, PropertyDescriptor.Accessor(
             HostFunction((receiver, _) => get(receiver), 0),
             set is null ? null : HostFunction((receiver, args) =>
@@ -423,7 +473,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
                 return JsValue.Undefined;
             }, 1)));
 
-    private static JsValue HostFunction(Func<JsValue, JsValue[], JsValue> call, int arity) =>
+    private JsValue HostFunction(Func<JsValue, JsValue[], JsValue> call, int arity) =>
         JsValue.From(new JsFunction((receiver, args) =>
         {
             try
@@ -434,7 +484,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             {
                 throw TypeError(error.Message);
             }
-        }, arity));
+        }, arity) { Prototype = _functionPrototype });
 
     private sealed class NodeObject(INode node) : JsObject
     {

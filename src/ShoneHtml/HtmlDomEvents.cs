@@ -41,6 +41,7 @@ internal sealed partial class HtmlScriptHost
         });
         Constructor("Event", 1, args => JsValue.From(NewEvent(RequiredEventType(args),
             Option(Arg(args, 1), "bubbles"), Option(Arg(args, 1), "cancelable"))), _eventPrototype);
+        BindErrorEvent();
         var customPrototype = new JsObject { Prototype = _eventPrototype };
         Accessor(customPrototype, "detail", e => e.Data is DomEvent { Detail: { } detail } ? detail : throw TypeError("Expected a CustomEvent"));
         Constructor("CustomEvent", 1, args =>
@@ -70,6 +71,40 @@ internal sealed partial class HtmlScriptHost
                 Source = options?.Get("source") ?? JsValue.Null
             });
         }, togglePrototype);
+    }
+
+    private void BindErrorEvent()
+    {
+        var prototype = new JsObject { Prototype = _eventPrototype };
+        static DomErrorEvent Get(JsValue value) => value.Data as DomErrorEvent ?? throw TypeError("Expected an ErrorEvent");
+        Accessor(prototype, "message", e => JsValue.From(Get(e).Message));
+        Accessor(prototype, "filename", e => JsValue.From(Get(e).Filename));
+        Accessor(prototype, "lineno", e => JsValue.From(Get(e).Line));
+        Accessor(prototype, "colno", e => JsValue.From(Get(e).Column));
+        Accessor(prototype, "error", e => Get(e).Error);
+        Constructor("ErrorEvent", 1, args =>
+        {
+            var type = RequiredEventType(args);
+            var options = Arg(args, 1);
+            if (options.Type is not (JsType.Undefined or JsType.Null) && options.Data is not JsObject)
+                throw TypeError("Expected an ErrorEventInit dictionary");
+            JsValue Read(string key) => (options.Data as JsObject)?.Get(key) ?? JsValue.Undefined;
+            return JsValue.From(new DomErrorEvent(type, Option(options, "bubbles"), Option(options, "cancelable"))
+            {
+                Prototype = prototype,
+                Column = UnsignedLong(Read("colno")),
+                Error = Read("error") is { Type: not JsType.Undefined } error ? error : JsValue.Null,
+                Filename = Read("filename") is { Type: not JsType.Undefined } file ? file.ToJsString() : "",
+                Line = UnsignedLong(Read("lineno")),
+                Message = Read("message") is { Type: not JsType.Undefined } message ? message.ToJsString() : ""
+            });
+        }, prototype);
+
+        static double UnsignedLong(JsValue value)
+        {
+            var number = value.ToNumber();
+            return double.IsFinite(number) ? unchecked((uint)(long)(number % 4294967296d)) : 0;
+        }
     }
 
     private void BindListeners(JsObject target)
@@ -134,7 +169,9 @@ internal sealed partial class HtmlScriptHost
         {
             for (var node = wrapper.Node.Parent; node is not null; node = node.Parent)
                 path.Add(GetWrapper(node));
-            if (ReferenceEquals(((NodeObject)path[^1]).Node, _page.Document)) path.Add(_window);
+            // Document's event parent is null for load: a subresource load must
+            // not start Window load handlers (including capturing listeners).
+            if (evt.Type != "load" && ReferenceEquals(((NodeObject)path[^1]).Node, _page.Document)) path.Add(_window);
         }
         evt.Target = JsValue.From(target);
         evt.Dispatching = true;
@@ -214,7 +251,16 @@ internal sealed partial class HtmlScriptHost
         public bool Removed { get; set; }
     }
 
-    private sealed class DomEvent(string type, bool bubbles, bool cancelable) : JsObject
+    private sealed class DomErrorEvent(string type, bool bubbles, bool cancelable) : DomEvent(type, bubbles, cancelable)
+    {
+        public required string Message { get; init; }
+        public required string Filename { get; init; }
+        public double Line { get; init; }
+        public double Column { get; init; }
+        public JsValue Error { get; init; }
+    }
+
+    private class DomEvent(string type, bool bubbles, bool cancelable) : JsObject
     {
         public string Type { get; } = type;
         public bool Bubbles { get; } = bubbles;

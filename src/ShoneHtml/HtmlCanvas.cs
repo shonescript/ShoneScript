@@ -277,6 +277,7 @@ internal sealed partial class HtmlScriptHost
             {
                 _page.WebGlRequested = true;
                 _page.MarkDirty();
+                WarnConsole("轻量引擎不支持 WebGL，请切换系统内核");
             }
             if (kind != "2d") return JsValue.Null;
             if (_canvasContexts.TryGetValue(element, out var existing)) return JsValue.From(existing);

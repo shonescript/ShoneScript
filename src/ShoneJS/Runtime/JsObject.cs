@@ -340,6 +340,51 @@ public sealed class JsFunction : JsObject
     internal JsObject? DefaultConstructionPrototype { get; init; }
     internal bool IsConstructor => NativeConstruct is not null || ScriptConstruct is not null || DefaultConstructionPrototype is not null;
 
+    private Binding? Bound { get; init; }
+    internal JsFunction? BoundTarget => Bound?.Target;
+
+    internal JsFunction Bind(JsValue receiver, JsValue[] prefix)
+    {
+        var prototype = GetPrototypeOf();
+        var length = HasOwn("length") && Get("length").Data is double n && n > 0
+            ? Math.Max(0, Math.Truncate(n) - prefix.Length) : 0;
+        var name = Get("name").Data as string ?? "";
+        Interpreter.ChargeNativeWork(name.Length);
+
+        // Flatten repeated binds: the first receiver wins and each bind appends arguments.
+        var binding = Bound is { } previous
+            ? new Binding(previous.Target, previous.Receiver, previous.Prepend(prefix))
+            : new Binding(this, receiver, prefix);
+        var bound = new JsFunction(binding.Call, (int)Math.Min(length, int.MaxValue))
+        {
+            Prototype = prototype,
+            Bound = binding,
+            ScriptConstruct = IsConstructor ? binding.Construct : null
+        };
+        if (length > int.MaxValue)
+            bound.DefineOwnProperty("length", PropertyDescriptor.Data(JsValue.From(length), configurable: true));
+        bound.DefineOwnProperty("name", PropertyDescriptor.Data(JsValue.From("bound " + name), configurable: true));
+        return bound;
+    }
+
+    private sealed class Binding(JsFunction target, JsValue receiver, JsValue[] prefix)
+    {
+        internal JsFunction Target => target;
+        internal JsValue Receiver => receiver;
+
+        internal JsValue[] Prepend(JsValue[] args)
+        {
+            if (prefix.Length == 0) return args;
+            if (prefix.Length > 1_000_000 - args.Length) throw JsException.RangeError("Argument list is too large");
+            Interpreter.ChargeNativeWork(prefix.Length + args.Length);
+            return [.. prefix, .. args];
+        }
+
+        internal JsValue Call(JsValue _, JsValue[] args) => target.Call(receiver, Prepend(args));
+        internal JsValue Construct(JsValue[] args, JsFunction newTarget) =>
+            target.Construct(Prepend(args), newTarget.Bound == this ? target : newTarget);
+    }
+
     public JsValue Call(params JsValue[] args) => Call(JsValue.Undefined, args);
 
     public JsValue Call(JsValue receiver, JsValue[] args) => _call(receiver, args);

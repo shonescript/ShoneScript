@@ -8,12 +8,14 @@ namespace ShoneJs.Runtime.Builtins;
 public static class ObjectBuiltins
 {
     public static JsObject Install(Action<string, JsValue> setGlobal, Func<JsObject?>? arrayPrototype = null) =>
-        Install(setGlobal, arrayPrototype, out _);
+        Install(setGlobal, arrayPrototype, out _, out _);
 
-    internal static JsObject Install(Action<string, JsValue> setGlobal, Func<JsObject?>? arrayPrototype, out JsObject symbolPrototype)
+    internal static JsObject Install(Action<string, JsValue> setGlobal, Func<JsObject?>? arrayPrototype,
+        out JsObject symbolPrototype, out JsFunction functionPrototype)
     {
         var realm = new ObjectBuiltinsRealm(arrayPrototype);
         symbolPrototype = realm.SymbolPrototype;
+        functionPrototype = realm.FunctionPrototype;
         realm.Install(setGlobal);
         return realm.ObjectPrototype;
     }
@@ -33,15 +35,41 @@ public static class ObjectBuiltins
     {
         public JsObject ObjectPrototype { get; } = new ObjectPrototypeObject();
         public JsObject SymbolPrototype { get; } = new();
+        public JsFunction FunctionPrototype { get; } = new(_ => JsValue.Undefined);
 
         public void Install(Action<string, JsValue> setGlobal)
         {
             SymbolPrototype.Prototype = ObjectPrototype;
+            FunctionPrototype.Prototype = ObjectPrototype;
+            FunctionPrototype.DefineOwnProperty("name", PropertyDescriptor.Data(JsValue.From(""), configurable: true));
+            var function = new JsFunction(_ => throw JsException.TypeError("Dynamic function construction is not supported"), 1)
+            {
+                Prototype = FunctionPrototype,
+                DefaultConstructionPrototype = FunctionPrototype
+            };
+            function.DefineOwnProperty("name", PropertyDescriptor.Data(JsValue.From("Function"), configurable: true));
+            function.DefineOwnProperty("prototype", PropertyDescriptor.Data(JsValue.From(FunctionPrototype)));
+            FunctionPrototype.DefineOwnProperty("constructor", PropertyDescriptor.Data(JsValue.From(function), writable: true, configurable: true));
+            DefineMethod(FunctionPrototype, "call", 1, (receiver, args) =>
+            {
+                var target = RequireCallable(receiver);
+                return target.Call(Argument(args, 0), args.Length <= 1 ? [] : args[1..]);
+            });
+            DefineMethod(FunctionPrototype, "apply", 2, (receiver, args) =>
+            {
+                var target = RequireCallable(receiver);
+                var list = Argument(args, 1);
+                return target.Call(Argument(args, 0), AbstractOperations.IsNullish(list) ? [] : ReadArgumentList(list));
+            });
+            DefineMethod(FunctionPrototype, "bind", 1, (receiver, args) =>
+                JsValue.From(RequireCallable(receiver).Bind(Argument(args, 0), args.Length <= 1 ? [] : args[1..])));
+            setGlobal("Function", JsValue.From(function));
+
             var constructor = new JsFunction(args =>
             {
                 var value = Argument(args, 0);
                 return JsValue.From(AbstractOperations.IsNullish(value) ? NewObject() : ToObject(value));
-            }, 1) { Prototype = ObjectPrototype, DefaultConstructionPrototype = ObjectPrototype };
+            }, 1) { Prototype = FunctionPrototype, DefaultConstructionPrototype = ObjectPrototype };
             constructor.DefineOwnProperty("name", PropertyDescriptor.Data(JsValue.From("Object"), configurable: true));
             constructor.DefineOwnProperty("prototype", PropertyDescriptor.Data(JsValue.From(ObjectPrototype)));
             ObjectPrototype.DefineOwnProperty("constructor", PropertyDescriptor.Data(JsValue.From(constructor), writable: true, configurable: true));
@@ -181,9 +209,18 @@ public static class ObjectBuiltins
 
         private void DefineMethod(JsObject target, string name, int arity, Func<JsValue, JsValue[], JsValue> call)
         {
-            var function = new JsFunction(call, arity) { Prototype = ObjectPrototype };
+            var function = new JsFunction(call, arity) { Prototype = FunctionPrototype };
             function.DefineOwnProperty("name", PropertyDescriptor.Data(JsValue.From(name), configurable: true));
             target.DefineOwnProperty(name, PropertyDescriptor.Data(JsValue.From(function), writable: true, configurable: true));
+        }
+
+        private static JsFunction RequireCallable(JsValue receiver)
+        {
+            // Forwarding to another native call/apply can recurse without running script code.
+            if (!System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack())
+                throw new InvalidOperationException("Execution nesting limit exceeded");
+            Interpreter.ChargeNativeWork();
+            return receiver.Data as JsFunction ?? throw JsException.TypeError("Function receiver is not callable");
         }
 
         private static JsValue[] ReadArgumentList(JsValue value)
@@ -193,6 +230,7 @@ public static class ObjectBuiltins
             if (double.IsNaN(length) || length <= 0) return [];
             if (Math.Truncate(length) > 1_000_000)
                 throw JsException.RangeError("Argument list is too large");
+            Interpreter.ChargeNativeWork((long)Math.Truncate(length));
             var arguments = new JsValue[(int)Math.Truncate(length)];
             for (var i = 0; i < arguments.Length; i++)
                 arguments[i] = source.Get(i.ToString(CultureInfo.InvariantCulture));

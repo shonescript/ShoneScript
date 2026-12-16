@@ -130,18 +130,31 @@ public sealed class HtmlPublicNetworkTests
         Assert.Contains("form data", error.Message);
     }
 
-    [Fact]
-    public async Task FailedRequestsSpendTheSharedScopeAllowance()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(129)]
+    public async Task FailedRequestsSpendTheSharedScopeAllowance(int maximumPageResources)
     {
-        using var network = new HtmlPublicNetwork(new() { MaximumPageResources = 1 });
+        using var network = new HtmlPublicNetwork(new() { MaximumPageResources = maximumPageResources });
         var scope = network.CreateScope();
         var loopback = new Uri("http://127.0.0.1/");
         await Assert.ThrowsAsync<HttpRequestException>(() => scope.LoadAsync(loopback, CancellationToken.None, HtmlPublicRequestKind.Navigation));
-        await Assert.ThrowsAsync<HttpRequestException>(() => scope.LoadAsync(loopback, CancellationToken.None, HtmlPublicRequestKind.Style));
+        for (int i = 0; i < maximumPageResources; i++)
+            await Assert.ThrowsAsync<HttpRequestException>(() => scope.LoadAsync(loopback, CancellationToken.None, HtmlPublicRequestKind.Style));
         Assert.False(scope.IsExhausted);
         await Assert.ThrowsAsync<HtmlPublicNetworkLimitException>(() => scope.LoadAsync(loopback, CancellationToken.None, HtmlPublicRequestKind.Fetch));
         Assert.True(scope.IsExhausted);
         Assert.False(network.CreateScope().IsExhausted);
+    }
+
+    [Fact]
+    public void MaximumResourceCountDoesNotOverflowTransportBudgets()
+    {
+        var budget = new HtmlPublicNetwork.Budget(int.MaxValue, 20, 1_000);
+        budget.TakeConnection();
+        budget.ChargeWireBytes(1);
+        Assert.False(budget.IsExhausted);
     }
 
     [Fact]

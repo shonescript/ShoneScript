@@ -26,7 +26,8 @@ internal sealed partial class HtmlV8ScriptHost : IHtmlScriptRuntime
         try
         {
             _engine.DisableExtensionMethods = true;
-            _engine.ContinuationCallback = () => !lifetime.IsCancellationRequested;
+            _engine.EnableRuntimeInterruptPropagation = true;
+            _engine.ContinuationCallback = () => !lifetime.IsCancellationRequested && !_executionToken.IsCancellationRequested;
             using var factory = (ScriptObject)_engine.Evaluate("browser-bindings.js", Bootstrap);
             _bridge = (ScriptObject)factory.Invoke(false, new Func<JsObject, string, object?, ScriptObject, object?>(Dispatch));
             _imports.Add(Window, (ScriptObject)_bridge.InvokeMethod("window", Window));
@@ -55,6 +56,28 @@ internal sealed partial class HtmlV8ScriptHost : IHtmlScriptRuntime
         _bridge.InvokeMethod("installIterators");
         _bridge.InvokeMethod("installHandlers");
     }
+    private CancellationToken _executionToken;
+    private bool _disposePending;
+
+    public void RunWithCancellation(Action action, CancellationToken token)
+    {
+        _executionToken = token;
+        var registration = token.UnsafeRegister(static engine => ((V8ScriptEngine)engine!).Interrupt(), _engine);
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            action();
+        }
+        finally
+        {
+            // Wait out any concurrent Interrupt before this realm can run the next script.
+            registration.Dispose();
+            if (token.IsCancellationRequested) _engine.CancelInterrupt();
+            _executionToken = default;
+            if (_disposePending) Dispose();
+        }
+    }
+
     public void Execute(string documentName, string source) => _engine.Execute(documentName, source);
     public JsValue Invoke(JsFunction function, JsValue receiver, JsValue[] arguments) => function.Call(receiver, arguments);
     public JsValue GetHandler(JsObject target, string name) => Import(ExportObject(target).GetProperty(name));
@@ -96,6 +119,7 @@ internal sealed partial class HtmlV8ScriptHost : IHtmlScriptRuntime
 
     private object? Dispatch(JsObject target, string operation, object? receiver, ScriptObject args)
     {
+        _executionToken.ThrowIfCancellationRequested();
         _lifetime.ThrowIfCancellationRequested();
         try
         {
@@ -238,6 +262,13 @@ internal sealed partial class HtmlV8ScriptHost : IHtmlScriptRuntime
 
     public void Dispose()
     {
+        // A location change can synchronously stop the page from a host callback.
+        // Unwind the outermost V8 call and unregister its interrupt before disposing.
+        if (_executionToken.CanBeCanceled)
+        {
+            _disposePending = true;
+            return;
+        }
         _bridge.Dispose();
         _engine.Dispose();
     }
@@ -248,7 +279,6 @@ internal sealed partial class HtmlV8ScriptHost : IHtmlScriptRuntime
             const lookup = bindings.get.bind(bindings), track = bindings.set.bind(bindings);
             const define = Object.defineProperty, apply = Reflect.apply, create = Object.create;
             const setPrototype = Object.setPrototypeOf;
-            const promise = Promise.resolve(), then = promise.then.bind(promise);
             const NativePromise = Promise, Weak = WeakRef, Bytes = Uint8ClampedArray;
             const errors = {TypeError, RangeError, SyntaxError, Error};
             function call(host, op, receiver, args) {
@@ -346,7 +376,11 @@ internal sealed partial class HtmlV8ScriptHost : IHtmlScriptRuntime
                     const promise = new NativePromise((a, b) => {resolve = a; reject = b;});
                     return {promise, resolve, reject};
                 },
-                enqueue: action => { then(() => { action(); }); }
+                // A bound Promise.then still consults the receiver's constructor and
+                // Symbol.species. Polyfills may schedule another queueMicrotask on every
+                // resolution, creating an infinite feedback loop. Await a primitive via
+                // the realm's intrinsic job queue instead, without exposing a promise.
+                enqueue: action => { (async () => { await 0; action(); })(); }
             };
         }
         """;

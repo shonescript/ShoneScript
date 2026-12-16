@@ -45,7 +45,14 @@ internal sealed class PrimitiveBuiltins
                 : AbstractOperations.ToPrimitive(input, preferString: true).ToJsString());
         });
         InstallMethod(_stringPrototype, "at", 1, StringAt);
-        InstallMethod(_stringPrototype, "indexOf", 1, StringIndexOf);
+        InstallMethod(_stringPrototype, "indexOf", 1, (receiver, args) => StringSearch(receiver, args, includes: false));
+        InstallMethod(_stringPrototype, "includes", 1, (receiver, args) => StringSearch(receiver, args, includes: true));
+        InstallMethod(_stringPrototype, "toLowerCase", 0, (receiver, _) =>
+        {
+            var text = RequireStringReceiver(receiver, "toLowerCase");
+            Interpreter.ChargeNativeWork(text.Length);
+            return JsValue.From(text.ToLowerInvariant());
+        });
         InstallMethod(_stringPrototype, "isWellFormed", 0, (receiver, _) => WellFormed(receiver, repair: false));
         InstallMethod(_stringPrototype, "toWellFormed", 0, (receiver, _) => WellFormed(receiver, repair: true));
         InstallMethod(_stringPrototype, "normalize", 0, Normalize);
@@ -63,26 +70,29 @@ internal sealed class PrimitiveBuiltins
         InstallMethod(math, "cos", 1, (_, args) => JsValue.From(Math.Cos(ToNumber(At(args, 0)))));
         InstallMethod(math, "tan", 1, (_, args) => JsValue.From(Math.Tan(ToNumber(At(args, 0)))));
         InstallMethod(math, "atan2", 2, (_, args) => JsValue.From(Math.Atan2(ToNumber(At(args, 0)), ToNumber(At(args, 1)))));
+        InstallMethod(math, "random", 0, (_, _) => JsValue.From(Random.Shared.NextDouble()));
         InstallMethod(math, "round", 1, (_, args) => JsValue.From(Round(ToNumber(At(args, 0)))));
         InstallMethod(math, "sumPrecise", 1, (_, _) => JsValue.From(0d));
         setGlobal("Math", JsValue.From(math));
 
         var datePrototype = new JsObject { Prototype = objectPrototype };
-        InstallConstructor("Date", 7, datePrototype, (_, _) => JsValue.From(DateTime.Now.ToString(
+        var date = InstallConstructor("Date", 7, datePrototype, (_, _) => JsValue.From(DateTime.Now.ToString(
             "ddd MMM dd yyyy HH:mm:ss 'GMT'zzzz", CultureInfo.InvariantCulture)),
             args => JsValue.From(new DateObject(ReadDate(args), datePrototype)));
+        InstallMethod(date, "now", 0, (_, _) => JsValue.From((double)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
         InstallMethod(datePrototype, "toISOString", 0, (receiver, _) =>
             JsValue.From(FormatIsoDate(RequireDate(receiver))));
         InstallMethod(datePrototype, "valueOf", 0, (receiver, _) => JsValue.From(RequireDate(receiver)));
         InstallMethod(datePrototype, "toTemporalInstant", 0, (_, _) => throw JsException.TypeError("Temporal is not available"));
 
-        void InstallConstructor(string name, int arity, JsObject prototype, Func<JsValue, JsValue[], JsValue> call,
+        JsFunction InstallConstructor(string name, int arity, JsObject prototype, Func<JsValue, JsValue[], JsValue> call,
             Func<JsValue[], JsValue>? construct = null)
         {
             var function = CreateFunction(name, arity, call, construct);
             function.DefineOwnProperty("prototype", PropertyDescriptor.Data(JsValue.From(prototype)));
             prototype.DefineOwnProperty("constructor", PropertyDescriptor.Data(JsValue.From(function), writable: true, configurable: true));
             setGlobal(name, JsValue.From(function));
+            return function;
         }
 
         void InstallMethod(JsObject target, string name, int arity, Func<JsValue, JsValue[], JsValue> call) =>
@@ -224,14 +234,16 @@ internal sealed class PrimitiveBuiltins
     private static bool IsSurrogatePair(string text, int index) =>
         index + 1 < text.Length && char.IsSurrogatePair(text[index], text[index + 1]);
 
-    private static JsValue StringIndexOf(JsValue receiver, JsValue[] args)
+    private static JsValue StringSearch(JsValue receiver, JsValue[] args, bool includes)
     {
-        if (AbstractOperations.IsNullish(receiver)) throw JsException.TypeError("String.prototype.indexOf requires a receiver");
-        var text = AbstractOperations.ToPrimitive(receiver, preferString: true).ToJsString();
-        var search = AbstractOperations.ToPrimitive(At(args, 0), preferString: true).ToJsString();
-        var number = ToNumber(At(args, 1));
-        var position = double.IsNaN(number) ? 0 : (int)Math.Clamp(Math.Truncate(number), 0, text.Length);
-        return JsValue.From((double)text.IndexOf(search, position, StringComparison.Ordinal));
+        var text = RequireStringReceiver(receiver, includes ? "includes" : "indexOf");
+        var value = At(args, 0);
+        if (includes && RegExpBuiltins.IsRegExpInstance(value))
+            throw JsException.TypeError("String.prototype.includes does not accept a RegExp");
+        var search = AbstractOperations.ToPrimitive(value, preferString: true).ToJsString();
+        var position = (int)Math.Clamp(ToInteger(At(args, 1)), 0, text.Length);
+        var index = text.IndexOf(search, position, StringComparison.Ordinal);
+        return includes ? JsValue.From(index >= 0) : JsValue.From((double)index);
     }
 
     private static JsValue StringSplit(JsValue receiver, JsValue[] args, JsArray arrayPrototype)
@@ -361,12 +373,14 @@ internal sealed class PrimitiveBuiltins
 
     private sealed class NumberObject : JsObject
     {
+        public override string HostObjectTag => "Number";
         internal NumberObject(double value, JsObject prototype) { Value = value; Prototype = prototype; }
         internal double Value { get; }
     }
 
     private sealed class DateObject : JsObject
     {
+        public override string HostObjectTag => "Date";
         internal DateObject(double value, JsObject prototype) { Value = value; Prototype = prototype; }
         internal double Value { get; }
     }

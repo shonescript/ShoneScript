@@ -121,8 +121,8 @@ internal sealed partial class HtmlScriptHost
             Owner = owner;
             Prototype = prototype;
             List = new(this) { Prototype = host._engine.Prototype("Object") };
-            Accessor(List, "length", _ => JsValue.From((double)Rules.Count));
-            Method(List, "item", 1, (_, a) => Item(DomUnsignedLong(Arg(a, 0))));
+            host.Accessor(List, "length", _ => JsValue.From((double)Rules.Count));
+            host.Method(List, "item", 1, (_, a) => Item(DomUnsignedLong(Arg(a, 0))));
         }
 
         private List<RuleEntry> Rules
@@ -148,8 +148,8 @@ internal sealed partial class HtmlScriptHost
             if (entry.Wrapper is { } existing) return JsValue.From(existing);
             var text = entry.Text;
             var rule = entry.Wrapper = _host.NewObject();
-            Accessor(rule, "cssText", _ => JsValue.From(text));
-            if (!text.StartsWith('@')) Accessor(rule, "selectorText", _ => JsValue.From(text[..text.IndexOf('{')].Trim()));
+            _host.Accessor(rule, "cssText", _ => JsValue.From(text));
+            if (!text.StartsWith('@')) _host.Accessor(rule, "selectorText", _ => JsValue.From(text[..text.IndexOf('{')].Trim()));
             return JsValue.From(rule);
         }
 

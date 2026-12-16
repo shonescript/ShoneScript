@@ -19,7 +19,7 @@ public sealed class EnvironmentRecord(EnvironmentRecord? parent = null, JsObject
             _initialized = true;
         }
 
-        internal void InitializeImport(Func<JsValue> read)
+        internal void InitializeReader(Func<JsValue> read)
         {
             _readAlias = read;
             _initialized = true;
@@ -28,13 +28,18 @@ public sealed class EnvironmentRecord(EnvironmentRecord? parent = null, JsObject
         internal JsValue Read(string name)
         {
             CheckInitialized(name);
-            return _readAlias is { } read ? read() : _value;
+            if (_readAlias is not { } read) return _value;
+            if (!mutable) return read(); // Imports are live, but arguments is materialized only once.
+            _value = read();
+            _readAlias = null;
+            return _value;
         }
 
         internal void Write(string name, JsValue value)
         {
             CheckInitialized(name);
             if (!mutable) throw JsException.TypeError($"Assignment to constant '{name}'");
+            _readAlias = null;
             _value = value;
         }
 
@@ -62,7 +67,16 @@ public sealed class EnvironmentRecord(EnvironmentRecord? parent = null, JsObject
         return binding;
     }
 
-    internal void CreateImport(string name, Func<JsValue> read) => Create(name, mutable: false, lexical: true).InitializeImport(read);
+    internal void CreateImport(string name, Func<JsValue> read) => Create(name, mutable: false, lexical: true).InitializeReader(read);
+
+    private bool _implicitArguments;
+    internal void CreateArguments(Func<JsValue> create)
+    {
+        Create("arguments", mutable: true, lexical: false).InitializeReader(create);
+        _implicitArguments = true;
+    }
+
+    internal bool HasParameter(string name) => HasOwn(name) && !(_implicitArguments && name == "arguments");
 
     internal void Initialize(string name, JsValue value) =>
         (_bindings?[name] ?? throw new KeyNotFoundException()).Initialize(value);

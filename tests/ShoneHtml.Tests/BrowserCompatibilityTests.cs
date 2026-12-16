@@ -27,6 +27,82 @@ public sealed class BrowserCompatibilityTests
         Assert.Equal("8|1|2|12|4|41px|true|0", page.Title);
     }
 
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
+    public void ErrorEventPreservesPayloadAndDispatchSemantics(JsEngineEnum engine)
+    {
+        var errors = new List<HtmlScriptError>();
+        using var page = HtmlPage.Parse("""
+            <body><script>
+            var blank = new ErrorEvent('error');
+            var defaults = blank.message === '' && blank.filename === '' && blank.lineno === 0 &&
+                blank.colno === 0 && blank.error === null && !blank.cancelable && !blank.bubbles;
+            var cause = new Error('failure');
+            var evt = new ErrorEvent('error', { message: 'failed', filename: 'app.js', lineno: '12',
+                colno: 3.7, error: cause, bubbles: true, cancelable: true });
+            var result = [];
+            document.addEventListener('error', function(e) {
+                result.push(e === evt, e instanceof ErrorEvent, e instanceof Event, e.error === cause,
+                    e.message, e.filename, e.lineno, e.colno, e.target === document.body);
+                e.preventDefault();
+            });
+            var dispatched = document.body.dispatchEvent(evt);
+            document.title = [defaults, result.join('|'), dispatched, evt.defaultPrevented].join('|');
+            </script>
+            """, new() { ScriptEngine = engine, OnScriptError = errors.Add });
+        Assert.Empty(errors);
+        Assert.Equal("true|true|true|true|true|failed|app.js|12|3|true|false|true", page.Title);
+    }
+
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
+    public void WebGlProbesWarnOncePerPageWithoutScriptErrors(JsEngineEnum engine)
+    {
+        var errors = new List<HtmlScriptError>();
+        using var page = HtmlPage.Parse("""
+            <script>
+            var warnings = [];
+            console.warn = function(message) { warnings.push(message); };
+            var canvas = document.createElement('canvas');
+            var other = document.createElement('canvas');
+            var unknown = canvas.getContext('unknown') === null && warnings.length === 0;
+            var gl = canvas.getContext('webgl') === null && warnings.length === 1;
+            var gl2 = other.getContext('webgl2') === null;
+            var legacy = canvas.getContext('experimental-webgl') === null;
+            document.title = [unknown, gl, gl2, legacy, !!canvas.getContext('2d'), warnings.join('|')].join('|');
+            </script>
+            """, new() { ScriptEngine = engine, OnScriptError = errors.Add });
+        Assert.Empty(errors);
+        Assert.True(page.WebGlRequested);
+        Assert.Equal("true|true|true|true|true|轻量引擎不支持 WebGL，请切换系统内核", page.Title);
+    }
+
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
+    public void ThrowingConsoleHookCannotBreakWebGlFallback(JsEngineEnum engine)
+    {
+        var errors = new List<HtmlScriptError>();
+        using var page = HtmlPage.Parse("""
+            <script>
+            var canvas = document.createElement('canvas');
+            var count = 0;
+            console.warn = function() {
+                count++;
+                canvas.getContext('webgl');
+                throw new Error('console unavailable');
+            };
+            var gl = canvas.getContext('experimental-webgl');
+            document.title = [gl === null, count, !!canvas.getContext('2d')].join('|');
+            </script>
+            """, new() { ScriptEngine = engine, OnScriptError = errors.Add });
+        Assert.Empty(errors);
+        Assert.True(page.WebGlRequested);
+        Assert.Equal("true|1|true", page.Title);
+    }
+
     [Fact]
     public void ShoneStepBudgetIsSeparateFromLoopBudget()
     {

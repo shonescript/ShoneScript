@@ -13,6 +13,7 @@ public sealed partial class Interpreter
     private readonly EnvironmentRecord _global = new();
     private readonly JsObject _globalObject = new();
     private readonly JsObject _objectPrototype;
+    private readonly JsFunction _functionPrototype;
     private readonly JsArray _arrayPrototype;
     private readonly Builtins.PrimitiveBuiltins _primitives;
     private readonly Builtins.PromiseBuiltins _promises;
@@ -66,10 +67,11 @@ public sealed partial class Interpreter
     internal Interpreter(bool enableBigFloat, bool isolateSymbolRegistry = false)
     {
         _env = _varEnv = _global;
-        _objectPrototype = Builtins.ObjectBuiltins.Install(SetGlobal, () => _arrayPrototype, out var symbolPrototype);
+        _objectPrototype = Builtins.ObjectBuiltins.Install(SetGlobal, () => _arrayPrototype, out var symbolPrototype, out _functionPrototype);
         _globalObject.Prototype = _objectPrototype;
         _arrayPrototype = Builtins.ArrayBuiltins.Install(SetGlobal, _objectPrototype);
         Builtins.JsonBuiltins.Install(SetGlobal, _objectPrototype, _arrayPrototype);
+        Builtins.UriBuiltins.Install(SetGlobal, _functionPrototype);
         _regularExpressions = new Builtins.RegExpBuiltins(SetGlobal, _objectPrototype, _arrayPrototype);
         Builtins.ProxyBuiltins.Install(SetGlobal, _objectPrototype);
         _this = JsValue.From(_globalObject);
@@ -114,6 +116,32 @@ public sealed partial class Interpreter
         }
         _promises = new Builtins.PromiseBuiltins(_objectPrototype, _arrayPrototype, AttachErrorPrototype, ConsumeStep);
         _promises.Install(SetGlobal);
+        LinkIntrinsicFunctions();
+    }
+
+    // Link all builtin families once, before any script or host objects are installed.
+    // Inspect descriptors rather than invoking getters, including those on shared prototypes.
+    private void LinkIntrinsicFunctions()
+    {
+        var visited = new HashSet<JsObject>(ReferenceEqualityComparer.Instance);
+        Visit(_globalObject);
+        Visit(_generatorPrototype);
+
+        void Visit(JsObject? obj)
+        {
+            if (obj is null || !visited.Add(obj)) return;
+            var prototype = obj.GetPrototypeOf();
+            if (obj is JsFunction && obj != _functionPrototype && (prototype is null || prototype == _objectPrototype))
+                obj.Prototype = _functionPrototype;
+            Visit(prototype);
+            foreach (var key in obj.OwnPropertyKeys())
+            {
+                var descriptor = obj.GetOwnProperty(key)!;
+                Visit(descriptor.Value?.ObjectValue);
+                Visit(descriptor.Get?.ObjectValue);
+                Visit(descriptor.Set?.ObjectValue);
+            }
+        }
     }
 
     private static readonly ConcurrentDictionary<string, JsSymbol> SymbolRegistry = new(StringComparer.Ordinal);
@@ -363,17 +391,17 @@ public sealed partial class Interpreter
         foreach (var variable in lexical)
         foreach (var name in variable.BoundNames(ConsumeStep))
         {
-            if (!lexicalNames.Add(name) || scope.HasOwn(name) || varNames.Contains(name) || parameterScope?.HasOwn(name) == true)
+            if (!lexicalNames.Add(name) || scope.HasOwn(name) || varNames.Contains(name) || parameterScope?.HasParameter(name) == true)
                 throw new JsSyntaxException($"Identifier '{name}' has already been declared", variable.Span.Start.Line, variable.Span.Start.Column);
         }
         foreach (var declaration in enums)
         {
-            if (!lexicalNames.Add(declaration.Name) || scope.HasOwn(declaration.Name) || varNames.Contains(declaration.Name) || parameterScope?.HasOwn(declaration.Name) == true)
+            if (!lexicalNames.Add(declaration.Name) || scope.HasOwn(declaration.Name) || varNames.Contains(declaration.Name) || parameterScope?.HasParameter(declaration.Name) == true)
                 throw new JsSyntaxException($"Identifier '{declaration.Name}' has already been declared", declaration.Span.Start.Line, declaration.Span.Start.Column);
         }
         foreach (var declaration in classes)
         {
-            if (!lexicalNames.Add(declaration.Name) || scope.HasOwn(declaration.Name) || varNames.Contains(declaration.Name) || parameterScope?.HasOwn(declaration.Name) == true)
+            if (!lexicalNames.Add(declaration.Name) || scope.HasOwn(declaration.Name) || varNames.Contains(declaration.Name) || parameterScope?.HasParameter(declaration.Name) == true)
                 throw new JsSyntaxException($"Identifier '{declaration.Name}' has already been declared", declaration.Span.Start.Line, declaration.Span.Start.Column);
         }
         foreach (var function in functionDeclarations)
@@ -399,6 +427,7 @@ public sealed partial class Interpreter
             var value = MakeFunction(function.Parameters, function.Body, scope, isAsync: function.IsAsync,
                 restParameterIndex: function.RestParameterIndex, firstDefaultParameterIndex: function.FirstDefaultParameterIndex,
                 parameterDefaults: function.ParameterDefaults, parameterPatterns: function.ParameterPatterns, isGenerator: function.IsGenerator);
+            value.ObjectValue!.DefineOwnProperty("name", PropertyDescriptor.Data(JsValue.From(function.Name), configurable: true));
             var target = functionScope && parameterScope?.HasOwn(function.Name) == true ? parameterScope
                 : functionScope ? _varEnv : scope;
             if (target.HasOwn(function.Name)) WriteBinding(target, function.Name, value);
@@ -729,11 +758,11 @@ public sealed partial class Interpreter
             _this = lexicalThis ?? (!strict && AbstractOperations.IsNullish(receiver) ? JsValue.From(_globalObject) : receiver);
             try
             {
+                var callee = hasArgumentsBinding ? function : null;
                 if (isAsync) return StartAsync(() => InvokeAsyncFunction(parameters, arguments, body, expressionBody, restParameterIndex, parameterDefaults,
-                    hasArgumentsBinding && hasParameterExpressions, parameterPatterns));
+                    callee, parameterPatterns));
                 var parameterScope = _env;
-                BindParameters(parameters, arguments, restParameterIndex, parameterDefaults,
-                    hasArgumentsBinding && (hasParameterExpressions || isGenerator), parameterPatterns);
+                BindParameters(parameters, arguments, restParameterIndex, parameterDefaults, callee, parameterPatterns);
                 if (expressionBody is not null) return Eval(expressionBody);
                 PrepareScope(body!.Body, _env, functionScope: true, parameterScope: parameterScope);
                 if (isGenerator) return CreateGenerator(body, function!);
@@ -748,7 +777,9 @@ public sealed partial class Interpreter
         {
             DefaultConstructionPrototype = constructible ? _objectPrototype : null
         };
-        function.Prototype = _objectPrototype;
+        function.Prototype = _functionPrototype;
+        if (name is not null)
+            function.DefineOwnProperty("name", PropertyDescriptor.Data(JsValue.From(name), configurable: true));
         if (isGenerator)
         {
             var prototype = new JsObject { Prototype = _generatorPrototype };
@@ -770,7 +801,7 @@ public sealed partial class Interpreter
     }
 
     private void BindParameters(List<string> parameters, JsValue[] arguments, int? restParameterIndex,
-        IReadOnlyList<Expr?>? defaults = null, bool hasArgumentsBinding = true, IReadOnlyList<BindingPattern?>? parameterPatterns = null)
+        IReadOnlyList<Expr?>? defaults, JsFunction? callee, IReadOnlyList<BindingPattern?>? parameterPatterns)
     {
         BindingPattern? PatternAt(int i) => parameterPatterns is not null && i < parameterPatterns.Count ? parameterPatterns[i] : null;
         var parameterEnvironment = _env;
@@ -781,18 +812,12 @@ public sealed partial class Interpreter
             foreach (var parameter in names)
                 if (!parameterEnvironment.HasOwn(parameter)) parameterEnvironment.Create(parameter, mutable: true, lexical: false);
         }
-        if (hasArgumentsBinding && !parameterEnvironment.HasOwn("arguments"))
+        if (callee is not null && !parameterEnvironment.HasOwn("arguments"))
         {
-            var argumentsObject = new JsObject { Prototype = _objectPrototype };
-            for (var index = 0; index < arguments.Length; index++)
-            {
-                ConsumeStep();
-                argumentsObject.DefineOwnProperty(index.ToString(System.Globalization.CultureInfo.InvariantCulture), PropertyDescriptor.Data(arguments[index]));
-            }
-            argumentsObject.DefineOwnProperty("length", PropertyDescriptor.Data(JsValue.From((double)arguments.Length)));
-            argumentsObject.DefineOwnProperty(JsSymbol.IteratorKey, PropertyDescriptor.Data(_arrayValues, writable: true, configurable: true));
-            parameterEnvironment.Create("arguments", mutable: true, lexical: false);
-            parameterEnvironment.Initialize("arguments", JsValue.From(argumentsObject));
+            // Only non-strict functions with simple parameter lists alias their parameters.
+            var mapped = !_strict && ReferenceEquals(parameterEnvironment, _varEnv);
+            parameterEnvironment.CreateArguments(() => JsValue.From(new JsArguments(arguments, _objectPrototype, _arrayValues,
+                mapped ? callee : null, parameters, parameterEnvironment, ConsumeStep)));
         }
         for (var i = 0; i < parameters.Count; i++)
         {

@@ -110,6 +110,7 @@ internal static class Program
     {
         var stopwatch = Stopwatch.StartNew();
         var errors = new List<HtmlScriptError>();
+        double? domContentLoadedMs = null;
         using var context = new PumpContext();
         var completion = new TaskCompletionSource<SiteMetrics>(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -132,6 +133,7 @@ internal static class Program
                     ScriptOptions = new HtmlPageOptions
                     {
                         ScriptEngine = engine,
+                        OnDomContentLoaded = () => domContentLoadedMs = stopwatch.Elapsed.TotalMilliseconds,
                         OnScriptError = error => { lock (errors) errors.Add(error); }
                     },
                     GetLayoutMetrics = static () => new HtmlLayoutMetrics(ViewportWidth, ViewportHeight)
@@ -144,7 +146,9 @@ internal static class Program
                 };
                 root.Mount(view);
 
+                stopwatch.Restart();
                 await browser.NavigateAsync(site.Url);
+                var navigationMs = stopwatch.Elapsed.TotalMilliseconds;
 
                 var page = browser.Page;
                 for (var elapsed = 0; elapsed < options.SettleMilliseconds; elapsed += 16)
@@ -163,7 +167,11 @@ internal static class Program
 
                 HtmlScriptError[] snapshot;
                 lock (errors) snapshot = [.. errors];
-                completion.TrySetResult(Measure(site, engine, browser, view, snapshot, stopwatch));
+                var metrics = Measure(site, engine, browser, view, snapshot, stopwatch);
+                metrics.DomContentLoadedMs = domContentLoadedMs;
+                metrics.NavigationMs = navigationMs;
+                metrics.SettleMs = metrics.ElapsedMs - navigationMs;
+                completion.TrySetResult(metrics);
             }
             catch (Exception error)
             {
@@ -262,7 +270,8 @@ internal static class Program
             FinalAddress = browser.Address?.AbsoluteUri,
             ElapsedMs = stopwatch.Elapsed.TotalMilliseconds,
             ScriptErrors = errors.Length,
-            ScriptErrorSamples = errors.Take(3).Select(error =>
+            ScriptBudgetExceeded = errors.Count(error => error.IsBudgetExceeded),
+            ScriptErrorSamples = errors.OrderByDescending(error => error.IsBudgetExceeded).Take(8).Select(error =>
                 $"{error.Source}: {error.Exception.GetType().Name}: {OneLine(error.Exception.Message)}").ToArray()
         };
         if (page is null)
@@ -619,6 +628,10 @@ internal sealed class SiteMetrics
     public string? FinalAddress { get; set; }
     public string Title { get; set; } = "";
     public double ElapsedMs { get; set; }
+    public double? DomContentLoadedMs { get; set; }
+    public double? NavigationMs { get; set; }
+    public double? SettleMs { get; set; }
+    public int ScriptBudgetExceeded { get; set; }
     public int HttpStatus { get; set; }
 
     public int DomNodes { get; set; }
