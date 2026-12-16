@@ -24,9 +24,9 @@ public sealed class WebBrowser : Component
     private Timer? _framePump;
     private bool _mounted;
     private bool _lightContextInstalled;
-    private readonly State<string> _address = new("https://toolshu.com/fishbowl");
+    private readonly State<string> _address;
     private readonly State<string> _status = new("ShoneHtml 轻量模式准备中");
-    private readonly State<bool> _useSystemKernel = new(false);
+    private readonly State<bool> _useSystemKernel;
 
     private const string StartHtml = """
     <!doctype html>
@@ -95,13 +95,20 @@ public sealed class WebBrowser : Component
     </html>
     """;
 
-    public WebBrowser()
+    public WebBrowser() : this(null, JsEngineEnum.ClearScriptV8, false)
     {
+    }
+
+    /// <summary>Creates the browser shell with an optional start address, script engine and kernel.</summary>
+    public WebBrowser(string? startUrl, JsEngineEnum engine, bool systemKernel)
+    {
+        _address = new State<string>(string.IsNullOrWhiteSpace(startUrl) ? "https://toolshu.com/fishbowl" : startUrl);
+        _useSystemKernel = new State<bool>(systemKernel);
         _browser = new HtmlBrowser(new HtmlBrowserOptions
         {
             ScriptMode = HtmlBrowserScriptMode.TrustedInProcess,
             AllowTrustedCrossOriginRequests = true,
-            ScriptOptions = new HtmlPageOptions { ScriptEngine = JsEngineEnum.ClearScriptV8 },
+            ScriptOptions = new HtmlPageOptions { ScriptEngine = engine },
             GetLayoutMetrics = GetViewportMetrics
         }, _browserContext);
         _view = new HtmlBrowserView(_browser)

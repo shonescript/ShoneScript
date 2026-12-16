@@ -1,0 +1,32 @@
+﻿system	baidu	https://www.baidu.com/	百度一下，你就知道		2s
+system	sogou	https://www.sogou.com/	搜狗搜索引擎 - 上网从搜狗开始		2s
+system	bing-cn	https://cn.bing.com/	搜索 - Microsoft 必应		2s
+system	qq	https://www.qq.com/	腾讯网		2s
+system	sina	https://www.sina.com.cn/	新浪网		2s
+system	netease	https://www.163.com/	网易		3s
+system	sohu	https://www.sohu.com/	搜狐		2s
+system	ifeng	https://www.ifeng.com/	凤凰网		4s
+system	gov	https://www.gov.cn/	中国政府网_中央人民政府门户网站		3s
+system	taobao	https://www.taobao.com/	淘宝		2s
+system	jd	https://www.jd.com/	京东(JD.COM)-正品低价、品质保障、配送及时、轻松购物！		2s
+system	tmall	https://www.tmall.com/	天猫Tmall.com - 买正品上天猫就购了		2s
+system	pinduoduo	https://www.pinduoduo.com/	拼多多 新电商开创者		3s
+system	meituan	https://www.meituan.com/	美团 - 帮大家吃得更好，生活更好		3s
+system	dianping	https://www.dianping.com/			2s
+system	ctrip	https://www.ctrip.com/	携程旅行网:酒店预订,机票预订查询,旅游度假,商旅管理		3s
+system	amap	https://www.amap.com/ssr/search	高德地图官网 - 在线地图查询_路线规划_实时路况与导航		3s
+system	12306	https://www.12306.cn/index/	中国铁路12306网站		3s
+system	zhihu	https://www.zhihu.com/signin?next=%2F	知乎 - 有问题，就会有答案		2s
+system	weibo	https://passport.weibo.com/visitor/visitor?entry=miniblog&a=enter&url=https%3A%2F%2Fweibo.com%2F&domain=weibo.com&ua=Mozilla%2F5.0%20%28Windows%20NT%2010.0%3B%20Win64%3B%20x64%29%20AppleWebKit%2F537.36%20%28KHTML%2C%20like%20Gecko%29%20Chrome%2F159.0.0.0%20Safari%2F537.36%20Edg%2F159.0.0.0&_rand=1797384972677&sudaref=	Sina Visitor System		2s
+system	douban	https://www.douban.com/	豆瓣		2s
+system	xiaohongshu	https://www.xiaohongshu.com/explore	小红书 - 你的生活兴趣社区		2s
+system	bilibili	https://www.bilibili.com/	哔哩哔哩 (゜-゜)つロ 干杯~-bilibili		3s
+system	iqiyi	https://www.iqiyi.com/	爱奇艺 iQIYI-热门独播剧集在线观看		2s
+system	youku	https://www.youku.com/ku/webhome	优酷-热门独播剧集综艺电影在线观看-为好内容全力以赴		3s
+system	kuaishou	https://www.kuaishou.com/new-reco	精彩推荐		3s
+system	toutiao	https://www.toutiao.com/	今日头条		2s
+system	csdn	https://www.csdn.net/	CSDN_专业开发者社区		2s
+system	juejin	https://juejin.cn/	稀土掘金		2s
+system	cnblogs	https://www.cnblogs.com/	博客园 - 开发者的网上家园		2s
+system	gitee	https://gitee.com/	Gitee - 基于 Git 的代码托管和研发协作平台		2s
+system	aliyun	https://www.aliyun.com/	阿里云-计算，为了无法计算的价值		3s

@@ -6,6 +6,7 @@ using AwAUI.WebView.Desktop;
 using AwAUI.WebView.Win32;
 #endif
 using ShoneBrowser;
+using ShoneHtml;
 
 internal static class Program
 {
@@ -16,6 +17,15 @@ internal static class Program
         DesktopWebView.Register("Windows", () => new Win32WebViewBackend());
 #endif
 
+        // Optional launch options so the same demo can be driven site-by-site from a script:
+        //   --url https://www.baidu.com/  --engine v8|shone  --system
+        BrowserApplication.StartupUrl = ArgumentValue(args, "--url");
+        BrowserApplication.StartupEngine = ArgumentValue(args, "--engine") is { Length: > 0 } engine &&
+            engine.Equals("shone", StringComparison.OrdinalIgnoreCase)
+                ? JsEngineEnum.ShoneJs
+                : JsEngineEnum.ClearScriptV8;
+        BrowserApplication.StartupSystemKernel = Array.IndexOf(args, "--system") >= 0;
+
         return AwAppBuilder.Create()
             .UsePlatformDetect()
             .UseWebView()
@@ -23,5 +33,11 @@ internal static class Program
             .UseDefaultTextEngine()
             .ConfigureHost(host => host.UseFluentTheme())
             .Run<BrowserApplication>(args);
+    }
+
+    private static string? ArgumentValue(string[] args, string name)
+    {
+        var index = Array.IndexOf(args, name);
+        return index >= 0 && index + 1 < args.Length ? args[index + 1] : null;
     }
 }

@@ -1,0 +1,688 @@
+﻿using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using AngleSharp.Dom;
+using AwAUI;
+using AwAUI.Platform;
+using AwAUI.Text.Testing;
+using AwAUI.UI;
+using ShoneHtml;
+using ShoneHtml.AwAUI;
+using ShoneHtml.Layout;
+using UiSize = AwAUI.Size;
+
+namespace ShoneHtml.SiteCompare;
+
+// Mirrors samples/ShoneHtml.AwAUI.Demo: HtmlBrowser(TrustedInProcess) + HtmlBrowserView(UseLayoutSurface=true)
+// mounted in a headless AwAUI UIRoot, then measures DOM / CSS / SVG / Canvas outcomes per script engine.
+internal static class Program
+{
+    private const int ViewportWidth = 1280;
+    private const int ViewportHeight = 900;
+
+    private static async Task<int> Main(string[] args)
+    {
+        Options options;
+        try { options = Options.Parse(args); }
+        catch (ArgumentException error)
+        {
+            Console.Error.WriteLine(error.Message);
+            Console.Error.WriteLine(Options.Usage);
+            return 2;
+        }
+
+        if (options.Mode == "probe")
+        {
+            await RunProbeAsync(options);
+            return 0;
+        }
+
+        var sites = options.Sites is { Count: > 0 } keys
+            ? SiteCatalog.Sites.Where(site => keys.Contains(site.Key, StringComparer.OrdinalIgnoreCase)).ToArray()
+            : SiteCatalog.Sites;
+        if (sites.Length == 0)
+        {
+            Console.Error.WriteLine("No site matched --site filters.");
+            return 2;
+        }
+
+        JsEngineEnum[] engines = options.Engine switch
+        {
+            "v8" => [JsEngineEnum.ClearScriptV8],
+            "shone" => [JsEngineEnum.ShoneJs],
+            _ => [JsEngineEnum.ClearScriptV8, JsEngineEnum.ShoneJs]
+        };
+
+        var results = new List<SiteMetrics>();
+        foreach (var site in sites)
+        foreach (var engine in engines)
+        {
+            Console.Write($"[{DateTime.Now:HH:mm:ss}] {site.Name} / {engine} ... ");
+            var metrics = await RunSiteAsync(site, engine, options);
+            results.Add(metrics);
+            Console.WriteLine($"{metrics.Verdict} | http={metrics.HttpStatus} | dom={metrics.DomNodes} | " +
+                              $"items={metrics.LayoutItems} | text={metrics.TextChars} | canvas={metrics.CanvasPainted}/{metrics.CanvasCount} | " +
+                              $"svg={metrics.SvgInline}/{metrics.SvgImageDecoded} | jsErr={metrics.ScriptErrors} | " +
+                              $"resFail={metrics.ResourceFailures} | {metrics.ElapsedMs.ToString("F0", CultureInfo.InvariantCulture)}ms");
+        }
+
+        var json = JsonSerializer.Serialize(results, JsonContext.Default.ListSiteMetrics);
+        if (options.Output is { Length: > 0 } output)
+        {
+            File.WriteAllText(output, json);
+            Console.WriteLine($"Wrote {results.Count} rows to {output}");
+        }
+        else
+        {
+            Console.WriteLine(json);
+        }
+        return 0;
+    }
+
+    private static async Task<SiteMetrics> RunSiteAsync(Site site, JsEngineEnum engine, Options options)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var errors = new List<HtmlScriptError>();
+        using var context = new PumpContext();
+        var completion = new TaskCompletionSource<SiteMetrics>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        context.Post(async _ =>
+        {
+            UIRoot? root = null;
+            HtmlBrowser? browser = null;
+            try
+            {
+                root = new UIRoot();
+                var pipeline = new RenderPipeline(new TestTextEngine());
+                pipeline.SetViewport(new UiSize(ViewportWidth, ViewportHeight), 1);
+                root.Pipeline = pipeline;
+
+                browser = new HtmlBrowser(new HtmlBrowserOptions
+                {
+                    ScriptMode = HtmlBrowserScriptMode.TrustedInProcess,
+                    AllowTrustedCrossOriginRequests = true,
+                    RequestTimeout = options.Timeout,
+                    ScriptOptions = new HtmlPageOptions
+                    {
+                        ScriptEngine = engine,
+                        OnScriptError = error => { lock (errors) errors.Add(error); }
+                    },
+                    GetLayoutMetrics = static () => new HtmlLayoutMetrics(ViewportWidth, ViewportHeight)
+                }, context);
+
+                var view = new HtmlBrowserView(browser)
+                {
+                    UseLayoutSurface = true,
+                    EnableSameOriginFrames = true
+                };
+                root.Mount(view);
+
+                await browser.NavigateAsync(site.Url);
+
+                var page = browser.Page;
+                for (var elapsed = 0; elapsed < options.SettleMilliseconds; elapsed += 16)
+                {
+                    page?.PumpTasks();
+                    root.RunFrame();
+                    await Task.Delay(16);
+                }
+                // Script continuations can mutate the DOM after the last frame; settle once more
+                // so the measured layout reflects the final document.
+                for (var index = 0; index < 3; index++)
+                {
+                    page?.PumpTasks();
+                    root.RunFrame();
+                }
+
+                HtmlScriptError[] snapshot;
+                lock (errors) snapshot = [.. errors];
+                completion.TrySetResult(Measure(site, engine, browser, view, snapshot, stopwatch));
+            }
+            catch (Exception error)
+            {
+                completion.TrySetResult(Failure(site, engine, error, stopwatch));
+            }
+            finally
+            {
+                try { root?.Unmount(); } catch { /* best effort */ }
+                try { browser?.Dispose(); } catch { /* best effort */ }
+            }
+        }, null);
+
+        try
+        {
+            return await completion.Task.WaitAsync(options.Timeout + TimeSpan.FromSeconds(options.SettleMilliseconds / 1000.0 + 30));
+        }
+        catch (TimeoutException)
+        {
+            return new SiteMetrics
+            {
+                Key = site.Key, Name = site.Name, Category = site.Category, Url = site.Url, Engine = engine.ToString(),
+                Verdict = "TIMEOUT", Status = "navigation timed out",
+                ElapsedMs = stopwatch.Elapsed.TotalMilliseconds
+            };
+        }
+    }
+
+    private static SiteMetrics Measure(Site site, JsEngineEnum engine, HtmlBrowser browser, HtmlBrowserView view,
+        HtmlScriptError[] errors, Stopwatch stopwatch)
+    {
+        var page = browser.Page;
+        var metrics = new SiteMetrics
+        {
+            Key = site.Key,
+            Name = site.Name,
+            Category = site.Category,
+            Url = site.Url,
+            Engine = engine.ToString(),
+            Status = browser.Status ?? "",
+            FinalAddress = browser.Address?.AbsoluteUri,
+            ElapsedMs = stopwatch.Elapsed.TotalMilliseconds,
+            ScriptErrors = errors.Length,
+            ScriptErrorSamples = errors.Take(3).Select(error =>
+                $"{error.Source}: {error.Exception.GetType().Name}: {OneLine(error.Exception.Message)}").ToArray()
+        };
+        if (page is null)
+        {
+            metrics.Verdict = "NOPAGE";
+            return metrics;
+        }
+
+        metrics.Title = page.Title;
+        metrics.HttpStatus = ParseHttpStatus(browser.Status);
+        metrics.DomNodes = page.Document.All.Length;
+        metrics.TopTags = page.Document.All
+            .GroupBy(element => element.LocalName, StringComparer.Ordinal)
+            .OrderByDescending(group => group.Count())
+            .Take(12)
+            .Select(group => $"{group.Key}:{group.Count()}")
+            .ToArray();
+        metrics.Letters = page.Document.DocumentElement?.TextContent.Count(char.IsLetterOrDigit) ?? 0;
+
+        metrics.ScriptCount = page.Document.QuerySelectorAll("script").Length;
+        metrics.StyleElementCount = page.Document.QuerySelectorAll("style").Length;
+        var sheets = page.GetStylesheets();
+        metrics.StyleSheets = sheets.Count;
+        metrics.ExternalSheetLoaded = sheets.Count(sheet => !sheet.IsInline && sheet.CssText.Length > 0);
+        metrics.ExternalSheetFailed = sheets.Count(sheet => !sheet.IsInline && sheet.CssText.Length == 0);
+        metrics.CssChars = sheets.Sum(sheet => sheet.CssText.Length);
+        metrics.CssRuleApprox = sheets.Sum(sheet => sheet.CssText.Count(character => character == '{'));
+        metrics.CssMediaApprox = sheets.Sum(sheet => CountToken(sheet.CssText, "@media"));
+        metrics.CssUrlApprox = sheets.Sum(sheet => CountToken(sheet.CssText, "url("));
+
+        var layout = view.LayoutSurface?.LastLayout;
+        if (layout is not null)
+        {
+            metrics.Layout = true;
+            metrics.LayoutWidth = Math.Round(layout.Width, 1);
+            metrics.LayoutHeight = Math.Round(layout.Height, 1);
+            metrics.LayoutItems = layout.Items.Count;
+            metrics.TextItems = layout.Items.Count(item => item.Text is { Length: > 0 });
+            metrics.TextChars = layout.Items.Sum(item => item.Text?.Length ?? 0);
+            metrics.BackgroundItems = layout.Items.Count(item => item.Background is { A: > 0 });
+            metrics.BorderItems = layout.Items.Count(item => item.BorderWidth > 0);
+            metrics.RadiusItems = layout.Items.Count(item => item.BorderRadius > 0);
+            metrics.FixedItems = layout.Items.Count(item => item.Fixed);
+            metrics.ScrollRegions = layout.ScrollRegions.Count;
+            metrics.ImageItems = layout.Items.Count(item => item.ImageBounds is not null);
+            metrics.ControlItems = layout.Items.Count(item => item.ControlBounds is not null);
+            metrics.SvgInlineRects = layout.Items.Count(item => item.Element.LocalName == "svg");
+        }
+
+        var images = page.Document.QuerySelectorAll("img").ToArray();
+        metrics.ImgCount = images.Length;
+        metrics.ImgDecoded = images.Count(image => page.GetImageSnapshot(image) is not null);
+        var svgImages = images.Where(image =>
+            (image.GetAttribute("src") ?? "").Contains("svg", StringComparison.OrdinalIgnoreCase)).ToArray();
+        metrics.SvgImageCount = svgImages.Length;
+        metrics.SvgImageDecoded = svgImages.Count(image => page.GetImageSnapshot(image) is not null);
+        metrics.SvgInline = page.Document.QuerySelectorAll("svg").Length;
+        metrics.SvgInlineWithGeometry = page.Document.QuerySelectorAll("svg")
+            .Count(svg => svg.QuerySelectorAll("path,rect,circle,polygon,polyline,line,ellipse,text,use").Length > 0);
+
+        var canvases = page.Document.QuerySelectorAll("canvas").ToArray();
+        metrics.CanvasCount = canvases.Length;
+        foreach (var canvas in canvases)
+        {
+            var snapshot = page.GetCanvasSnapshot(canvas);
+            if (snapshot is null) continue;
+            var lit = 0;
+            for (var index = 3; index < snapshot.Rgba.Length; index += 4)
+                if (snapshot.Rgba[index] != 0) lit++;
+            if (lit > 0)
+            {
+                metrics.CanvasPainted++;
+                metrics.CanvasLitPixels += lit;
+            }
+        }
+
+        metrics.IframeCount = page.Document.QuerySelectorAll("iframe").Length;
+        metrics.VideoCount = page.Document.QuerySelectorAll("video").Length;
+
+        var failures = page.ResourceFailures;
+        metrics.ResourceFailures = failures.Count;
+        metrics.FailureKinds = failures
+            .GroupBy(failure => $"{failure.Kind}/{failure.Category}")
+            .OrderByDescending(group => group.Count())
+            .ToDictionary(group => group.Key, group => group.Count());
+        metrics.FailureSamples = failures.Take(3)
+            .Select(failure => $"{failure.Kind}:{failure.Category}:{OneLine(failure.Message)}").ToArray();
+
+        metrics.Verdict = Verdict(metrics);
+        return metrics;
+    }
+
+    private static string Verdict(SiteMetrics metrics)
+    {
+        if (metrics.HttpStatus is >= 400) return "HTTP" + metrics.HttpStatus;
+        if (metrics.DomNodes < 20) return "EMPTY";
+        if (metrics.ScriptErrors > 0 && metrics.LayoutItems == 0) return "BROKEN";
+        if (metrics.ScriptErrors > 0) return "PARTIAL";
+        if (metrics.LayoutItems == 0) return "NOLAYOUT";
+        return "OK";
+    }
+
+    private static SiteMetrics Failure(Site site, JsEngineEnum engine, Exception error, Stopwatch stopwatch) => new()
+    {
+        Key = site.Key,
+        Name = site.Name,
+        Category = site.Category,
+        Url = site.Url,
+        Engine = engine.ToString(),
+        Verdict = "FAIL",
+        Status = OneLine(error.Message),
+        ElapsedMs = stopwatch.Elapsed.TotalMilliseconds
+    };
+
+    private static int ParseHttpStatus(string? status)
+    {
+        if (status is null) return 0;
+        var parts = status.Split(' ', 4, StringSplitOptions.RemoveEmptyEntries);
+        return parts.Length >= 2 && parts[0].Equals("HTTP", StringComparison.OrdinalIgnoreCase) &&
+               int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var code) ? code : 0;
+    }
+
+    private static int CountToken(string text, string token)
+    {
+        var count = 0;
+        var index = 0;
+        while ((index = text.IndexOf(token, index, StringComparison.OrdinalIgnoreCase)) >= 0)
+        {
+            count++;
+            index += token.Length;
+        }
+        return count;
+    }
+
+    internal static string OneLine(string value) =>
+        string.Join(' ', value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+
+    // ---- feature probe -------------------------------------------------------------------
+
+    private static async Task RunProbeAsync(Options options)
+    {
+        var expected = ProbePage.Tests.Select(test => test.Name).ToArray();
+        foreach (var engine in new[] { JsEngineEnum.ShoneJs, JsEngineEnum.ClearScriptV8 })
+        {
+            var errors = new List<HtmlScriptError>();
+            using var context = new PumpContext();
+            var completion = new TaskCompletionSource<(string[] Values, string Layout)>(TaskCreationOptions.RunContinuationsAsynchronously);
+            context.Post(async _ =>
+            {
+                UIRoot? root = null;
+                try
+                {
+                    root = new UIRoot();
+                    var pipeline = new RenderPipeline(new TestTextEngine());
+                    pipeline.SetViewport(new UiSize(ViewportWidth, ViewportHeight), 1);
+                    root.Pipeline = pipeline;
+
+                    var view = new HtmlBrowserView(ProbePage.Build(), engine,
+                        error => { lock (errors) errors.Add(error); })
+                    {
+                        UseLayoutSurface = true
+                    };
+                    root.Mount(view);
+                    for (var elapsed = 0; elapsed < options.SettleMilliseconds; elapsed += 16)
+                    {
+                        view.Page.PumpTasks();
+                        root.RunFrame();
+                        await Task.Delay(16);
+                    }
+
+                    var report = view.Page.Document.GetElementById("report");
+                    var values = new string[expected.Length];
+                    for (var index = 0; index < expected.Length; index++)
+                        values[index] = report?.GetAttribute($"data-p{index}") ?? "PARSE-ERROR";
+
+                    var layout = view.LayoutSurface?.LastLayout;
+                    var svgRects = layout?.Items.Count(item => item.Element.LocalName == "svg") ?? 0;
+                    var summary = $"layoutItems={layout?.Items.Count ?? 0} textChars={layout?.Items.Sum(item => item.Text?.Length ?? 0) ?? 0} " +
+                                  $"boxItems={layout?.Items.Count(item => item.Text is not { Length: > 0 }) ?? 0} inlineSvgBoxes={svgRects} " +
+                                  $"height={layout?.Height ?? 0:F0} scriptErrors={errors.Count}";
+                    completion.TrySetResult((values, summary));
+                }
+                catch (Exception error)
+                {
+                    completion.TrySetResult(([], "__fatal=" + OneLine(error.Message)));
+                }
+                finally
+                {
+                    try { root?.Unmount(); } catch { /* best effort */ }
+                }
+            }, null);
+
+            var (results, layoutSummary) = await completion.Task.WaitAsync(TimeSpan.FromSeconds(60));
+            Console.WriteLine($"===== {engine} =====");
+            var passed = 0;
+            for (var index = 0; index < expected.Length; index++)
+            {
+                var value = index < results.Length ? results[index] : "PARSE-ERROR";
+                if (value == "PASS") passed++;
+                Console.WriteLine($"{expected[index],-28} {value}");
+            }
+            Console.WriteLine($"__summary pass={passed}/{expected.Length} {layoutSummary}");
+        }
+    }
+}
+
+internal sealed record Site(string Key, string Name, string Category, string Url);
+
+internal static class SiteCatalog
+{
+    // Common mainland-China sites, spanning search, portal, e-commerce, social, video, tech,
+    // government, map and travel — the mix a desktop browser must actually survive.
+    public static readonly Site[] Sites =
+    [
+        new("baidu", "百度", "搜索", "https://www.baidu.com/"),
+        new("sogou", "搜狗", "搜索", "https://www.sogou.com/"),
+        new("bing-cn", "必应中国", "搜索", "https://cn.bing.com/"),
+        new("qq", "腾讯网", "门户", "https://www.qq.com/"),
+        new("sina", "新浪", "门户", "https://www.sina.com.cn/"),
+        new("netease", "网易", "门户", "https://www.163.com/"),
+        new("sohu", "搜狐", "门户", "https://www.sohu.com/"),
+        new("ifeng", "凤凰网", "门户", "https://www.ifeng.com/"),
+        new("gov", "中国政府网", "政务", "https://www.gov.cn/"),
+        new("taobao", "淘宝", "电商", "https://www.taobao.com/"),
+        new("jd", "京东", "电商", "https://www.jd.com/"),
+        new("tmall", "天猫", "电商", "https://www.tmall.com/"),
+        new("pinduoduo", "拼多多", "电商", "https://www.pinduoduo.com/"),
+        new("meituan", "美团", "生活", "https://www.meituan.com/"),
+        new("dianping", "大众点评", "生活", "https://www.dianping.com/"),
+        new("ctrip", "携程", "旅行", "https://www.ctrip.com/"),
+        new("amap", "高德地图", "地图", "https://www.amap.com/"),
+        new("12306", "中国铁路12306", "出行", "https://www.12306.cn/"),
+        new("zhihu", "知乎", "社区", "https://www.zhihu.com/"),
+        new("weibo", "微博", "社交", "https://weibo.com/"),
+        new("douban", "豆瓣", "社区", "https://www.douban.com/"),
+        new("xiaohongshu", "小红书", "社交", "https://www.xiaohongshu.com/"),
+        new("bilibili", "哔哩哔哩", "视频", "https://www.bilibili.com/"),
+        new("iqiyi", "爱奇艺", "视频", "https://www.iqiyi.com/"),
+        new("youku", "优酷", "视频", "https://www.youku.com/"),
+        new("kuaishou", "快手", "视频", "https://www.kuaishou.com/"),
+        new("toutiao", "今日头条", "资讯", "https://www.toutiao.com/"),
+        new("csdn", "CSDN", "技术", "https://www.csdn.net/"),
+        new("juejin", "掘金", "技术", "https://juejin.cn/"),
+        new("cnblogs", "博客园", "技术", "https://www.cnblogs.com/"),
+        new("gitee", "Gitee", "技术", "https://gitee.com/"),
+        new("aliyun", "阿里云", "云服务", "https://www.aliyun.com/")
+    ];
+}
+
+internal sealed class Options
+{
+    public const string Usage =
+        "Usage: ShoneHtml.SiteCompare [sites|probe] [--engine v8|shone|both] [--site key]... [--timeout-seconds N] [--settle-ms N] [--out file.json]";
+
+    public string Mode { get; private set; } = "sites";
+    public string Engine { get; private set; } = "both";
+    public List<string>? Sites { get; private set; }
+    public TimeSpan Timeout { get; private set; } = TimeSpan.FromSeconds(12);
+    public int SettleMilliseconds { get; private set; } = 3000;
+    public string? Output { get; private set; }
+
+    public static Options Parse(string[] args)
+    {
+        var options = new Options();
+        for (var index = 0; index < args.Length; index++)
+        {
+            switch (args[index])
+            {
+                case "sites":
+                    options.Mode = "sites";
+                    break;
+                case "probe":
+                    options.Mode = "probe";
+                    break;
+                case "--engine" when index + 1 < args.Length:
+                    options.Engine = args[++index].ToLowerInvariant();
+                    if (options.Engine is not ("v8" or "shone" or "both"))
+                        throw new ArgumentException($"--engine must be v8|shone|both, got '{options.Engine}'.");
+                    break;
+                case "--site" when index + 1 < args.Length:
+                    (options.Sites ??= []).Add(args[++index]);
+                    break;
+                case "--timeout-seconds" when index + 1 < args.Length:
+                    if (!int.TryParse(args[++index], NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) || seconds is < 1 or > 120)
+                        throw new ArgumentException("--timeout-seconds must be 1..120.");
+                    options.Timeout = TimeSpan.FromSeconds(seconds);
+                    break;
+                case "--settle-ms" when index + 1 < args.Length:
+                    if (!int.TryParse(args[++index], NumberStyles.None, CultureInfo.InvariantCulture, out var settle) || settle is < 0 or > 30000)
+                        throw new ArgumentException("--settle-ms must be 0..30000.");
+                    options.SettleMilliseconds = settle;
+                    break;
+                case "--out" when index + 1 < args.Length:
+                    options.Output = args[++index];
+                    break;
+                default:
+                    throw new ArgumentException($"Unknown or incomplete option: {args[index]}");
+            }
+        }
+        return options;
+    }
+}
+
+internal sealed class PumpContext : SynchronizationContext, IDisposable
+{
+    private readonly BlockingCollection<(SendOrPostCallback Callback, object? State)> _queue = new();
+    private readonly Thread _thread;
+
+    public PumpContext()
+    {
+        _thread = new Thread(() =>
+        {
+            SetSynchronizationContext(this);
+            foreach (var (callback, state) in _queue.GetConsumingEnumerable())
+                callback(state);
+        }) { IsBackground = true, Name = "ShoneHtml site compare context" };
+        _thread.Start();
+    }
+
+    public override void Post(SendOrPostCallback callback, object? state)
+    {
+        try { _queue.Add((callback, state)); }
+        catch (InvalidOperationException) { }
+    }
+
+    public void Dispose()
+    {
+        _queue.CompleteAdding();
+        if (Thread.CurrentThread != _thread) _thread.Join(TimeSpan.FromSeconds(1));
+        _queue.Dispose();
+    }
+}
+
+internal sealed class SiteMetrics
+{
+    public string Key { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Category { get; set; } = "";
+    public string Url { get; set; } = "";
+    public string Engine { get; set; } = "";
+    public string Verdict { get; set; } = "";
+    public string Status { get; set; } = "";
+    public string? FinalAddress { get; set; }
+    public string Title { get; set; } = "";
+    public double ElapsedMs { get; set; }
+    public int HttpStatus { get; set; }
+
+    public int DomNodes { get; set; }
+    public int Letters { get; set; }
+    public string[] TopTags { get; set; } = [];
+
+    public int ScriptCount { get; set; }
+    public int ScriptErrors { get; set; }
+    public string[] ScriptErrorSamples { get; set; } = [];
+
+    public int StyleElementCount { get; set; }
+    public int StyleSheets { get; set; }
+    public int ExternalSheetLoaded { get; set; }
+    public int ExternalSheetFailed { get; set; }
+    public int CssChars { get; set; }
+    public int CssRuleApprox { get; set; }
+    public int CssMediaApprox { get; set; }
+    public int CssUrlApprox { get; set; }
+
+    public bool Layout { get; set; }
+    public double LayoutWidth { get; set; }
+    public double LayoutHeight { get; set; }
+    public int LayoutItems { get; set; }
+    public int TextItems { get; set; }
+    public int TextChars { get; set; }
+    public int BackgroundItems { get; set; }
+    public int BorderItems { get; set; }
+    public int RadiusItems { get; set; }
+    public int FixedItems { get; set; }
+    public int ScrollRegions { get; set; }
+    public int ImageItems { get; set; }
+    public int ControlItems { get; set; }
+
+    public int ImgCount { get; set; }
+    public int ImgDecoded { get; set; }
+    public int SvgInline { get; set; }
+    public int SvgInlineWithGeometry { get; set; }
+    public int SvgInlineRects { get; set; }
+    public int SvgImageCount { get; set; }
+    public int SvgImageDecoded { get; set; }
+
+    public int CanvasCount { get; set; }
+    public int CanvasPainted { get; set; }
+    public long CanvasLitPixels { get; set; }
+
+    public int IframeCount { get; set; }
+    public int VideoCount { get; set; }
+
+    public int ResourceFailures { get; set; }
+    public Dictionary<string, int> FailureKinds { get; set; } = [];
+    public string[] FailureSamples { get; set; } = [];
+}
+
+[JsonSourceGenerationOptions(WriteIndented = true)]
+[JsonSerializable(typeof(List<SiteMetrics>))]
+internal sealed partial class JsonContext : JsonSerializerContext;
+
+internal static class ProbePage
+{
+    // Each test runs in its own script block so one unsupported construct cannot suppress the rest.
+    public static readonly (string Name, string Body)[] Tests =
+    [
+        ("es.let-const", "let a = 1; const b = 2; return a + b === 3;"),
+        ("es.arrow", "var f = (x) => x * 2; return f(2) === 4;"),
+        ("es.class-getter", "class A { constructor() { this.v = 1; } get x() { return this.v; } } return new A().x === 1;"),
+        ("es.template-literal", "var n = 2; return `v=` + n === 'v=2';"),
+        ("es.template-interpolation", "var n = 2; return `v=${n}` === 'v=2';"),
+        ("es.array-destructuring", "var arr = [1, 2]; var [a, b] = arr; return a + b === 3;"),
+        ("es.object-destructuring", "var o = { c: 3 }; var { c } = o; return c === 3;"),
+        ("es.spread", "var a = [1, 2]; return [...a, 3].length === 3;"),
+        ("es.rest-params", "function f(...xs) { return xs.length; } return f(1, 2) === 2;"),
+        ("es.object-spread", "var o = { a: 1 }; var p = { ...o, b: 2 }; return p.a === 1 && p.b === 2;"),
+        ("es.optional-chain", "var o = null; return (o?.x) === undefined;"),
+        ("es.nullish-coalescing", "var v = null; return (v ?? 5) === 5;"),
+        ("es.generator-forof", "function* g() { yield 1; yield 2; } var s = 0; for (var v of g()) s += v; return s === 3;"),
+        ("es.async-function", "async function f() { return 1; } return typeof f === 'function';"),
+        ("es.proxy", "return typeof Proxy === 'function';"),
+        ("es.symbol", "return Symbol('x').toString().indexOf('Symbol') === 0;"),
+        ("es.map-set", "var m = new Map([[1, 2]]); var s = new Set([1, 1, 2]); return m.get(1) === 2 && s.size === 2;"),
+        ("es.typed-array", "return new Uint8Array(4).length === 4 && new Float64Array(1)[0] === 0;"),
+        ("es.clamped-array", "var a = new Uint8ClampedArray(1); a[0] = 300; return a[0] === 255;"),
+        ("es.json", "return JSON.parse('{\"a\":[1]}').a[0] === 1;"),
+        ("es.regex-named-group", "var m = /(?<y>\\d{4})/.exec('2026'); return !!m && !!m.groups && m.groups.y === '2026';"),
+        ("es.regex-lookbehind", "return /(?<=a)b/.test('ab');"),
+        ("es.intl", "return Intl.NumberFormat('zh-CN').format(1234).length > 0;"),
+        ("es.bigint", "return typeof BigInt === 'function';"),
+        ("es.promise", "return typeof Promise.resolve().then === 'function';"),
+        ("dom.create-element", "return document.createElement('div').localName === 'div';"),
+        ("dom.innerHTML", "var d = document.createElement('div'); d.innerHTML = '<b id=\"ib\">x</b>'; return d.querySelector('#ib').textContent === 'x';"),
+        ("dom.querySelectorAll", "return document.querySelectorAll('body *').length > 0;"),
+        ("dom.classList", "var d = document.createElement('div'); d.classList.add('a'); d.classList.toggle('a'); return !d.classList.contains('a');"),
+        ("dom.dataset", "var d = document.createElement('div'); d.dataset.k = 'v'; return d.getAttribute('data-k') === 'v';"),
+        ("dom.closest-matches", "var d = document.createElement('div'); var b = document.createElement('b'); d.appendChild(b); document.getElementById('report').appendChild(d); return b.closest('div') === d && b.matches('div b');"),
+        ("dom.clone-fragment", "var f = document.createDocumentFragment(); f.appendChild(document.createElement('i')); var c = f.cloneNode(true); return c.childNodes.length === 1;"),
+        ("dom.template-content", "var t = document.createElement('template'); t.innerHTML = '<i>t</i>'; return !!t.content && t.content.childNodes.length === 1;"),
+        ("dom.custom-elements", "return typeof customElements === 'object' && typeof customElements.define === 'function';"),
+        ("dom.shadow-dom", "var d = document.createElement('div'); var s = d.attachShadow({ mode: 'open' }); s.innerHTML = '<b>x</b>'; return s.querySelector('b').textContent === 'x';"),
+        ("dom.mutation-observer", "return typeof MutationObserver === 'function';"),
+        ("dom.domparser", "return new DOMParser().parseFromString('<p>x</p>', 'text/html').querySelector('p').textContent === 'x';"),
+        ("dom.getBoundingClientRect", "return typeof document.body.getBoundingClientRect().width === 'number';"),
+        ("dom.getComputedStyle", "return typeof getComputedStyle(document.body).display === 'string';"),
+        ("dom.history-api", "history.replaceState({ a: 1 }, ''); return true;"),
+        ("dom.event-dispatch", "var d = document.createElement('div'); var got = 0; d.addEventListener('x', function () { got = 1; }); d.dispatchEvent(new Event('x')); return got === 1;"),
+        ("dom.custom-event-detail", "var d = document.createElement('div'); var got = 0; d.addEventListener('y', function (e) { got = e.detail.n; }); d.dispatchEvent(new CustomEvent('y', { detail: { n: 7 } })); return got === 7;"),
+        ("dom.form-validation", "var i = document.createElement('input'); i.required = true; var f = document.createElement('form'); f.appendChild(i); return f.checkValidity() === false;"),
+        ("css.supports", "return CSS.supports('display: grid') === true;"),
+        ("css.supports-string", "return String(CSS.supports('display: grid')) === 'true';"),
+        ("css.custom-property", "var d = document.createElement('div'); d.style.setProperty('--p', 'red'); return d.style.getPropertyValue('--p') === 'red';"),
+        ("css.computed-color", "var d = document.createElement('div'); d.style.color = 'rgb(1, 2, 3)'; document.getElementById('report').appendChild(d); return getComputedStyle(d).color.replace(/\\s/g, '') === 'rgb(1,2,3)';"),
+        ("css.match-media", "return typeof matchMedia('(min-width: 1px)').matches === 'boolean';"),
+        ("css.insert-rule", "var s = document.createElement('style'); document.head.appendChild(s); s.sheet.insertRule('pre{outline:0}', 0); return true;"),
+        ("svg.createElementNS", "var s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); return s.namespaceURI === 'http://www.w3.org/2000/svg';"),
+        ("svg.path-totalLength", "var p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('d', 'M0 0 L10 10'); return p.getTotalLength() > 0;"),
+        ("svg.getBBox", "var s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); return typeof s.getBBox === 'function';"),
+        ("svg.inline-append", "var s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('width', '40'); s.setAttribute('height', '40'); var r = document.createElementNS('http://www.w3.org/2000/svg', 'rect'); r.setAttribute('width', '20'); r.setAttribute('height', '20'); r.setAttribute('fill', '#123456'); s.appendChild(r); document.getElementById('report').appendChild(s); return document.getElementById('report').querySelector('svg rect') !== null;"),
+        ("canvas.context2d", "return !!document.getElementById('cv').getContext('2d');"),
+        ("canvas.fillRect-pixels", "var x = document.getElementById('cv').getContext('2d'); x.clearRect(0, 0, 8, 8); x.fillStyle = '#ff0000'; x.fillRect(0, 0, 2, 2); var d = x.getImageData(0, 0, 1, 1).data; return d[0] === 255 && d[3] === 255;"),
+        ("canvas.path2d", "var x = document.getElementById('cv').getContext('2d'); var p = new Path2D(); p.rect(0, 0, 4, 4); x.fillStyle = '#00ff00'; x.fill(p); return x.getImageData(1, 1, 1, 1).data[1] === 255;"),
+        ("canvas.gradient", "var x = document.getElementById('cv').getContext('2d'); var g = x.createLinearGradient(0, 0, 8, 0); g.addColorStop(0, '#000000'); g.addColorStop(1, '#ffffff'); return typeof g === 'object';"),
+        ("canvas.measureText", "return document.getElementById('cv').getContext('2d').measureText('中').width > 0;"),
+        ("canvas.toDataURL", "return document.getElementById('cv').toDataURL().indexOf('data:image/png') === 0;"),
+        ("canvas.drawImage", "var c = document.getElementById('cv'); var x = c.getContext('2d'); x.drawImage(c, 0, 0); return true;"),
+        ("canvas.putImageData", "var x = document.getElementById('cv').getContext('2d'); var img = x.createImageData(1, 1); img.data[1] = 128; img.data[3] = 255; x.putImageData(img, 0, 0); return x.getImageData(0, 0, 1, 1).data[1] === 128;"),
+        ("canvas.save-restore", "var x = document.getElementById('cv').getContext('2d'); x.save(); x.translate(2, 0); x.restore(); return true;"),
+        ("canvas.webgl", "return !!document.createElement('canvas').getContext('webgl');"),
+        ("net.fetch", "return typeof fetch === 'function';"),
+        ("net.xmlhttprequest", "return typeof XMLHttpRequest === 'function';"),
+        ("net.url-searchparams", "return new URL('https://a.cn/p?q=1').searchParams.get('q') === '1';"),
+        ("net.abortcontroller", "return typeof AbortController === 'function';"),
+        ("net.headers", "return new Headers({ 'x-a': '1' }).get('x-a') === '1';"),
+        ("net.response", "return typeof Response === 'function';"),
+        ("net.localstorage", "localStorage.setItem('p', '1'); return localStorage.getItem('p') === '1';"),
+        ("api.request-animation-frame", "return typeof requestAnimationFrame === 'function';"),
+        ("api.performance-now", "return typeof performance.now() === 'number';"),
+        ("api.set-timeout", "return typeof setTimeout === 'function';"),
+        ("api.queue-microtask", "return typeof queueMicrotask === 'function';"),
+        ("api.console", "return typeof console.log === 'function';"),
+        ("api.navigator", "return typeof navigator.userAgent === 'string';"),
+        ("api.websocket", "return typeof WebSocket === 'function';"),
+        ("api.crypto", "return typeof crypto === 'object' && typeof crypto.getRandomValues === 'function';"),
+        ("api.structured-clone", "return typeof structuredClone === 'function';")
+    ];
+
+    public static string Build()
+    {
+        var builder = new StringBuilder();
+        builder.Append("<!doctype html><html><head><meta charset=\"utf-8\"><title>probe</title></head><body>");
+        builder.Append("<h1>probe</h1><canvas id=\"cv\" width=\"8\" height=\"8\"></canvas><pre id=\"report\"></pre>");
+        for (var index = 0; index < Tests.Length; index++)
+        {
+            builder.Append("<script>(function(){var v;try{v=(function(){").Append(Tests[index].Body)
+                .Append("})()?'PASS':'FAIL';}catch(e){v='THROW:'+((e&&e.name)||'Error');}")
+                .Append("document.getElementById('report').setAttribute('data-p").Append(index).Append("',v);})();</script>");
+        }
+        builder.Append("</body></html>");
+        return builder.ToString();
+    }
+}
