@@ -140,6 +140,7 @@ internal sealed partial class HtmlScriptHost
     private void MarkDomDirty(INode? node)
     {
         if ((node as IDocument ?? node?.Owner) == _page.Document) _page.MarkDirty();
+        if (_definitions.Count != 0 && node is IElement element) NotifyAttributes(element);
     }
 
     private string DocumentUrl(IDocument document) => document == _page.Document ? _page.Address?.AbsoluteUri ?? "about:blank" : document.Url;

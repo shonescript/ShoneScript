@@ -9,6 +9,8 @@ internal sealed partial class HtmlScriptHost
 {
     private JsObject _headersPrototype = null!, _requestPrototype = null!, _responsePrototype = null!, _signalPrototype = null!;
     private int _fetches;
+    // Never use ambient OS/browser credentials. Explicit XHR jars are page-local and origin-partitioned.
+    private readonly Dictionary<string, CookieContainer> _xhrCookies = new(StringComparer.Ordinal);
     private static readonly HashSet<string> SafeResponseHeaders = new(StringComparer.OrdinalIgnoreCase)
     {
         "cache-control", "content-language", "content-length", "content-type", "expires", "last-modified", "pragma"
@@ -82,7 +84,8 @@ internal sealed partial class HtmlScriptHost
         });
     }
 
-    private void StartFetch(RequestObject request, Action<JsValue> resolve, Action<JsValue> reject, RequestObject? original = null)
+    private void StartFetch(RequestObject request, Action<JsValue> resolve, Action<JsValue> reject, RequestObject? original = null,
+        bool withCredentials = false)
     {
         if (request.Signal.Canceled) { reject(request.Signal.Reason); return; }
         var renderer = Renderer;
@@ -91,18 +94,30 @@ internal sealed partial class HtmlScriptHost
         if ((renderer is null && browser is null) || origin is null) throw TypeError("Fetch requires a browser document with an HTTP(S) origin");
         var cross = !HtmlResources.SameOrigin(origin, request.Address);
         var headers = new Dictionary<string, string>(request.Headers.Fields, StringComparer.OrdinalIgnoreCase);
-        var trusted = renderer is null && browser?.AllowsTrustedCrossOriginRequests == true;
+        if (withCredentials && (renderer is not null || !HtmlResources.IsHttpAddress(origin)))
+            throw TypeError("Credentialed XMLHttpRequest requires a trusted HTTP(S) page");
+        var trusted = !withCredentials && renderer is null && browser?.AllowsTrustedCrossOriginRequests == true;
         if (cross && request.Mode == "same-origin") throw TypeError("Request requires a same-origin URL");
         if (cross && !trusted && !IsSimpleRequest(request.Method, headers)) throw TypeError("This cross-origin request would require unsupported CORS preflight");
         if (renderer is null && cross) headers["origin"] = UrlPart(origin, "origin");
         if (renderer is not null) ValidateRendererFetch(request, headers);
+        CookieContainer? jar = null;
+        if (withCredentials)
+        {
+            var key = request.Address.GetLeftPart(UriPartial.Authority);
+            if (!_xhrCookies.TryGetValue(key, out jar))
+            {
+                if (_xhrCookies.Count >= 32) throw BudgetError("Page XHR origin limit exceeded");
+                _xhrCookies[key] = jar = new CookieContainer(20, 20, 4096);
+            }
+        }
         if (Interlocked.Increment(ref _fetches) > 64)
         {
             Interlocked.Decrement(ref _fetches);
             throw BudgetError("Page fetch limit exceeded");
         }
         if (original is not null && request.Text is not null) original.Used = true;
-        _ = FetchAsync(browser, renderer, origin, request, headers, cross, trusted, resolve, reject);
+        _ = FetchAsync(browser, renderer, origin, request, headers, cross, trusted, resolve, reject, jar);
     }
 
     private void BindBody(JsObject prototype)
@@ -140,11 +155,11 @@ internal sealed partial class HtmlScriptHost
     }
 
     private async Task FetchAsync(HtmlBrowser? browser, HtmlRendererDocument? renderer, Uri origin, RequestObject request,
-        Dictionary<string, string> headers, bool cross, bool trusted, Action<JsValue> resolve, Action<JsValue> reject)
+        Dictionary<string, string> headers, bool cross, bool trusted, Action<JsValue> resolve, Action<JsValue> reject, CookieContainer? jar)
     {
         bool AllowRedirect(Uri current, Uri next)
         {
-            if (request.Redirect != "follow") return false;
+            if (request.Redirect != "follow" || jar is not null) return false;
             // A no-cors response stays opaque even if a later hop returns to the original site.
             cross |= !HtmlResources.SameOrigin(origin, next);
             return !cross || trusted && request.Mode != "same-origin";
@@ -158,14 +173,28 @@ internal sealed partial class HtmlScriptHost
                 ? await renderer.LoadAsync(new(HtmlPublicRequestKind.Fetch, request.Address.AbsoluteUri, request.Method, body, headers,
                     request.Mode, request.Redirect), linked.Token).ConfigureAwait(false)
                 : await browser!.Resources.LoadAsync(request.Address, linked.Token, new HttpMethod(request.Method), body, headers: headers,
-                    allowRedirect: AllowRedirect).ConfigureAwait(false);
+                    allowRedirect: AllowRedirect, xhrCookies: jar).ConfigureAwait(false);
             if (renderer is not null && (!HtmlResources.SameOrigin(request.Address, response.Address) ||
                 response.Redirected && (cross || request.Redirect == "error"))) throw new HttpRequestException("Redirect blocked by fetch policy");
             bool opaque = cross && request.Mode == "no-cors";
             var enforceCors = cross && !trusted;
             var permitted = !enforceCors || opaque || response.Headers.TryGetValue("Access-Control-Allow-Origin", out var allow) &&
-                (allow == "*" || allow == (renderer is null ? UrlPart(origin, "origin") : origin.GetLeftPart(UriPartial.Authority)));
+                (allow == "*" && jar is null || allow == (renderer is null ? UrlPart(origin, "origin") : origin.GetLeftPart(UriPartial.Authority))) &&
+                (jar is null || response.Headers.TryGetValue("Access-Control-Allow-Credentials", out var credentials) && credentials == "true");
             if (!permitted) throw new HttpRequestException("Response is not exposed by CORS policy");
+            if (jar is not null)
+            {
+                foreach (var field in response.CookieFields)
+                {
+                    if (cross)
+                    {
+                        var attributes = field.Split(';', StringSplitOptions.TrimEntries).Skip(1).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                        if (response.Address.Scheme != "https" || !attributes.Contains("SameSite=None") || !attributes.Contains("Secure")) continue;
+                    }
+                    try { jar.SetCookies(response.Address, field); }
+                    catch (CookieException) { /* Ignore malformed Set-Cookie fields. */ }
+                }
+            }
             var exposed = enforceCors && response.Headers.TryGetValue("Access-Control-Expose-Headers", out var names)
                 ? names.Split(',').Select(n => n.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase) : null;
             var data = opaque || request.Method == "HEAD" || (int)response.Status is 204 or 205 or 304 ? null : response.DecodeUtf8();
@@ -174,7 +203,7 @@ internal sealed partial class HtmlScriptHost
                 var outputHeaders = new HeadersObject { Prototype = _headersPrototype, Immutable = true };
                 if (!opaque)
                     foreach (var (name, value) in response.Headers)
-                        if (!IsCookieHeader(name) && (!enforceCors || SafeResponseHeaders.Contains(name) || exposed?.Contains(name) == true || exposed?.Contains("*") == true))
+                        if (!IsCookieHeader(name) && (!enforceCors || SafeResponseHeaders.Contains(name) || exposed?.Contains(name) == true || jar is null && exposed?.Contains("*") == true))
                             outputHeaders.Fields[name.ToLowerInvariant()] = value;
                 resolve(JsValue.From(new ResponseObject(data, outputHeaders, opaque ? "" : HtmlResources.WithoutFragment(response.Address).AbsoluteUri,
                     opaque ? 0 : (int)response.Status, opaque ? "" : StatusText(response.Status), !opaque && response.Redirected,

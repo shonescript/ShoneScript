@@ -18,7 +18,31 @@ public sealed record BlockStmt(List<Stmt> Body) : Stmt
 internal sealed record AwaitExpr(Expr Operand) : Expr;
 internal sealed record ImportMetaExpr : Expr;
 
-public abstract record BindingPattern;
+public abstract record BindingPattern
+{
+    internal IEnumerable<string> BoundNames(Action? charge = null)
+    {
+        charge?.Invoke();
+        if (this is IdentifierBindingPattern identifier)
+        {
+            yield return identifier.Name;
+            yield break;
+        }
+        IEnumerable<BindingPattern?> children = this switch
+        {
+            DefaultBindingPattern fallback => [fallback.Target],
+            ArrayBindingPattern array => array.Elements.Append(array.Rest),
+            ObjectBindingPattern obj => obj.Properties.Select(property => property.Value).Append(obj.Rest),
+            _ => []
+        };
+        foreach (var child in children)
+        {
+            if (child is null) { charge?.Invoke(); continue; }
+            foreach (var name in child.BoundNames(charge)) yield return name;
+        }
+    }
+}
+internal sealed record AssignmentTargetPattern(Expr Target) : BindingPattern;
 public sealed record IdentifierBindingPattern(string Name) : BindingPattern;
 public sealed record ArrayBindingPattern(IReadOnlyList<BindingPattern?> Elements, BindingPattern? Rest = null) : BindingPattern;
 public sealed record ObjectBindingProperty(Expr Key, BindingPattern Value, bool Computed = false);
@@ -29,6 +53,8 @@ public sealed record VarStmt(TokenKind Kind, string Name, Expr? Init) : Stmt
 {
     public TypeNode? TypeAnnotation { get; init; }
     public BindingPattern? Pattern { get; init; }
+    internal IEnumerable<string> BoundNames(Action? charge = null) =>
+        Pattern is null or IdentifierBindingPattern ? [Name] : Pattern.BoundNames(charge);
 }
 public sealed record VarListStmt(List<VarStmt> Declarations) : Stmt;
 public sealed record SyntaxOnlyStmt(string Kind, string? Name = null) : Stmt;
@@ -51,6 +77,8 @@ public sealed record WithStmt(Expr Object, Stmt Body) : Stmt;
 public sealed record WhileStmt(Expr Test, Stmt Body) : Stmt;
 public sealed record DoWhileStmt(Expr Test, Stmt Body) : Stmt;
 public sealed record ForStmt(Stmt? Init, Expr? Test, Expr? Update, Stmt Body) : Stmt;
+public sealed record ForOfStmt(Stmt Init, Expr Iterable, Stmt Body) : Stmt;
+public sealed record ForInStmt(Stmt Init, Expr Source, Stmt Body) : Stmt;
 public sealed record SwitchStmt(Expr Discriminant, List<SwitchCase> Cases) : Stmt;
 public sealed record LabelledStmt(string Label, Stmt Body) : Stmt;
 public sealed record SwitchCase(Expr? Test, List<Stmt> Body)
@@ -62,7 +90,10 @@ public sealed record ContinueStmt(string? Label = null) : Stmt;
 public sealed record ReturnStmt(Expr? Value) : Stmt;
 public sealed record ThrowStmt(Expr Value) : Stmt;
 public sealed record YieldExpr(Expr? Value, bool IsDelegating = false) : Expr;
-public sealed record TryStmt(BlockStmt Body, string? CatchName, BlockStmt? CatchBody, BlockStmt? FinallyBody) : Stmt;
+public sealed record TryStmt(BlockStmt Body, string? CatchName, BlockStmt? CatchBody, BlockStmt? FinallyBody) : Stmt
+{
+    public BindingPattern? CatchPattern { get; init; }
+}
 
 // Expressions retain source spans and parenthesization because both diagnostics and a few
 // JavaScript grammar restrictions (notably '**' and nullish/logical mixing) depend on them.
@@ -137,13 +168,21 @@ public sealed record FunctionExpr(List<string> Parameters, BlockStmt Body) : Exp
     public IReadOnlyList<TypeParameter> TypeParameters { get; init; } = [];
     public TypeNode? ReturnType { get; init; }
 }
-public sealed record ArrayExpr(List<Expr> Items) : Expr;
+public sealed record ArrayExpr(List<Expr> Items) : Expr
+{
+    internal bool TrailingComma { get; init; }
+    internal BindingPattern? AssignmentPattern { get; init; }
+}
 public sealed record ArrayHoleExpr : Expr;
 public sealed record SyntaxOnlyExpr(string Kind) : Expr;
 public sealed record TaggedTemplateExpr(Expr Tag, TemplateExpr Template) : Expr;
 public sealed record SpreadExpr(Expr Value) : Expr;
 public enum ObjectPropertyKind { Data, Getter, Setter, Prototype, Spread }
 public sealed record ObjectProperty(Expr Key, Expr Value, ObjectPropertyKind Kind = ObjectPropertyKind.Data);
-public sealed record ObjectExpr(List<ObjectProperty> Properties) : Expr;
+public sealed record ObjectExpr(List<ObjectProperty> Properties) : Expr
+{
+    internal bool TrailingComma { get; init; }
+    internal BindingPattern? AssignmentPattern { get; init; }
+}
 public sealed record ConditionalExpr(Expr Test, Expr Then, Expr Else) : Expr;
 public sealed record SequenceExpr(List<Expr> Expressions) : Expr;

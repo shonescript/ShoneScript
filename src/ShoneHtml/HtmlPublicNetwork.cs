@@ -47,7 +47,7 @@ internal sealed class HtmlPublicNetwork : IDisposable
             SslOptions = new SslClientAuthenticationOptions { CertificateChainPolicy = chainPolicy },
             ConnectCallback = ConnectPublicAsync
         }) { Timeout = Timeout.InfiniteTimeSpan };
-        _client.DefaultRequestHeaders.UserAgent.ParseAdd(HtmlBrowser.UserAgent);
+        _client.DefaultRequestHeaders.UserAgent.ParseAdd(options.UserAgent);
         _client.DefaultRequestHeaders.AcceptEncoding.ParseAdd("identity");
     }
 

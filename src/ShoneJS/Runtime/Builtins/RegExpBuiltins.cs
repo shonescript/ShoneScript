@@ -22,6 +22,7 @@ internal sealed class RegExpBuiltins
 
     internal sealed record Definition(string Pattern, string Flags, Regex Regex)
     {
+        internal Dictionary<string, int>? Names { get; init; }
         internal bool Global => Flags.Contains('g');
         internal bool Sticky => Flags.Contains('y');
     }
@@ -62,7 +63,7 @@ internal sealed class RegExpBuiltins
         {
             var regex = Require(receiver);
             var input = Text(At(args, 0));
-            return ExecResult(Find(regex, input, new ScanBudget(input)), input);
+            return ExecResult(Find(regex, input, new ScanBudget(input)), input, regex.Definition.Names);
         });
         AddMethod("test", 1, (receiver, args) =>
         {
@@ -187,13 +188,14 @@ internal sealed class RegExpBuiltins
         if (flags.Contains('i')) options |= RegexOptions.IgnoreCase;
         try
         {
-            var translated = Translate(pattern, flags, captureCount);
+            var names = hasNamedCapture ? new Dictionary<string, int>(StringComparer.Ordinal) : null;
+            var translated = Translate(pattern, flags, captureCount, names);
             if (flags.Contains('y')) translated = $@"\G(?:{translated})";
-            return new Definition(pattern, canonical, new Regex(translated, options, MatchTimeout));
+            return new Definition(pattern, canonical, new Regex(translated, options, MatchTimeout)) { Names = names };
         }
         catch (Exception error) when (error is RegexParseException or ArgumentException)
         {
-            if (hasNumericReference || !IsModernSyntax(pattern, flags)) throw Invalid("invalid regular expression pattern");
+            if (hasNumericReference || hasNamedCapture || !IsModernSyntax(pattern, flags)) throw Invalid("invalid regular expression pattern");
             // Keep syntax feature detection compatible even when a newer RegExp
             // construct (notably v-set subtraction) has no safe .NET equivalent.
             return new Definition(pattern, canonical, new Regex("(?!)", options, MatchTimeout));
@@ -259,7 +261,7 @@ internal sealed class RegExpBuiltins
     }
 
     // Keep JavaScript anchors, whitespace and identity escapes independent of their .NET meanings.
-    private static string Translate(string pattern, string flags, int captureCount)
+    private static string Translate(string pattern, string flags, int captureCount, Dictionary<string, int>? names)
     {
         var translated = new StringBuilder(pattern.Length);
         var inClass = false;
@@ -334,6 +336,17 @@ internal sealed class RegExpBuiltins
                     {
                         if (i + 2 >= pattern.Length || pattern[i + 2] is not (':' or '=' or '!' or '<'))
                             throw Invalid("unsupported group construct after '(?'");
+                        // .NET numbers named groups after all unnamed ones. Use plain captures
+                        // and keep the JS name-to-position mapping in source order instead.
+                        if (names is not null && pattern[i + 2] == '<' && i + 3 < pattern.Length && pattern[i + 3] is not ('=' or '!'))
+                        {
+                            var end = pattern.IndexOf('>', i + 3);
+                            if (end <= i + 3) throw Invalid("invalid capture name");
+                            var name = pattern[(i + 3)..end];
+                            if (char.IsDigit(name[0]) || name.Any(c => c is not ('$' or '_') && !char.IsLetterOrDigit(c)) || !names.TryAdd(name, ++captures))
+                                throw Invalid("invalid or duplicate capture name");
+                            i = end;
+                        }
                     }
                     else if (++captures > MaximumCaptures) throw Invalid("capture count limit exceeded");
                     translated.Append(ch);
@@ -423,7 +436,16 @@ internal sealed class RegExpBuiltins
             throw JsException.TypeError("RegExp lastIndex is not writable");
     }
 
-    private JsValue ExecResult(Match? match, string input)
+    private static JsValue NamedGroups(Dictionary<string, int>? names, Func<int, JsValue> capture)
+    {
+        if (names is null) return JsValue.Undefined;
+        var groups = new JsObject();
+        foreach (var (name, index) in names)
+            groups.DefineOwnProperty(name, PropertyDescriptor.Data(capture(index), writable: true, enumerable: true, configurable: true));
+        return JsValue.From(groups);
+    }
+
+    private JsValue ExecResult(Match? match, string input, Dictionary<string, int>? names)
     {
         if (match is null) return JsValue.Null;
         var result = new JsArray { Prototype = _arrayPrototype };
@@ -437,7 +459,7 @@ internal sealed class RegExpBuiltins
         }
         result.Set("index", JsValue.From((double)match.Index));
         result.Set("input", JsValue.From(input));
-        result.Set("groups", JsValue.Undefined);
+        result.Set("groups", NamedGroups(names, i => result.Get(i.ToString(CultureInfo.InvariantCulture))));
         return JsValue.From(result);
     }
 
@@ -449,7 +471,7 @@ internal sealed class RegExpBuiltins
         var pattern = At(args, 0);
         var regex = pattern.Data as Instance ?? Require(Create(pattern.Type == JsType.Undefined ? "" : Text(pattern), ""));
         var budget = new ScanBudget(input);
-        if (!regex.Definition.Global) return ExecResult(Find(regex, input, budget), input);
+        if (!regex.Definition.Global) return ExecResult(Find(regex, input, budget), input, regex.Definition.Names);
         var matches = new JsArray { Prototype = _arrayPrototype };
         foreach (var match in AllMatches(regex, input, budget)) matches.Add(JsValue.From(match.Value));
         return matches.Length == 0 ? JsValue.Null : JsValue.From(matches);
@@ -515,9 +537,10 @@ internal sealed class RegExpBuiltins
             Append(input.AsSpan(end, index - end));
             end = index + length;
             var count = (groups?.Count ?? 1) - 1;
+            var names = regex?.Definition.Names;
             if (callback is not null)
             {
-                var arguments = new JsValue[count + 3];
+                var arguments = new JsValue[count + (names is null ? 3 : 4)];
                 arguments[0] = JsValue.From(input.Substring(index, length));
                 var argumentLength = length;
                 for (var i = 1; i <= count; i++)
@@ -528,8 +551,9 @@ internal sealed class RegExpBuiltins
                     Interpreter.ChargeNativeWork(group.Length + 1L);
                     arguments[i] = Capture(group);
                 }
-                arguments[^2] = JsValue.From((double)index);
-                arguments[^1] = JsValue.From(input);
+                arguments[count + 1] = JsValue.From((double)index);
+                arguments[count + 2] = JsValue.From(input);
+                if (names is not null) arguments[^1] = NamedGroups(names, i => arguments[i]);
                 Append(Text(callback.Call(JsValue.Undefined, arguments)));
                 return;
             }
@@ -543,6 +567,12 @@ internal sealed class RegExpBuiltins
                         case '&': Append(input.AsSpan(index, length)); i++; continue;
                         case '`': Append(input.AsSpan(0, index)); i++; continue;
                         case '\'': Append(input.AsSpan(end)); i++; continue;
+                        case '<' when names is not null:
+                            var close = template.IndexOf('>', i + 2);
+                            if (close < 0) break;
+                            if (names.TryGetValue(template[(i + 2)..close], out var slot)) Append(groups![slot].ValueSpan);
+                            i = close;
+                            continue;
                         case >= '0' and <= '9':
                             var group = template[i + 1] - '0';
                             var digits = 1;

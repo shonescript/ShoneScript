@@ -28,6 +28,14 @@ internal sealed partial class HtmlScriptHost
         RegisterHtmlElement("video", "HTMLVideoElement");
         RegisterHtmlElement("audio", "HTMLAudioElement");
         foreach (var (tag, name) in new (string, string)[] {
+            ("html", "HTMLHtmlElement"), ("head", "HTMLHeadElement"), ("body", "HTMLBodyElement"),
+            ("title", "HTMLTitleElement"), ("meta", "HTMLMetaElement"), ("style", "HTMLStyleElement"),
+            ("div", "HTMLDivElement"), ("span", "HTMLSpanElement"), ("p", "HTMLParagraphElement"),
+            ("br", "HTMLBRElement"), ("hr", "HTMLHRElement"), ("pre", "HTMLPreElement"), ("data", "HTMLDataElement"),
+            ("ol", "HTMLOListElement"), ("ul", "HTMLUListElement"), ("li", "HTMLLIElement"), ("dl", "HTMLDListElement"),
+            ("table", "HTMLTableElement"), ("tr", "HTMLTableRowElement"), ("caption", "HTMLTableCaptionElement"),
+            ("legend", "HTMLLegendElement"), ("map", "HTMLMapElement"), ("area", "HTMLAreaElement"),
+            ("object", "HTMLObjectElement"), ("embed", "HTMLEmbedElement"), ("param", "HTMLParamElement"),
             ("dialog", "HTMLDialogElement"), ("meter", "HTMLMeterElement"), ("progress", "HTMLProgressElement"),
             ("slot", "HTMLSlotElement"), ("picture", "HTMLPictureElement"), ("track", "HTMLTrackElement"),
             ("source", "HTMLSourceElement"), ("search", "HTMLElement"), ("menu", "HTMLMenuElement"),
@@ -36,6 +44,14 @@ internal sealed partial class HtmlScriptHost
             ("link", "HTMLLinkElement"), ("iframe", "HTMLIFrameElement"), ("label", "HTMLLabelElement"),
             ("option", "HTMLOptionElement"), ("optgroup", "HTMLOptGroupElement") })
             if (!_htmlPrototypes.ContainsKey(tag)) RegisterHtmlElement(tag, name);
+        foreach (var (tags, name) in new[] { ("h1 h2 h3 h4 h5 h6", "HTMLHeadingElement"), ("q blockquote", "HTMLQuoteElement"),
+            ("ins del", "HTMLModElement"), ("thead tbody tfoot", "HTMLTableSectionElement"), ("td th", "HTMLTableCellElement"),
+            ("col colgroup", "HTMLTableColElement") })
+        {
+            var group = tags.Split(' ');
+            var shared = RegisterHtmlElement(group[0], name);
+            foreach (var tag in group.Skip(1)) _htmlPrototypes.Add(tag, shared);
+        }
         foreach (var prototype in new[] { input, select, textarea, button, output, fieldset }) BindValidation(prototype);
 
         Accessor(template, "content", e => Wrap((Element(e) as IHtmlTemplateElement ?? throw TypeError("Expected a template")).Content));
@@ -165,18 +181,8 @@ internal sealed partial class HtmlScriptHost
     private JsObject GetHtmlElementPrototype(IElement element) =>
         element is IHtmlImageElement ? _imagePrototype : _htmlPrototypes.GetValueOrDefault(element.LocalName, _htmlElementPrototype);
 
-    private JsObject RelList(IElement element) => _relLists.GetValue(element, e =>
-    {
-        var list = NewObject();
-        Accessor(list, "length", _ => JsValue.From((double)RelTokens(e).Length));
-        Accessor(list, "value", _ => JsValue.From(e.GetAttribute("rel") ?? ""), (_, v) => SetReflectedString(e, "rel", v.ToJsString()));
-        Method(list, "contains", 1, (_, a) => JsValue.From(RelTokens(e).Contains(Arg(a, 0).ToJsString(), StringComparer.OrdinalIgnoreCase)));
-        Method(list, "supports", 1, (_, a) => JsValue.From(Arg(a, 0).ToJsString() is "preload" or "modulepreload" or "stylesheet" or "icon" or "manifest"));
-        Method(list, "item", 1, (_, a) => NullableString(RelTokens(e).ElementAtOrDefault((int)Arg(a, 0).ToNumber())));
-        return list;
-    });
-
-    private static string[] RelTokens(IElement element) => (element.GetAttribute("rel") ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+    private JsObject RelList(IElement element) => _relLists.GetValue(element,
+        e => new DomTokens(e, "rel") { Prototype = _tokenListPrototype });
 
     private JsValue SetPopover(IElement element, bool open)
     {
@@ -270,7 +276,8 @@ internal sealed partial class HtmlScriptHost
     {
         if (element is not IHtmlFormElement form) throw TypeError("Expected a form");
         var valid = true;
-        foreach (var control in form.Elements.ToArray())
+        // AngleSharp's form.Elements overlooks controls in a detached form.
+        foreach (var control in HtmlForms.Controls(form).ToArray())
             if (!ValidateControl(control, report && valid)) valid = false;
         return valid;
     }

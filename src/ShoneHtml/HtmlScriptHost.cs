@@ -42,9 +42,15 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     {
         _page = page;
         _report = options.OnScriptError;
-        var engineOptions = new JsEngineOptions { MaximumLoopIterations = options.MaximumLoopIterations, CancellationToken = page.Lifetime };
+        var engineOptions = new JsEngineOptions
+        {
+            MaximumLoopIterations = options.MaximumLoopIterations,
+            MaximumExecutionSteps = options.MaximumExecutionSteps,
+            CancellationToken = page.Lifetime
+        };
         if (Renderer is { } renderer)
         {
+            engineOptions.MaximumExecutionSteps = Math.Min(engineOptions.MaximumExecutionSteps, 10_000_000);
             engineOptions.MaximumPendingJobs = 1024;
             engineOptions.MaximumSourceLength = Math.Min(engineOptions.MaximumSourceLength, renderer.Options.MaximumResponseBytes);
             _createdNodes = Measure(page.Document, renderer.Options.MaximumDocumentDepth, renderer.Options.MaximumDocumentNodes, includeRoot: true);
@@ -75,11 +81,22 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             BindDomProperties();
             BindHtmlElementSemantics();
             BindDomTree();
+            BindDomTokens();
+            BindWebComponents();
+            BindStyleSheets();
             BindDomImplementation();
             BindListeners(_window);
             _engine.SetGlobal("window", JsValue.From(_window));
             _engine.SetGlobal("document", Wrap(page.Document));
             BindWebApis();
+            // Link WebIDL interface objects after their base constructors have been registered.
+            foreach (var prototype in _htmlPrototypes.Values.Append(_imagePrototype).Append(_canvasPrototype)
+                .Concat([_htmlElementPrototype, _elementPrototype, _nodePrototype, _documentPrototype, _fragmentPrototype,
+                    _shadowRootPrototype, _textPrototype, _commentPrototype, _textPrototype.Prototype!, _htmlPrototypes["video"].Prototype!]))
+            {
+                if (prototype.Get("constructor").Data is JsFunction ctor && prototype.Prototype?.Get("constructor").Data is JsFunction parent && ctor != parent)
+                    ctor.Prototype = parent;
+            }
             _v8?.InstallBindings();
         }
         catch
@@ -105,12 +122,14 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         DrainJobs(source);
     }
 
-    private void ExecuteClassic(IElement element, string source, string text)
+    private void ExecuteClassic(IElement element, string source, string text, bool parserBlocking = true)
     {
-        var previous = _currentScript;
+        var previous = (_currentScript, _writeParent, _writeBefore);
         _currentScript = element;
+        _writeParent = parserBlocking ? element.ParentElement : null;
+        _writeBefore = element.NextSibling;
         try { _engine.Execute(source, text); }
-        finally { _currentScript = previous; }
+        finally { (_currentScript, _writeParent, _writeBefore) = previous; }
     }
 
     public bool DispatchClick(IElement target) => DispatchEvent(target, "click");
@@ -201,7 +220,9 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
                     if (node.NodeType is NodeType.Element or NodeType.DocumentFragment) CheckInsert(node, textNode);
                 }
             }
+            var previous = CustomChildren(node);
             node.TextContent = text;
+            ReactToTreeChange(previous);
             MarkDomDirty(node);
         });
         Accessor(_nodePrototype, "parentNode", receiver => Wrap(Node(receiver).Parent));
@@ -212,7 +233,9 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             var child = Node(Arg(args, 0));
             CheckInsert(parent, child);
             var previous = child.Parent;
+            var changes = CustomCandidates(child);
             var result = parent.AppendChild(child);
+            ReactToTreeChange(changes);
             MarkDomDirty(previous);
             MarkDomDirty(parent);
             return Wrap(result);
@@ -220,6 +243,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         Method(_nodePrototype, "removeChild", 1, (receiver, args) =>
         {
             var result = Node(receiver).RemoveChild(Node(Arg(args, 0)));
+            ReactToTreeChange(CustomCandidates(result));
             MarkDomDirty(Node(receiver));
             return Wrap(result);
         });
@@ -271,6 +295,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             if (element.Parent is { } parent)
             {
                 parent.RemoveChild(element);
+                ReactToTreeChange(CustomCandidates(element));
                 MarkDomDirty(parent);
             }
             return JsValue.Undefined;
@@ -289,6 +314,8 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     private void BindDocument()
     {
         Accessor(_documentPrototype, "currentScript", e => Wrap(Document(e) == _page.Document ? _currentScript : null));
+        Method(_documentPrototype, "write", 0, (e, args) => WriteDocument(Document(e), args, newline: false));
+        Method(_documentPrototype, "writeln", 0, (e, args) => WriteDocument(Document(e), args, newline: true));
         Accessor(_documentPrototype, "body", receiver => Wrap(Document(receiver).Body));
         Accessor(_documentPrototype, "documentElement", receiver => Wrap(Document(receiver).DocumentElement));
         Accessor(_documentPrototype, "title", receiver => JsValue.From(Document(receiver).Title ?? ""), (receiver, value) =>
@@ -304,7 +331,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         {
             var document = Document(receiver);
             var name = Arg(args, 0).ToJsString();
-            return Wrap(AccountNode(document is DetachedXmlDocument
+            return WrapCreatedElement(AccountNode(document is DetachedXmlDocument
                 ? CreateNamespacedElement(document, document.ContentType == "application/xhtml+xml" ? "http://www.w3.org/1999/xhtml" : null, name)
                 : document.CreateElement(name)));
         });
@@ -366,8 +393,12 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             IElement element when HtmlCanvas.IsCanvas(element) => _canvasPrototype,
             IHtmlImageElement => _imagePrototype,
             IElement element when element.NamespaceUri == "http://www.w3.org/1999/xhtml" => GetHtmlElementPrototype(element),
+            IElement { NamespaceUri: SvgNamespace } svg => SvgPrototype(svg.LocalName),
             IElement => _elementPrototype,
+            IShadowRoot => _shadowRootPrototype,
             IDocumentFragment => _fragmentPrototype,
+            IText => _textPrototype,
+            IComment => _commentPrototype,
             _ => _nodePrototype
         }
     };
@@ -413,10 +444,14 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             IHtmlElement element when element.LocalName is "meter" or "progress" or "output" or "datalist" or "template" or
                 "slot" or "picture" or "track" or "source" or "search" or "menu" or "hgroup" or "mark" or "time" or "ruby" or "wbr" =>
                 Prototype?.Get("constructor").Data is JsFunction known && known.Get("name").Data is string { Length: > 0 } knownName ? knownName : "HTMLElement",
+            IHtmlUnknownElement unknown when unknown.LocalName.Contains('-') => "HTMLElement",
             IHtmlUnknownElement => "HTMLUnknownElement",
             IHtmlElement => Prototype?.Get("constructor").Data is JsFunction constructor && constructor.Get("name").Data is string { Length: > 0 } name
                 ? name : "HTMLElement",
+            IShadowRoot => "ShadowRoot",
             IDocumentFragment => "DocumentFragment",
+            IText => "Text",
+            IComment => "Comment",
             DetachedXmlDocument => "XMLDocument",
             IDocument => "Document",
             IDocumentType => "DocumentType",

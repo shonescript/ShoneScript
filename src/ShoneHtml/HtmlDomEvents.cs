@@ -100,7 +100,7 @@ internal sealed partial class HtmlScriptHost
         Method(target, "dispatchEvent", 1, (receiver, args) => JsValue.From(Dispatch(ListenerTarget(receiver), Event(Arg(args, 0)))));
     }
 
-    private JsObject ListenerTarget(JsValue value) => value.Data is NodeObject or StandaloneEventTarget or AbortSignal
+    private JsObject ListenerTarget(JsValue value) => value.Data is NodeObject or StandaloneEventTarget or AbortSignal or MessagePort
         ? (JsObject)value.Data : value.Type == JsType.Undefined || ReferenceEquals(value.Data, _window) ? _window : throw TypeError("Expected an event target");
 
     private static string RequiredEventType(JsValue[] args) => args.Length != 0 ? args[0].ToJsString() : throw TypeError("Expected an event type");

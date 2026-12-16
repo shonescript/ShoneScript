@@ -55,7 +55,7 @@ internal sealed partial class HtmlScriptHost
         languages.DefineOwnProperty("length", new PropertyDescriptor { Writable = false });
         languages.PreventExtensions();
         var navigator = NewObject();
-        Accessor(navigator, "userAgent", _ => JsValue.From(HtmlBrowser.UserAgent));
+        Accessor(navigator, "userAgent", _ => JsValue.From(_page.Browser?.Options.UserAgent ?? HtmlBrowser.DefaultUserAgent));
         Accessor(navigator, "platform", _ => JsValue.From(HtmlBrowser.Platform));
         Accessor(navigator, "language", _ => languages.Get("0"));
         Accessor(navigator, "languages", _ => JsValue.From(languages));

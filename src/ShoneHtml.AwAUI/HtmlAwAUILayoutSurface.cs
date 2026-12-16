@@ -31,6 +31,7 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
     private readonly Dictionary<IElement, HtmlBitmapCache> _images = new(ReferenceEqualityComparer.Instance);
     private HtmlLayoutResult? _result;
     private HtmlScrollFrame? _frame;
+    private UiSize _frameSize;
     private TextEngine? _textEngine;
     private float _width;
     private float _height;
@@ -68,7 +69,6 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         PaintVersion = PaintVersion,
         LayoutVersion = LayoutVersion,
         ClipToBounds = true,
-        OnContentBoxChanged = OnContentBoxChanged,
         OnClick = OnSurfaceClick,
     };
 
@@ -85,6 +85,8 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         NativeControlHost?.Clear();
         foreach (var bitmap in _images.Values) bitmap.Dispose();
         _images.Clear();
+        _inlineSvg.Clear();
+        _svgSourceChars = 0;
         _layout.Clear();
         _result = null;
         _frame = null;
@@ -124,7 +126,13 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
     {
         EnsureLayout(width, height, context.TextEngine);
         if (_result is null) return;
-        _frame ??= new HtmlScrollFrame(_result, new LayoutRect(0, 0, width, height), _scrollOffset);
+        // Content-box notifications run after paint. Keep this frame alive for hit-testing until
+        // the next actual viewport change, including the first frame and a resized SVG viewport.
+        if (_frame is null || _frameSize.Width != width || _frameSize.Height != height)
+        {
+            _frameSize = new UiSize(width, height);
+            _frame = new HtmlScrollFrame(_result, new LayoutRect(0, 0, width, height), _scrollOffset);
+        }
 
         foreach (var item in _frame.VisibleItems())
         {
@@ -143,6 +151,8 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
 
                 if (item.Element.LocalName == "iframe" && item.ImageBounds is { } frameBounds)
                     PaintChild(context, item.Element, ToUiRect(_frame.Place(item, frameBounds).Bounds));
+                else if (item.Element.LocalName == "svg" && item.ImageBounds is { } svgBounds)
+                    PaintInlineSvg(context.DrawingContext, item, ToUiRect(_frame.Place(item, svgBounds).Bounds));
                 else if (item.ImageBounds is { } imageBounds && TryGetBitmap(item.Element) is { } image)
                     context.DrawingContext.DrawImage(image, ToUiRect(_frame.Place(item, imageBounds).Bounds));
                 else if (item.Element.LocalName == "canvas" && TryGetBitmap(item.Element) is { } canvas)
@@ -235,6 +245,8 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
 
     private void TrimImageCache()
     {
+        foreach (var element in _inlineSvg.Keys.Where(element => !_page.Document.Contains(element)).ToArray())
+            RemoveSvg(element);
         foreach (var element in _images.Keys.Where(element => !_page.Document.Contains(element)).ToArray())
         {
             _images[element].Dispose();
@@ -283,12 +295,6 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         _result = null;
         _frame = null;
         if (SurfaceRef.Current is DrawingSurfaceElement surface) surface.InvalidateLayout();
-    }
-
-    private void OnContentBoxChanged(UiRect _, float __)
-    {
-        // The next measure callback records the new viewport dimensions and layout version.
-        _frame = null;
     }
 
     private void OnSurfaceClick(PointerEvent e)

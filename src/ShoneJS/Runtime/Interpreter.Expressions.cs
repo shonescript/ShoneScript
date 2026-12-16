@@ -62,7 +62,7 @@ public sealed partial class Interpreter
         ObjectExpr obj => MakeObject(obj),
         ConditionalExpr condition => Eval(condition.Test).ToBoolean() ? Eval(condition.Then) : Eval(condition.Else),
         SequenceExpr sequence => sequence.Expressions.Aggregate(JsValue.Undefined, (_, item) => Eval(item)),
-        YieldExpr => throw JsException.TypeError("Generator execution is not supported by this runtime"),
+        YieldExpr => throw JsException.TypeError("yield requires an executing generator"),
         TypeAssertionExpr assertion => Eval(assertion.Expression),
         SatisfiesExpr satisfies => Eval(satisfies.Expression),
         NonNullExpr assertion => Eval(assertion.Expression),
@@ -414,7 +414,7 @@ public sealed partial class Interpreter
             current = segment switch
             {
                 ChainMember member => MemberReference(value, member.Key),
-                ChainCall call => ValueReference(Invoke(value, current.Receiver, call.Arguments)),
+                ChainCall call => ValueReference(Invoke(value, current.Receiver, call.Arguments, chain)),
                 _ => throw new NotSupportedException($"Unsupported chain segment {segment.GetType().Name}")
             };
         }
@@ -423,53 +423,14 @@ public sealed partial class Interpreter
 
     private static Reference ValueReference(JsValue value) => new(ReferenceKind.Value, value: value);
 
-    private JsValue AssignDestructuring(Expr pattern, JsValue value)
+    private static BindingPattern AssignmentBinding(Expr pattern) => pattern switch
     {
-        switch (pattern)
-        {
-            case ArrayExpr arrayPattern:
-                if (value.Data is not JsArray arrayValue)
-                    throw JsException.TypeError("Array destructuring assignment requires an array value");
-                for (var index = 0; index < arrayPattern.Items.Count; index++)
-                {
-                    var target = arrayPattern.Items[index];
-                    if (target is ArrayHoleExpr) continue;
-                    if (target is SpreadExpr)
-                        throw JsException.TypeError("Rest destructuring assignment is not supported by this runtime");
-                    var item = index < arrayValue.ArrayLength
-                        ? arrayValue.Get(index.ToString(System.Globalization.CultureInfo.InvariantCulture))
-                        : JsValue.Undefined;
-                    AssignDestructuringTarget(target, item);
-                }
-                return value;
-            case ObjectExpr objectPattern:
-                if (AbstractOperations.IsNullish(value))
-                    throw JsException.TypeError("Cannot destructure null or undefined");
-                var source = _primitives.ToObject(value, _objectPrototype);
-                foreach (var property in objectPattern.Properties)
-                {
-                    if (property.Kind == ObjectPropertyKind.Spread)
-                        throw JsException.TypeError("Object rest assignment is not supported by this runtime");
-                    if (property.Kind != ObjectPropertyKind.Data)
-                        throw JsException.TypeError("Invalid object destructuring assignment target");
-                    var key = Builtins.ObjectBuiltins.ToPropertyKey(Eval(property.Key));
-                    AssignDestructuringTarget(property.Value, source.Get(key));
-                }
-                return value;
-            default:
-                throw JsException.TypeError("Invalid destructuring assignment target");
-        }
-    }
+        ArrayExpr { AssignmentPattern: { } binding } => binding,
+        ObjectExpr { AssignmentPattern: { } binding } => binding,
+        _ => throw JsException.TypeError("Invalid destructuring assignment target")
+    };
 
-    private void AssignDestructuringTarget(Expr target, JsValue value)
-    {
-        if (target is ArrayExpr or ObjectExpr)
-        {
-            AssignDestructuring(target, value);
-            return;
-        }
-        Resolve(target).Write(value);
-    }
+    private JsValue AssignDestructuring(Expr pattern, JsValue value) => BindPattern(AssignmentBinding(pattern), value).GetResult();
 
     private JsValue Assign(Expr target, Expr expression, TokenKind? op = null)
     {
@@ -687,13 +648,32 @@ public sealed partial class Interpreter
     private JsValue Call(Expr target, List<Expr> arguments)
     {
         var reference = IsReference(target) ? Resolve(target) : ValueReference(Eval(target));
-        return Invoke(reference.Read(), reference.Receiver, arguments);
+        return Invoke(reference.Read(), reference.Receiver, arguments, target);
     }
 
-    private JsValue Invoke(JsValue function, JsValue receiver, List<Expr> arguments)
+    private static JsException NotCallable(Expr target, JsValue value)
+    {
+        // Never re-evaluate computed keys or stringify arbitrary objects on the error path.
+        static string Describe(Expr expression, int depth) => depth == 0 ? "…" : expression switch
+        {
+            IdentifierExpr id => id.Name.Length > 80 ? id.Name[..80] + "…" : id.Name,
+            ThisExpr => "this",
+            MemberExpr member => Describe(member.Target, depth - 1) + Key(member.Key),
+            CallExpr call => Describe(call.Target, depth - 1) + "()",
+            OptionalChainExpr chain => Describe(chain.Target, depth - 1) + string.Concat(chain.Segments.Take(8)
+                .Select(s => s is ChainMember m ? Key(m.Key) : "()")),
+            _ => "expression"
+        };
+        static string Key(Expr key) => key is LiteralExpr { Value: string name } && name.Length <= 80 && !name.Any(char.IsControl)
+            ? "." + name : "[…]";
+        var start = target.Span.Start;
+        return JsException.TypeError($"{Describe(target, 6)} is not callable ({value.Type}) at {start.Line}:{start.Column}");
+    }
+
+    private JsValue Invoke(JsValue function, JsValue receiver, List<Expr> arguments, Expr target)
     {
         var values = EvaluateArguments(arguments);
-        if (function.ObjectValue is not JsFunction callable) throw JsException.TypeError("Value is not callable");
+        if (function.ObjectValue is not JsFunction callable) throw NotCallable(target, function);
         return callable.Call(receiver, values);
     }
 
@@ -714,11 +694,7 @@ public sealed partial class Interpreter
         foreach (var argument in arguments)
         {
             var value = Eval(argument is SpreadExpr spread ? spread.Value : argument);
-            if (argument is SpreadExpr)
-            {
-                if (value.Data is not JsArray array) throw JsException.TypeError("Spread value is not iterable");
-                for (var i = 0; i < array.ArrayLength; i++) values.Add(array.Get(i.ToString(System.Globalization.CultureInfo.InvariantCulture)));
-            }
+            if (argument is SpreadExpr) ConsumeIterable(value, values.Add);
             else values.Add(value);
         }
         return values.ToArray();
@@ -730,12 +706,7 @@ public sealed partial class Interpreter
         foreach (var item in array.Items)
         {
             if (item is ArrayHoleExpr) obj.Set("length", JsValue.From(obj.ArrayLength + 1d));
-            else if (item is SpreadExpr spread)
-            {
-                var value = Eval(spread.Value);
-                if (value.Data is not JsArray source) throw JsException.TypeError("Spread value is not iterable");
-                for (var i = 0; i < source.ArrayLength; i++) obj.Add(source.Get(i.ToString(System.Globalization.CultureInfo.InvariantCulture)));
-            }
+            else if (item is SpreadExpr spread) ConsumeIterable(Eval(spread.Value), obj.Add);
             else obj.Add(Eval(item));
         }
         return JsValue.From(obj);

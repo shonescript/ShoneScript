@@ -34,7 +34,10 @@ public sealed class HtmlBrowserOptions
     // Modern sites such as Bing commonly split the page across many image, CSS and script resources.
     public int MaximumResponseBytes { get; init; } = 8 * 1024 * 1024;
     public int MaximumPageResourceBytes { get; init; } = 32 * 1024 * 1024;
-    public int MaximumPageResources { get; init; } = 128;
+    /// <summary>Maximum subresources per page. The restricted public transport also applies its own ceiling.</summary>
+    public int MaximumPageResources { get; init; } = 512;
+    /// <summary>HTTP User-Agent and navigator.userAgent for trusted pages.</summary>
+    public string UserAgent { get; init; } = HtmlBrowser.DefaultUserAgent;
     public int MaximumDocumentNodes { get; init; } = 20_000;
     public int MaximumDocumentDepth { get; init; } = 96;
     public int MaximumRedirects { get; init; } = 10;
@@ -91,6 +94,13 @@ public sealed class HtmlBrowser : IDisposable
         ValidateScriptEngine(Options.ScriptOptions.ScriptEngine);
         ScriptEngine = Options.ScriptOptions.ScriptEngine;
         ArgumentOutOfRangeException.ThrowIfNegative(Options.ScriptOptions.MaximumLoopIterations);
+        ArgumentOutOfRangeException.ThrowIfNegative(Options.ScriptOptions.MaximumExecutionSteps);
+        ArgumentException.ThrowIfNullOrWhiteSpace(Options.UserAgent);
+        using (var validation = new HttpRequestMessage())
+        {
+            if (Options.UserAgent.Any(c => c < ' ' || c > '~') || !validation.Headers.UserAgent.TryParseAdd(Options.UserAgent))
+                throw new ArgumentException("Invalid HTTP User-Agent.", nameof(options));
+        }
         Context = context ?? (_ownedContext = new BrowserContext());
         Resources = new HtmlResources(Options);
         if (!UsesTrustedTransport) _publicNetwork = new HtmlPublicNetwork(Options);
@@ -112,7 +122,9 @@ public sealed class HtmlBrowser : IDisposable
 
     internal static string Platform { get; } = $"{(OperatingSystem.IsWindows() ? "Windows" : OperatingSystem.IsMacOS() ? "macOS" : OperatingSystem.IsLinux() ? "Linux" : "Unknown")} {RuntimeInformation.OSArchitecture}";
     private static readonly Version ProductVersion = typeof(HtmlBrowser).Assembly.GetName().Version ?? new Version(1, 0);
-    internal static string UserAgent { get; } = $"ShoneHtml/{ProductVersion} ({Platform})";
+    private static string UserAgentPlatform => OperatingSystem.IsWindows() ? "Windows NT 10.0; Win64; x64" :
+        OperatingSystem.IsMacOS() ? "Macintosh; Intel Mac OS X 10_15_7" : OperatingSystem.IsLinux() ? "X11; Linux x86_64" : Platform;
+    internal static string DefaultUserAgent { get; } = $"Mozilla/5.0 ({UserAgentPlatform}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 ShoneHtml/{ProductVersion}";
 
     internal HtmlBrowserOptions Options { get; }
     internal HtmlResources Resources { get; }

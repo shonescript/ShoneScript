@@ -13,6 +13,9 @@ public sealed class JsSymbol(string? description = null)
 {
     public string? Description { get; } = description;
     internal string? RegistryKey { get; init; }
+    internal static readonly JsSymbol Iterator = new("Symbol.iterator");
+    // JsObject uses string storage. Keep the well-known symbol distinct from its description.
+    internal static readonly string IteratorKey = $"\0{Guid.NewGuid():N}";
     public override string ToString() => $"Symbol({Description})";
 }
 

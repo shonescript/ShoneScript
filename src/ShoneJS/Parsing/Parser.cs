@@ -315,7 +315,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
                 if (start.Kind != TokenKind.Var && !names.Add(boundName))
                     throw Error("Duplicate lexical declaration", bindingStart);
             }
-            var annotation = typeScript && pattern is IdentifierBindingPattern && Match(TokenKind.Colon) ? ParseType() : null;
+            var annotation = typeScript && Match(TokenKind.Colon) ? ParseType() : null;
             var init = Match(TokenKind.Equal) ? Expression(1) : null;
             if (start.Kind == TokenKind.Const && init is null && !allowMissingConstInitializer)
                 throw Error("const declaration requires an initializer", Current);
@@ -333,6 +333,13 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
 
     private BindingPattern BindingPatternSyntax()
     {
+        EnterParse();
+        try { return BindingPatternCore(); }
+        finally { _parseDepth--; }
+    }
+
+    private BindingPattern BindingPatternCore()
+    {
         if (Match(TokenKind.LeftBracket))
         {
             List<BindingPattern?> elements = [];
@@ -342,7 +349,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
                 if (Match(TokenKind.Comma)) { elements.Add(null); continue; }
                 if (Match(TokenKind.Ellipsis))
                 {
-                    rest = BindingElementSyntax();
+                    rest = BindingTarget();
                     if (Current.Kind != TokenKind.RightBracket)
                         throw Error("Rest element must be last", Current);
                     break;
@@ -360,21 +367,23 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         {
             if (Match(TokenKind.Ellipsis))
             {
-                objectRest = BindingElementSyntax();
+                objectRest = BindingIdentifier();
                 if (Current.Kind != TokenKind.RightBrace) throw Error("Rest property must be last", Current);
                 break;
             }
             Expr key;
+            var property = Current;
             bool computed = Match(TokenKind.LeftBracket);
-            if (computed) { key = Expression(1); Need(TokenKind.RightBracket); }
+            if (computed) { key = ExpressionWithIn(1); Need(TokenKind.RightBracket); }
             else if (Current.Kind == TokenKind.String) key = StringLiteral(Take());
             else if (Current.Kind == TokenKind.Number) key = new LiteralExpr(Number(Take()));
             else if (IsIdentifierName(Current)) key = new IdentifierExpr(Take().Text);
             else throw Error("Expected object binding property", Current);
             BindingPattern value;
             if (Match(TokenKind.Colon)) value = BindingElementSyntax();
-            else if (key is IdentifierExpr identifier)
+            else if (!computed && property.Kind == TokenKind.Identifier && key is IdentifierExpr identifier)
             {
+                ValidateBinding(property);
                 var shorthand = new IdentifierBindingPattern(identifier.Name);
                 value = Match(TokenKind.Equal) ? new DefaultBindingPattern(shorthand, ExpressionWithIn(1)) : shorthand;
             }
@@ -386,22 +395,23 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         return new ObjectBindingPattern(properties, objectRest);
     }
 
+    private IdentifierBindingPattern BindingIdentifier()
+    {
+        var token = Need(TokenKind.Identifier);
+        ValidateBinding(token);
+        return new IdentifierBindingPattern(token.Text);
+    }
+
+    private BindingPattern BindingTarget() => Current.Kind is TokenKind.LeftBracket or TokenKind.LeftBrace
+        ? BindingPatternSyntax() : BindingIdentifier();
+
     private BindingPattern BindingElementSyntax()
     {
-        BindingPattern pattern;
-        if (Current.Kind is TokenKind.LeftBracket or TokenKind.LeftBrace) pattern = BindingPatternSyntax();
-        else pattern = new IdentifierBindingPattern(Need(TokenKind.Identifier).Text);
+        var pattern = BindingTarget();
         return Match(TokenKind.Equal) ? new DefaultBindingPattern(pattern, ExpressionWithIn(1)) : pattern;
     }
 
-    private static IEnumerable<string> PatternNames(BindingPattern? pattern) => pattern switch
-    {
-        IdentifierBindingPattern identifier => [identifier.Name],
-        DefaultBindingPattern fallback => PatternNames(fallback.Target),
-        ArrayBindingPattern array => array.Elements.SelectMany(PatternNames).Concat(PatternNames(array.Rest)),
-        ObjectBindingPattern obj => obj.Properties.SelectMany(property => PatternNames(property.Value)).Concat(PatternNames(obj.Rest)),
-        _ => []
-    };
+    private static IEnumerable<string> PatternNames(BindingPattern? pattern) => pattern?.BoundNames() ?? [];
 
     private List<Token> Parameters()
     {
@@ -425,8 +435,8 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
                 ? parameterIdentifier.Name : "__parameter" + parameters.Count;
             parameters.Add(new Token(TokenKind.Identifier, parameterName, patternStart.Offset, patternStart.Line, patternStart.Column));
             parameterPatterns.Add(pattern);
-            Match(TokenKind.Question);
-            parameterTypes.Add(typeScript && pattern is IdentifierBindingPattern && Match(TokenKind.Colon) ? ParseType() : null);
+            if (typeScript && !isRest) Match(TokenKind.Question);
+            parameterTypes.Add(typeScript && Match(TokenKind.Colon) ? ParseType() : null);
             Expr? defaultValue = null;
             if (!isRest && Match(TokenKind.Equal))
             {
@@ -504,6 +514,8 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
 
     private void ValidatePrivateNameReferences()
     {
+        if (_coverInitializers.Count != 0)
+            throw Error("Shorthand initializer requires a destructuring assignment", _coverInitializers.First());
         foreach (var scope in _privateNameScopes)
         foreach (var (name, token) in scope.References)
         {
@@ -670,8 +682,15 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         };
     }
 
-    private BlockStmt FunctionBody(Token? name, List<Token> parameters, bool isAsync = false, bool isGenerator = false, int? restParameterIndex = null, bool hasDefaultParameters = false)
+    private BlockStmt FunctionBody(Token? name, List<Token> parameters, bool isAsync = false, bool isGenerator = false, int? restParameterIndex = null, bool hasDefaultParameters = false, bool arrow = false)
     {
+        var patterns = _lastParameterPatterns;
+        if (!arrow && patterns.Any(pattern => pattern is not IdentifierBindingPattern))
+        {
+            hasDefaultParameters = true;
+            parameters = patterns.SelectMany((pattern, i) => PatternNames(pattern).Select(boundName =>
+                new Token(TokenKind.Identifier, boundName, parameters[i].Offset, parameters[i].Line, parameters[i].Column))).ToList();
+        }
         var outerAsync = _asyncFunction;
         var outerGenerator = _generatorFunction;
         _asyncFunction = isAsync;
@@ -691,7 +710,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             if (name.HasValue) ValidateBinding(name.Value);
             var lexicalNames = DirectDeclarations(body.Body)
                 .Where(declaration => declaration.Kind != TokenKind.Var)
-                .Select(declaration => declaration.Name)
+                .SelectMany(declaration => declaration.BoundNames())
                 .ToHashSet(StringComparer.Ordinal);
             HashSet<string> names = new(StringComparer.Ordinal);
             foreach (var parameter in parameters)
@@ -705,6 +724,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         }
         finally
         {
+            _lastParameterPatterns = patterns;
             _strict = outerStrict;
             _asyncFunction = outerAsync;
             _generatorFunction = outerGenerator;
@@ -786,28 +806,39 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
                 if (init is VarListStmt || init is VarStmt { Init: not null })
                     throw Error("Invalid for-in/of declaration", delimiter);
             }
-            else ValidateTarget(((ExprStmt)init).Expression, delimiter);
-            _ = Expression(delimiter.Kind == TokenKind.In ? 0 : 1);
+            else if (init is ExprStmt target)
+            {
+                if (target.Expression is ArrayExpr or ObjectExpr)
+                    init = target with { Expression = AssignmentPattern(target.Expression, delimiter) };
+                else ValidateTarget(target.Expression, delimiter);
+            }
+            var source = Expression(delimiter.Kind == TokenKind.In ? 0 : 1);
             Need(TokenKind.RightParen);
-            _ = LoopBody();
-            return new SyntaxOnlyStmt(delimiter.Kind == TokenKind.In ? "for-in" : "for-of");
+            var iterationBody = LoopBody();
+            ValidateLoopBindings(init, iterationBody);
+            return delimiter.Kind == TokenKind.In ? new ForInStmt(init, source, iterationBody) : new ForOfStmt(init, source, iterationBody);
         }
 
-        if (init is VarStmt { Kind: TokenKind.Const, Init: null })
-            throw Error("const declaration requires an initializer", Current);
+        foreach (var variable in DirectDeclarations([init]))
+            if (variable.Init is null && (variable.Kind == TokenKind.Const || variable.Pattern is not IdentifierBindingPattern))
+                throw Error("Loop declaration requires an initializer", Current);
         Need(TokenKind.Semicolon);
         var testExpression = Current.Kind == TokenKind.Semicolon ? null : Expression();
         Need(TokenKind.Semicolon);
         var updateExpression = Current.Kind == TokenKind.RightParen ? null : Expression();
         Need(TokenKind.RightParen);
         var body = LoopBody();
-        var forLoop = new ForStmt(init, testExpression, updateExpression, body);
+        ValidateLoopBindings(init, body);
+        return new ForStmt(init, testExpression, updateExpression, body);
+    }
+
+    private void ValidateLoopBindings(Stmt init, Stmt body)
+    {
         var lexical = DirectDeclarations([init]).Where(item => item.Kind != TokenKind.Var)
-            .Select(item => item.Name).ToHashSet(StringComparer.Ordinal);
+            .SelectMany(item => item.BoundNames()).ToHashSet(StringComparer.Ordinal);
         if (lexical.Count != 0)
             foreach (var (name, start) in VarDeclaredNames([body], includeFunctions: false))
                 if (lexical.Contains(name)) throw Error("Declaration conflicts with a loop binding", start);
-        return forLoop;
     }
 
     private ExprStmt ExpressionStatementWithoutSemicolon()
@@ -854,24 +885,31 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
     {
         var body = Block();
         string? catchName = null;
+        BindingPattern? catchPattern = null;
         BlockStmt? catchBody = null;
         if (Match(TokenKind.Catch))
         {
             if (Match(TokenKind.LeftParen))
             {
-                var binding = Need(TokenKind.Identifier);
-                ValidateBinding(binding);
-                catchName = binding.Text;
+                var binding = BindingTarget();
+                if (binding is IdentifierBindingPattern identifier) catchName = identifier.Name;
+                else catchPattern = binding;
                 Need(TokenKind.RightParen);
             }
             catchBody = Block();
-            if (catchName is not null)
-                foreach (var (name, start) in LexicalNames(catchBody.Body, functionsAreLexical: true))
-                    if (name == catchName) throw Error("Declaration conflicts with a catch binding", start);
+            HashSet<string> caught = new(StringComparer.Ordinal);
+            if (catchName is not null) caught.Add(catchName);
+            foreach (var name in PatternNames(catchPattern))
+                if (!caught.Add(name)) throw Error("Duplicate catch binding", catchBody.Span.Start);
+            foreach (var (name, start) in LexicalNames(catchBody.Body, functionsAreLexical: true))
+                if (caught.Contains(name)) throw Error("Declaration conflicts with a catch binding", start);
+            if (catchPattern is not null)
+                foreach (var (name, start) in VarDeclaredNames(catchBody.Body, includeFunctions: false))
+                    if (caught.Contains(name)) throw Error("Declaration conflicts with a catch binding", start);
         }
         var finallyBody = Match(TokenKind.Finally) ? Block() : null;
         if (catchBody is null && finallyBody is null) throw Error("Expected catch or finally", Current);
-        return new TryStmt(body, catchName, catchBody, finallyBody);
+        return new TryStmt(body, catchName, catchBody, finallyBody) { CatchPattern = catchPattern };
     }
 
     private Expr Expression(int minPrecedence = 0)
@@ -962,7 +1000,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             {
                 var right = Expression(1);
                 if (op.Kind == TokenKind.Equal && left is (ArrayExpr or ObjectExpr))
-                    left = new DestructuringAssignExpr(left, right);
+                    left = new DestructuringAssignExpr(AssignmentPattern(left, op), right);
                 else
                 {
                     ValidateTarget(left, op);
@@ -1028,9 +1066,9 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
 
     private YieldExpr ParseYieldExpression(Token token)
     {
-        var delegating = Match(TokenKind.Star);
+        var delegating = !LineBreak && Match(TokenKind.Star);
         Expr? value = null;
-        if (!LineBreak && Current.Kind is not (TokenKind.Semicolon or TokenKind.RightBrace or TokenKind.End or TokenKind.RightParen or TokenKind.RightBracket or TokenKind.Comma))
+        if (delegating || !LineBreak && Current.Kind is not (TokenKind.Semicolon or TokenKind.RightBrace or TokenKind.End or TokenKind.RightParen or TokenKind.RightBracket or TokenKind.Comma or TokenKind.Colon))
             value = Expression(1);
         return new YieldExpr(value, delegating) { Span = SpanFrom(token.Start) };
     }
@@ -1143,8 +1181,9 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             elements.Add(Match(TokenKind.Ellipsis) ? new SpreadExpr(ExpressionWithIn(1)) : ExpressionWithIn(1));
             if (!Match(TokenKind.Comma)) break;
         }
+        var trailingComma = Previous.Kind == TokenKind.Comma;
         Need(TokenKind.RightBracket);
-        return new ArrayExpr(elements);
+        return new ArrayExpr(elements) { TrailingComma = trailingComma };
     }
 
     private List<Expr> Arguments()
@@ -1228,7 +1267,8 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
                 if (kind == ObjectPropertyKind.Setter && restParameterIndex.HasValue)
                     throw Error("Setter cannot have a rest parameter", start);
                 var body = FunctionBody(null, parameters, isAsyncMethod, isGeneratorMethod, restParameterIndex, firstDefaultParameterIndex.HasValue);
-                if (parameters.Select(parameter => parameter.Text).Distinct(StringComparer.Ordinal).Count() != parameters.Count)
+                if (_lastParameterPatterns.All(pattern => pattern is IdentifierBindingPattern) &&
+                    parameters.Select(parameter => parameter.Text).Distinct(StringComparer.Ordinal).Count() != parameters.Count)
                     throw Error("Duplicate method parameters", key);
                 value = new FunctionExpr(parameters.Select(parameter => parameter.Text).ToList(), body)
                 {
@@ -1246,13 +1286,21 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
                 };
             }
             else if (!isAsyncMethod && kind == ObjectPropertyKind.Data && key.Kind == TokenKind.Identifier)
+            {
                 value = Identifier(key) with { Span = key.Span };
+                if (Match(TokenKind.Equal))
+                {
+                    _coverInitializers.Add(key.Start);
+                    value = new AssignExpr(value, ExpressionWithIn(1)) { Span = SpanFrom(key.Start) };
+                }
+            }
             else throw Error("Expected property initializer or method", Current);
             properties.Add(new ObjectProperty(name, value, kind));
             if (!Match(TokenKind.Comma)) break;
         }
+        var trailingComma = Previous.Kind == TokenKind.Comma;
         Need(TokenKind.RightBrace);
-        return new ObjectExpr(properties);
+        return new ObjectExpr(properties) { TrailingComma = trailingComma };
     }
 
     private FunctionExpr AsyncFunctionExpression()
@@ -1417,8 +1465,10 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         IfStmt conditional => [conditional.Then],
         WhileStmt loop => [loop.Body],
         DoWhileStmt loop => [loop.Body],
+        ForOfStmt loop => [loop.Init, loop.Body],
         ForStmt { Init: not null } loop => [loop.Init, loop.Body],
         ForStmt loop => [loop.Body],
+        ForInStmt loop => [loop.Init, loop.Body],
         SwitchStmt selection => selection.Cases.SelectMany(clause => clause.Body),
         TryStmt handling => new[] { handling.Body, handling.CatchBody, handling.FinallyBody }.OfType<Stmt>(),
         _ => []
@@ -1427,7 +1477,8 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
     private static IEnumerable<(string Name, SourcePosition Start)> VarDeclaredNames(IEnumerable<Stmt> statements, bool includeFunctions)
     {
         foreach (var declaration in DirectDeclarations(statements))
-            if (declaration.Kind == TokenKind.Var) yield return (declaration.Name, declaration.Span.Start);
+            if (declaration.Kind == TokenKind.Var)
+                foreach (var name in declaration.BoundNames()) yield return (name, declaration.Span.Start);
         foreach (var statement in statements)
         {
             if (includeFunctions && statement is FunctionStmt function)
@@ -1440,7 +1491,8 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
     private static IEnumerable<(string Name, SourcePosition Start)> LexicalNames(IEnumerable<Stmt> statements, bool functionsAreLexical)
     {
         foreach (var declaration in DirectDeclarations(statements))
-            if (declaration.Kind != TokenKind.Var) yield return (declaration.Name, declaration.Span.Start);
+            if (declaration.Kind != TokenKind.Var)
+                foreach (var name in declaration.BoundNames()) yield return (name, declaration.Span.Start);
         if (functionsAreLexical)
             foreach (var statement in statements)
                 if (statement is FunctionStmt function) yield return (function.Name, function.Span.Start);

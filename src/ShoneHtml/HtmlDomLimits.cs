@@ -19,9 +19,14 @@ internal sealed partial class HtmlScriptHost
 
     private void CheckInsert(INode parent, INode child, bool includeRoot = true)
     {
+        if (child is IShadowRoot) throw new JsException(Error("HierarchyRequestError", "Cannot insert a shadow root"));
+        var depth = 0;
+        for (INode? ancestor = parent; ancestor is not null; ancestor = ComposedParent(ancestor))
+        {
+            if (ReferenceEquals(child, ancestor)) throw new JsException(Error("HierarchyRequestError", "A child cannot contain its parent"));
+            depth++;
+        }
         if (BrowserOptions is not { } options) return;
-        var depth = 1;
-        for (var ancestor = parent.Parent; ancestor is not null; ancestor = ancestor.Parent) depth++;
         var allowance = options.MaximumDocumentDepth - depth;
         Measure(child, allowance, options.MaximumDocumentNodes, includeRoot && child.NodeType != NodeType.DocumentFragment);
     }
@@ -72,6 +77,7 @@ internal sealed partial class HtmlScriptHost
             if ((long)count + stack.Count + node.ChildNodes.Length + (template?.ChildNodes.Length ?? 0) > sizeLimit)
                 throw BudgetError("Page DOM size limit exceeded");
             foreach (var child in node.ChildNodes) stack.Push((child, depth));
+            if (node is IElement host && _shadowRoots.TryGetValue(host, out var shadow)) stack.Push((shadow, depth));
             if (template is not null)
                 foreach (var child in template.ChildNodes) stack.Push((child, depth));
         }
@@ -141,6 +147,7 @@ internal sealed partial class HtmlScriptHost
                 throw TypeError("Invalid document element replacement");
         }
 
+        var changes = CustomCandidates([element, .. replacements]);
         if (replacements.Length == 1)
         {
             if (!ReferenceEquals(replacements[0], element)) parent.ReplaceChild(replacements[0], element);
@@ -156,6 +163,7 @@ internal sealed partial class HtmlScriptHost
             if (ReferenceEquals(element.Parent, parent)) parent.ReplaceChild(fragment, element);
             else parent.InsertBefore(fragment, next);
         }
+        ReactToTreeChange(changes);
         MarkDomDirty(parent);
     }
 
@@ -172,7 +180,9 @@ internal sealed partial class HtmlScriptHost
         foreach (var child in new HtmlParser().ParseFragment(html, context).ToArray()) staging.AppendChild(child);
         CheckInsert(parent, staging);
         AccountNode(staging, includeRoot: false);
+        var changes = CustomCandidates(element, staging);
         parent.ReplaceChild(staging, element);
+        ReactToTreeChange(changes);
         MarkDomDirty(parent);
     }
 }

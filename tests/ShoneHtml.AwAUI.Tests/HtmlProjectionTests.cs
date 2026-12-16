@@ -110,6 +110,20 @@ public sealed class HtmlProjectionTests
     }
 
     [Fact]
+    public void KeepsSafeDeclarationsBesideResourceReferences()
+    {
+        using var page = HtmlPage.Parse("""
+            <style>@import 'other.css'; .mixed { color: teal; background: url('a;b.png'); padding: 7px; width: expression(x) }</style>
+            """);
+        var css = HtmlCssBridge.BuildCssText(page);
+        Assert.Contains("color: teal", css);
+        Assert.Contains("padding: 7px", css);
+        Assert.DoesNotContain("other.css", css);
+        Assert.DoesNotContain("a;b.png", css);
+        Assert.DoesNotContain("expression(x)", css);
+    }
+
+    [Fact]
     public void UsesAwAuiCssParserForFeatureQueries()
     {
         _ = HtmlCssBridge.BuildCssText(HtmlPage.Parse(""));

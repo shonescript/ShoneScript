@@ -54,10 +54,13 @@ public sealed partial class HtmlAwAUILayoutSurface
             _browser = new HtmlBrowser(new HtmlBrowserOptions
             {
                 ScriptMode = HtmlBrowserScriptMode.TrustedInProcess,
+                UserAgent = parent.Options.UserAgent,
+                MaximumPageResources = parent.Options.MaximumPageResources,
                 ScriptOptions = new HtmlPageOptions
                 {
                     ScriptEngine = parent.ScriptEngine,
                     MaximumLoopIterations = parent.Options.ScriptOptions.MaximumLoopIterations,
+                    MaximumExecutionSteps = parent.Options.ScriptOptions.MaximumExecutionSteps,
                     OnScriptError = parent.Options.ScriptOptions.OnScriptError
                 },
                 GetLayoutMetrics = () => new(Bounds.Width, Bounds.Height),

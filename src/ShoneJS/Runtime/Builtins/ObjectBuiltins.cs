@@ -7,15 +7,22 @@ namespace ShoneJs.Runtime.Builtins;
 
 public static class ObjectBuiltins
 {
-    public static JsObject Install(Action<string, JsValue> setGlobal, Func<JsObject?>? arrayPrototype = null)
+    public static JsObject Install(Action<string, JsValue> setGlobal, Func<JsObject?>? arrayPrototype = null) =>
+        Install(setGlobal, arrayPrototype, out _);
+
+    internal static JsObject Install(Action<string, JsValue> setGlobal, Func<JsObject?>? arrayPrototype, out JsObject symbolPrototype)
     {
         var realm = new ObjectBuiltinsRealm(arrayPrototype);
+        symbolPrototype = realm.SymbolPrototype;
         realm.Install(setGlobal);
         return realm.ObjectPrototype;
     }
 
-    internal static string ToPropertyKey(JsValue value) =>
-        AbstractOperations.ToPrimitive(value, preferString: true).ToJsString();
+    internal static string ToPropertyKey(JsValue value)
+    {
+        var key = AbstractOperations.ToPrimitive(value, preferString: true);
+        return ReferenceEquals(key.Data, JsSymbol.Iterator) ? JsSymbol.IteratorKey : key.ToJsString();
+    }
 
     private sealed class ObjectPrototypeObject : JsObject
     {
@@ -25,9 +32,11 @@ public static class ObjectBuiltins
     private sealed class ObjectBuiltinsRealm(Func<JsObject?>? arrayPrototype)
     {
         public JsObject ObjectPrototype { get; } = new ObjectPrototypeObject();
+        public JsObject SymbolPrototype { get; } = new();
 
         public void Install(Action<string, JsValue> setGlobal)
         {
+            SymbolPrototype.Prototype = ObjectPrototype;
             var constructor = new JsFunction(args =>
             {
                 var value = Argument(args, 0);
@@ -99,8 +108,8 @@ public static class ObjectBuiltins
             DefineMethod(constructor, "getOwnPropertyNames", 1, args => OwnKeys(ToObject(Argument(args, 0))));
             DefineMethod(constructor, "getOwnPropertySymbols", 1, args =>
             {
-                _ = ToObject(Argument(args, 0)).OwnPropertyKeys().ToArray();
-                return MakeArray([]);
+                var keys = ToObject(Argument(args, 0)).OwnPropertyKeys();
+                return MakeArray(keys.Where(key => key == JsSymbol.IteratorKey).Select(_ => JsValue.From(JsSymbol.Iterator)));
             });
             DefineMethod(constructor, "getPrototypeOf", 1, args => PrototypeValue(ToObject(Argument(args, 0))));
             DefineMethod(constructor, "is", 2, args => JsValue.From(AbstractOperations.SameValue(Argument(args, 0), Argument(args, 1))));
@@ -156,7 +165,7 @@ public static class ObjectBuiltins
             DefineMethod(reflect, "getPrototypeOf", 1, args => PrototypeValue(RequireObject(Argument(args, 0))));
             DefineMethod(reflect, "has", 2, args => JsValue.From(RequireObject(Argument(args, 0)).HasProperty(ToPropertyKey(Argument(args, 1)))));
             DefineMethod(reflect, "isExtensible", 1, args => JsValue.From(RequireObject(Argument(args, 0)).IsExtensible));
-            DefineMethod(reflect, "ownKeys", 1, args => OwnKeys(RequireObject(Argument(args, 0))));
+            DefineMethod(reflect, "ownKeys", 1, args => OwnKeys(RequireObject(Argument(args, 0)), includeSymbols: true));
             DefineMethod(reflect, "preventExtensions", 1, args => JsValue.From(RequireObject(Argument(args, 0)).PreventExtensions()));
             DefineMethod(reflect, "set", 3, args =>
             {
@@ -199,6 +208,7 @@ public static class ObjectBuiltins
             if (AbstractOperations.IsNullish(value))
                 throw JsException.TypeError("Cannot convert a nullish value to an object");
 
+            if (value.Data is JsSymbol symbol) return new SymbolObject(symbol) { Prototype = SymbolPrototype };
             var wrapper = new PrimitiveWrapper(value) { Prototype = ObjectPrototype };
             if (value.Data is string text)
             {
@@ -266,7 +276,7 @@ public static class ObjectBuiltins
             var result = new JsArray { Prototype = arrayPrototype?.Invoke() ?? ObjectPrototype };
             foreach (var key in source.OwnPropertyKeys())
             {
-                if (source.GetOwnProperty(key)?.Enumerable == true)
+                if (key != JsSymbol.IteratorKey && source.GetOwnProperty(key)?.Enumerable == true)
                     result.Add(select(source, key));
             }
             return JsValue.From(result);
@@ -280,7 +290,9 @@ public static class ObjectBuiltins
             return JsValue.From(result);
         }
 
-        private JsValue OwnKeys(JsObject obj) => MakeArray(obj.OwnPropertyKeys().Select(JsValue.From));
+        private JsValue OwnKeys(JsObject obj, bool includeSymbols = false) => MakeArray(obj.OwnPropertyKeys()
+            .Where(key => includeSymbols || key != JsSymbol.IteratorKey)
+            .Select(key => key == JsSymbol.IteratorKey ? JsValue.From(JsSymbol.Iterator) : JsValue.From(key)));
 
         private JsValue DefineProperties(JsObject target, JsValue propertiesValue)
         {

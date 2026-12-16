@@ -5,11 +5,31 @@ namespace ShoneHtml;
 
 internal sealed partial class HtmlScriptHost
 {
+    private readonly JsObject _textPrototype = new(), _commentPrototype = new();
+
     private void BindDomTree()
     {
         Constructor("Node", 0, _ => throw TypeError("Illegal constructor"), _nodePrototype);
         Constructor("Element", 0, _ => throw TypeError("Illegal constructor"), _elementPrototype);
-        Constructor("HTMLElement", 0, _ => throw TypeError("Illegal constructor"), _htmlElementPrototype);
+        Constructor("HTMLElement", 0, ConstructHtmlElement, _htmlElementPrototype);
+        var character = new JsObject { Prototype = _nodePrototype };
+        Constructor("CharacterData", 0, _ => throw TypeError("Illegal constructor"), character);
+        _textPrototype.Prototype = _commentPrototype.Prototype = character;
+        Constructor("Text", 0, a => Wrap(CreateText(a.Length == 0 ? "" : a[0].ToJsString())), _textPrototype);
+        Constructor("Comment", 0, a =>
+        {
+            var value = a.Length == 0 ? "" : a[0].ToJsString();
+            CheckDomText(value, "Comment");
+            return Wrap(AccountNode(_page.Document.CreateComment(value)));
+        }, _commentPrototype);
+        Accessor(character, "data", e => NullableString(Node(e).NodeValue), (e, v) =>
+        {
+            var value = v.Type == JsType.Null ? "" : v.ToJsString();
+            CheckDomText(value, "Character data");
+            Node(e).NodeValue = value;
+            MarkDomDirty(Node(e));
+        });
+        Accessor(character, "length", e => JsValue.From((double)(Node(e).NodeValue?.Length ?? 0)));
         Constructor("Document", 0, _ => throw TypeError("Illegal constructor"), _documentPrototype);
         Constructor("DocumentFragment", 0, _ => Wrap(AccountNode(_page.Document.CreateDocumentFragment())), _fragmentPrototype);
 
@@ -69,6 +89,7 @@ internal sealed partial class HtmlScriptHost
         }
         // Convert the arguments to a single node first, so moving an existing first child
         // does not change which nodes come after the inserted sequence.
+        var changes = CustomCandidates(children);
         var fragment = parent.Owner!.CreateDocumentFragment();
         foreach (var child in children)
         {
@@ -76,6 +97,7 @@ internal sealed partial class HtmlScriptHost
             fragment.AppendChild(child);
         }
         parent.InsertBefore(fragment, prepend ? parent.FirstChild : null);
+        ReactToTreeChange(changes);
         MarkDomDirty(parent);
         return JsValue.Undefined;
     }

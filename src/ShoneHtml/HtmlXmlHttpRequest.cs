@@ -42,10 +42,8 @@ internal sealed partial class HtmlScriptHost
             if (type is not ("" or "text")) throw TypeError("Only text XMLHttpRequest responses are supported");
             state.ResponseType = type;
         });
-        Accessor(prototype, "withCredentials", _ => JsValue.From(false), (_, value) =>
-        {
-            if (value.ToBoolean()) throw TypeError("Credentialed XMLHttpRequest is not supported");
-        });
+        Accessor(prototype, "withCredentials", e => JsValue.From(State(e).WithCredentials),
+            (e, value) => State(e).WithCredentials = value.ToBoolean());
         Method(prototype, "open", 2, (e, args) => { State(e).Open(args); return JsValue.Undefined; });
         Method(prototype, "setRequestHeader", 2, (e, args) =>
         {
@@ -70,6 +68,15 @@ internal sealed partial class HtmlScriptHost
         public ResponseObject? Response { get; private set; }
         public string Text => ReadyState >= 3 ? Response?.Text ?? "" : "";
         public string ResponseType = "";
+        public bool WithCredentials
+        {
+            get;
+            set
+            {
+                if (_sending || ReadyState > 1) throw InvalidState();
+                field = value;
+            }
+        }
 
         public static JsException InvalidState() => new(Error("InvalidStateError", "Invalid XMLHttpRequest state"));
         public RequestObject UnsentRequest() => ReadyState == 1 && !_sending ? _request! : throw InvalidState();
@@ -101,7 +108,7 @@ internal sealed partial class HtmlScriptHost
             _sending = true;
             Fire("loadstart");
             if (_request != request || !_sending) return;
-            try { host.StartFetch(request, value => Complete(request, AsResponse(value)), _ => Complete(request, null)); }
+            try { host.StartFetch(request, value => Complete(request, AsResponse(value)), _ => Complete(request, null), withCredentials: WithCredentials); }
             catch (JsException) { host.PostTask("XMLHttpRequest", () => Complete(request, null)); }
         }
 

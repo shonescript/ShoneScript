@@ -27,23 +27,14 @@ internal sealed partial class HtmlScriptHost
         Method(_nodePrototype, "compareDocumentPosition", 1, (e, a) =>
             JsValue.From((double)Node(e).CompareDocumentPosition(Node(Arg(a, 0)))));
         Method(_nodePrototype, "isSameNode", 1, (e, a) => JsValue.From(ReferenceEquals(Node(e), (Arg(a, 0).Data as NodeObject)?.Node)));
-        Method(_nodePrototype, "getRootNode", 0, (e, _) =>
-        {
-            var root = Node(e);
-            while (root.Parent is { } parent) root = parent;
-            return Wrap(root);
-        });
+        Method(_nodePrototype, "getRootNode", 0, (e, a) => Wrap(TreeRoot(Node(e),
+            Arg(a, 0).Data is JsObject options && options.Get("composed").ToBoolean())));
         Accessor(_nodePrototype, "firstChild", e => Wrap(Node(e).FirstChild));
         Accessor(_nodePrototype, "lastChild", e => Wrap(Node(e).LastChild));
         Accessor(_nodePrototype, "nextSibling", e => Wrap(Node(e).NextSibling));
         Accessor(_nodePrototype, "previousSibling", e => Wrap(Node(e).PreviousSibling));
         BindDomCollections();
-        Accessor(_nodePrototype, "isConnected", e =>
-        {
-            for (INode? node = Node(e); node is not null; node = node.Parent)
-                if (node is IDocument) return JsValue.From(true);
-            return JsValue.From(false);
-        });
+        Accessor(_nodePrototype, "isConnected", e => JsValue.From(TreeRoot(Node(e), true) is IDocument));
         Method(_nodePrototype, "contains", 1, (e, a) =>
         {
             if (Arg(a, 0).Type == JsType.Null) return JsValue.From(false);
@@ -57,7 +48,9 @@ internal sealed partial class HtmlScriptHost
             var child = Node(Arg(a, 0));
             CheckInsert(Node(e), child);
             var previous = child.Parent;
+            var changes = CustomCandidates(child);
             Node(e).InsertBefore(child, Arg(a, 1).Type is JsType.Null or JsType.Undefined ? null : Node(Arg(a, 1)));
+            ReactToTreeChange(changes);
             MarkDomDirty(previous);
             MarkDomDirty(Node(e));
             return Wrap(child);
@@ -68,7 +61,9 @@ internal sealed partial class HtmlScriptHost
             var child = Node(Arg(a, 0));
             CheckInsert(Node(e), child);
             var previous = child.Parent;
+            var changes = CustomCandidates(old, child);
             Node(e).ReplaceChild(child, old);
+            ReactToTreeChange(changes);
             MarkDomDirty(previous);
             MarkDomDirty(Node(e));
             return Wrap(old);
@@ -81,7 +76,9 @@ internal sealed partial class HtmlScriptHost
         Accessor(_elementPrototype, "previousElementSibling", e => Wrap(Element(e).PreviousElementSibling));
         Accessor(_elementPrototype, "innerHTML", e => JsValue.From(Element(e).InnerHtml), (e, v) =>
         {
+            var previous = CustomChildren(Element(e));
             SetInnerHtml(Element(e), v.Type == JsType.Null ? "" : v.ToJsString());
+            ReactToReplacement(Element(e), previous);
             MarkDomDirty(Element(e));
         });
         Accessor(_elementPrototype, "outerHTML", e => JsValue.From(Element(e).OuterHtml),
@@ -171,7 +168,7 @@ internal sealed partial class HtmlScriptHost
             return NodeList(() => matches);
         });
         Method(_documentPrototype, "createDocumentFragment", 0, (e, _) => Wrap(AccountNode(Document(e).CreateDocumentFragment())));
-        Method(_documentPrototype, "createElementNS", 2, (e, a) => Wrap(AccountNode(CreateNamespacedElement(Document(e), NamespaceUri(Arg(a, 0)), Arg(a, 1).ToJsString()))));
+        Method(_documentPrototype, "createElementNS", 2, (e, a) => WrapCreatedElement(AccountNode(CreateNamespacedElement(Document(e), NamespaceUri(Arg(a, 0)), Arg(a, 1).ToJsString()))));
         BindFormProperties();
         BindImage();
         BindScrollProperties(_elementPrototype, e => ScrollElementMetrics(Element(e)), (e, x, y) => SetElementScroll(Element(e), x, y));
@@ -303,32 +300,7 @@ internal sealed partial class HtmlScriptHost
 
     private ElementProperties Properties(IElement element) => _properties.GetValue(element, e =>
     {
-        var classes = NewObject();
-        Accessor(classes, "length", _ => JsValue.From((double)e.ClassList.Length));
-        Accessor(classes, "value", _ => JsValue.From(e.ClassName ?? ""), (_, v) => { e.ClassName = v.ToJsString(); MarkDomDirty(e); });
-        Method(classes, "item", 1, (_, a) => NullableString(e.ClassList.ElementAtOrDefault((int)Arg(a, 0).ToNumber())));
-        Method(classes, "contains", 1, (_, a) => JsValue.From(e.ClassList.Contains(Arg(a, 0).ToJsString())));
-        Method(classes, "add", 0, (_, a) => { e.ClassList.Add(a.Select(Token).ToArray()); MarkDomDirty(e); return JsValue.Undefined; });
-        Method(classes, "remove", 0, (_, a) => { e.ClassList.Remove(a.Select(Token).ToArray()); MarkDomDirty(e); return JsValue.Undefined; });
-        Method(classes, "toggle", 1, (_, a) =>
-        {
-            var token = Token(Arg(a, 0));
-            var present = a.Length > 1 ? a[1].ToBoolean() : !e.ClassList.Contains(token);
-            e.ClassList.Toggle(token, present);
-            MarkDomDirty(e);
-            return JsValue.From(present);
-        });
-        Method(classes, "replace", 2, (_, a) =>
-        {
-            var old = Token(Arg(a, 0));
-            var next = Token(Arg(a, 1));
-            if (!e.ClassList.Contains(old)) return JsValue.From(false);
-            var hasNext = e.ClassList.Contains(next);
-            if (old != next) e.ClassName = string.Join(' ', e.ClassList.SelectMany(token => token != old ? new[] { token } : hasNext ? [] : new[] { next }));
-            MarkDomDirty(e);
-            return JsValue.From(true);
-        });
-        Method(classes, "toString", 0, (_, _) => JsValue.From(e.ClassName ?? ""));
+        var classes = new DomTokens(e, "class") { Prototype = _tokenListPrototype };
         var dataset = new DatasetObject(this, e) { Prototype = _nodePrototype.Prototype };
         var style = new InlineStyleObject(this, e) { Prototype = _nodePrototype.Prototype };
         Accessor(style, "cssText", _ => JsValue.From(e.GetAttribute("style") ?? ""), (_, v) => SetStyle(e, v.ToJsString()));

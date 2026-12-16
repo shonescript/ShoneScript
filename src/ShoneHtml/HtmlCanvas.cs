@@ -272,7 +272,13 @@ internal sealed partial class HtmlScriptHost
         Method(_canvasPrototype, "getContext", 1, (e, a) =>
         {
             var element = CanvasElement(e);
-            if (Arg(a, 0).ToJsString() != "2d") return JsValue.Null;
+            var kind = Arg(a, 0).ToJsString();
+            if (!_page.WebGlRequested && kind is "webgl" or "webgl2" or "experimental-webgl")
+            {
+                _page.WebGlRequested = true;
+                _page.MarkDirty();
+            }
+            if (kind != "2d") return JsValue.Null;
             if (_canvasContexts.TryGetValue(element, out var existing)) return JsValue.From(existing);
             var options = Arg(a, 1).Data as JsObject;
             var readFrequently = options?.Get("willReadFrequently").ToBoolean() ?? false;

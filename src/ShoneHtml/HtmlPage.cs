@@ -16,6 +16,8 @@ public sealed class HtmlPageOptions
     public bool EnableScripts { get; init; } = true;
     /// <summary>ShoneJs only. V8 does not count loop iterations.</summary>
     public int MaximumLoopIterations { get; init; } = 1_000_000;
+    /// <summary>ShoneJs interpreter work per script or job checkpoint. Isolated pages retain the stricter worker ceiling.</summary>
+    public int MaximumExecutionSteps { get; init; } = 30_000_000;
     public Action<HtmlScriptError>? OnScriptError { get; init; }
 
     /// <summary>Optional host layout snapshot used by the minimal geometry APIs.</summary>
@@ -103,6 +105,8 @@ public sealed partial class HtmlPage : IDisposable
     }
 
     public string Title => Document.Title ?? "";
+    /// <summary>The page requested an unavailable WebGL context. The host can offer a system browser fallback.</summary>
+    public bool WebGlRequested { get; internal set; }
     public Uri? Address { get; internal set; }
     /// <summary>The live AngleSharp document. Read it only from the page owner thread.</summary>
     public IDocument Document { get; private set; }
@@ -153,7 +157,7 @@ public sealed partial class HtmlPage : IDisposable
         return new(x, y, width, height);
     }
 
-    /// <summary>Returns host computed style values with a safe inline-style fallback.</summary>
+    /// <summary>Returns host computed style values or cascaded declarations without a layout host.</summary>
     public IReadOnlyDictionary<string, string> GetComputedStyle(IElement element)
     {
         ArgumentNullException.ThrowIfNull(element);
@@ -168,16 +172,9 @@ public sealed partial class HtmlPage : IDisposable
             ["width"] = "auto",
             ["height"] = "auto"
         };
-        var css = element.GetAttribute("style") ?? "";
-        foreach (var declaration in css.Split(';', StringSplitOptions.RemoveEmptyEntries))
-        {
-            var colon = declaration.IndexOf(':');
-            if (colon <= 0) continue;
-            var name = declaration[..colon].Trim();
-            var value = declaration[(colon + 1)..].Trim();
-            if (name.Length != 0 && value.Length != 0) values[name] = value;
-        }
-        var rect = GetBoundingClientRectFallback(element, values, GetLayoutMetrics());
+        var metrics = GetLayoutMetrics();
+        CollectStyleValues(element, values, metrics);
+        var rect = GetBoundingClientRectFallback(element, values, metrics);
         if (values["width"] == "auto") values["width"] = Pixels(rect.Width);
         if (values["height"] == "auto") values["height"] = Pixels(rect.Height);
         return values;
@@ -227,6 +224,7 @@ public sealed partial class HtmlPage : IDisposable
         options ??= new HtmlPageOptions();
         if (!Enum.IsDefined(options.ScriptEngine)) throw new ArgumentOutOfRangeException(nameof(options.ScriptEngine));
         ArgumentOutOfRangeException.ThrowIfNegative(options.MaximumLoopIterations);
+        ArgumentOutOfRangeException.ThrowIfNegative(options.MaximumExecutionSteps);
         var page = new HtmlPage(new HtmlParser().ParseDocument(html), pageOptions: options);
         if (!options.EnableScripts) return page;
         try
@@ -585,6 +583,7 @@ public sealed partial class HtmlPage : IDisposable
         {
             ScriptEngine = Browser?.ScriptEngine ?? options.ScriptEngine,
             MaximumLoopIterations = options.MaximumLoopIterations,
+            MaximumExecutionSteps = options.MaximumExecutionSteps,
             OnScriptError = error =>
             {
                 Browser?.ReportScriptError(this, error);
@@ -806,7 +805,11 @@ public sealed partial class HtmlPage : IDisposable
         }
     }
 
-    internal void MarkDirty() => _dirty = true;
+    internal void MarkDirty()
+    {
+        _dirty = true;
+        _styleSourcesDirty = true;
+    }
 
     internal void PublishChanges()
     {

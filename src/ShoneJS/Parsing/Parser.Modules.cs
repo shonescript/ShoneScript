@@ -140,7 +140,8 @@ public sealed partial class Parser
             var declaration = Statement();
             body.Add(declaration);
             if (declaration is FunctionStmt functionDeclaration) entries.Add(new(functionDeclaration.Name, functionDeclaration.Name));
-            else foreach (var variable in DirectDeclarations([declaration])) entries.Add(new(variable.Name, variable.Name));
+            else foreach (var variable in DirectDeclarations([declaration]))
+                foreach (var name in variable.BoundNames()) entries.Add(new(name, name));
         }
 
         string Request()

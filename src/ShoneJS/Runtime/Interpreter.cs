@@ -66,7 +66,7 @@ public sealed partial class Interpreter
     internal Interpreter(bool enableBigFloat, bool isolateSymbolRegistry = false)
     {
         _env = _varEnv = _global;
-        _objectPrototype = Builtins.ObjectBuiltins.Install(SetGlobal, () => _arrayPrototype);
+        _objectPrototype = Builtins.ObjectBuiltins.Install(SetGlobal, () => _arrayPrototype, out var symbolPrototype);
         _globalObject.Prototype = _objectPrototype;
         _arrayPrototype = Builtins.ArrayBuiltins.Install(SetGlobal, _objectPrototype);
         Builtins.JsonBuiltins.Install(SetGlobal, _objectPrototype, _arrayPrototype);
@@ -85,7 +85,7 @@ public sealed partial class Interpreter
             Console.WriteLine(string.Join(" ", args.Select(x => x.ToJsString())));
             return JsValue.Undefined;
         })));
-        _primitives = new Builtins.PrimitiveBuiltins(SetGlobal, _objectPrototype, _arrayPrototype, _regularExpressions);
+        _primitives = new Builtins.PrimitiveBuiltins(SetGlobal, _objectPrototype, _arrayPrototype, _regularExpressions, symbolPrototype);
         SetGlobal("Boolean", JsValue.From(new JsFunction(args => JsValue.From(args.Length > 0 && args[0].ToBoolean()), 1)));
         var bigInt = new JsFunction(args => ToBigInt(args.Length == 0 ? JsValue.Undefined : args[0]), 1);
         bigInt.DefineOwnProperty("name", PropertyDescriptor.Data(JsValue.From("BigInt"), configurable: true));
@@ -97,10 +97,11 @@ public sealed partial class Interpreter
         }
         SetGlobal("BigInt", JsValue.From(bigInt));
         if (enableBigFloat) Builtins.BigFloatBuiltins.Install(SetGlobal, _objectPrototype);
-        InstallSymbol(isolateSymbolRegistry ? new(StringComparer.Ordinal) : SymbolRegistry);
+        InstallSymbol(isolateSymbolRegistry ? new(StringComparer.Ordinal) : SymbolRegistry, symbolPrototype);
         Builtins.WeakBuiltins.Install(SetGlobal, _objectPrototype, static symbol => symbol.RegistryKey is not null);
         Builtins.MapSetBuiltins.Install(SetGlobal, _objectPrototype);
         Builtins.CompatibilityBuiltins.Install(SetGlobal, _objectPrototype);
+        InstallIterators();
         Builtins.TypedArrayBuiltins.Install(SetGlobal, _objectPrototype);
         foreach (var name in new[] { "Error", "TypeError", "ReferenceError", "RangeError", "SyntaxError", "EvalError", "URIError" })
         {
@@ -117,10 +118,13 @@ public sealed partial class Interpreter
 
     private static readonly ConcurrentDictionary<string, JsSymbol> SymbolRegistry = new(StringComparer.Ordinal);
 
-    private void InstallSymbol(ConcurrentDictionary<string, JsSymbol> registry)
+    private void InstallSymbol(ConcurrentDictionary<string, JsSymbol> registry, JsObject prototype)
     {
         var symbol = new JsFunction(args => JsValue.From(new JsSymbol(args.Length == 0 || args[0].Type == JsType.Undefined
-            ? null : AbstractOperations.ToPrimitive(args[0], preferString: true).ToJsString())));
+            ? null : AbstractOperations.ToPrimitive(args[0], preferString: true).ToJsString()))) { Prototype = _objectPrototype };
+        symbol.DefineOwnProperty("name", PropertyDescriptor.Data(JsValue.From("Symbol"), configurable: true));
+        symbol.DefineOwnProperty("prototype", PropertyDescriptor.Data(JsValue.From(prototype)));
+        prototype.DefineOwnProperty("constructor", PropertyDescriptor.Data(JsValue.From(symbol), writable: true, configurable: true));
         AddMethod("for", args =>
         {
             var key = AbstractOperations.ToPrimitive(args.Length > 0 ? args[0] : JsValue.Undefined, preferString: true).ToJsString();
@@ -132,6 +136,7 @@ public sealed partial class Interpreter
                 throw JsException.TypeError("Symbol.keyFor requires a symbol");
             return input.RegistryKey is { } key ? JsValue.From(key) : JsValue.Undefined;
         });
+        symbol.DefineOwnProperty("iterator", PropertyDescriptor.Data(JsValue.From(JsSymbol.Iterator)));
         SetGlobal("Symbol", JsValue.From(symbol));
 
         void AddMethod(string name, Func<JsValue[], JsValue> call)
@@ -335,7 +340,9 @@ public sealed partial class Interpreter
                 WithStmt with => HoistedVariables([with.Body]),
                 WhileStmt loop => HoistedVariables([loop.Body]),
                 DoWhileStmt loop => HoistedVariables([loop.Body]),
+                ForOfStmt loop => HoistedVariables([loop.Init, loop.Body]),
                 ForStmt loop => HoistedVariables(loop.Init is null ? [loop.Body] : [loop.Init, loop.Body]),
+                ForInStmt loop => HoistedVariables([loop.Init, loop.Body]),
                 IfStmt branch => HoistedVariables(branch.Else is null ? [branch.Then] : [branch.Then, branch.Else]),
                 TryStmt attempt => HoistedVariables(new[] { attempt.Body, attempt.CatchBody, attempt.FinallyBody }.OfType<Stmt>()),
                 SwitchStmt selection => HoistedVariables(selection.Cases.SelectMany(clause => clause.Body)),
@@ -351,12 +358,13 @@ public sealed partial class Interpreter
         var functionDeclarations = statements.OfType<FunctionStmt>().ToArray();
         var enums = statements.OfType<EnumStmt>().ToArray();
         var classes = statements.OfType<ClassStmt>().ToArray();
-        var varNames = HoistedVariables(statements).Select(variable => variable.Name).ToHashSet(StringComparer.Ordinal);
+        var varNames = HoistedVariables(statements).SelectMany(variable => variable.BoundNames(ConsumeStep)).ToHashSet(StringComparer.Ordinal);
         var lexicalNames = new HashSet<string>(StringComparer.Ordinal);
         foreach (var variable in lexical)
+        foreach (var name in variable.BoundNames(ConsumeStep))
         {
-            if (!lexicalNames.Add(variable.Name) || scope.HasOwn(variable.Name) || varNames.Contains(variable.Name) || parameterScope?.HasOwn(variable.Name) == true)
-                throw new JsSyntaxException($"Identifier '{variable.Name}' has already been declared", variable.Span.Start.Line, variable.Span.Start.Column);
+            if (!lexicalNames.Add(name) || scope.HasOwn(name) || varNames.Contains(name) || parameterScope?.HasOwn(name) == true)
+                throw new JsSyntaxException($"Identifier '{name}' has already been declared", variable.Span.Start.Line, variable.Span.Start.Column);
         }
         foreach (var declaration in enums)
         {
@@ -379,7 +387,7 @@ public sealed partial class Interpreter
                 if (_varEnv.HasLexical(name)) throw new JsSyntaxException($"Identifier '{name}' has already been declared", 1, 1);
         }
 
-        foreach (var variable in lexical) scope.Create(variable.Name, variable.Kind == TokenKind.Let, lexical: true);
+        foreach (var variable in lexical) CreateLexicalBindings(scope, variable);
         foreach (var declaration in enums) scope.Create(declaration.Name, mutable: true, lexical: true);
         foreach (var declaration in classes) scope.Create(declaration.Name, mutable: false, lexical: true);
         if (functionScope)
@@ -442,6 +450,8 @@ public sealed partial class Interpreter
         WhileStmt loop => While(loop.Test, loop.Body),
         DoWhileStmt loop => While(loop.Test, loop.Body, runFirst: true),
         ForStmt loop => For(loop),
+        ForInStmt loop => ForIn(loop).GetResult(),
+        ForOfStmt loop => ForOf(loop, resumable: false).GetResult(),
         SwitchStmt selection => Switch(selection),
         LabelledStmt labelled => ExecuteLabelled(labelled),
         TryStmt attempt => Try(attempt),
@@ -466,6 +476,8 @@ public sealed partial class Interpreter
             WhileStmt loop => While(loop.Test, loop.Body, labels: labels),
             DoWhileStmt loop => While(loop.Test, loop.Body, runFirst: true, labels: labels),
             ForStmt loop => For(loop, labels),
+            ForInStmt loop => ForIn(loop, labels).GetResult(),
+            ForOfStmt loop => ForOf(loop, resumable: false, labels).GetResult(),
             SwitchStmt selection => Switch(selection, labels),
             _ => Exec(target)
         };
@@ -513,19 +525,14 @@ public sealed partial class Interpreter
 
     private Completion Declare(VarStmt variable)
     {
-        EnsureSupportedBindingPattern(variable.Pattern);
         return InitializeVariable(variable, variable.Init is null ? JsValue.Undefined : Eval(variable.Init));
-    }
-
-    private static void EnsureSupportedBindingPattern(BindingPattern? pattern)
-    {
-        if (pattern is not null and not IdentifierBindingPattern)
-            throw JsException.TypeError("Destructuring bindings are not supported by this runtime");
     }
 
     private Completion InitializeVariable(VarStmt variable, JsValue value)
     {
-        if (variable.Kind != TokenKind.Var) _env.Initialize(variable.Name, value);
+        if (variable.Pattern is not null and not IdentifierBindingPattern)
+            BindPattern(variable.Pattern, value, variable.Kind == TokenKind.Var).GetResult();
+        else if (variable.Kind != TokenKind.Var) _env.Initialize(variable.Name, value);
         else if (variable.Init is not null) WriteBinding(_varEnv, variable.Name, value);
         return Completion.Normal(JsValue.Undefined);
     }
@@ -592,7 +599,7 @@ public sealed partial class Interpreter
         if (lexical.Length > 0)
         {
             _env = new EnvironmentRecord(parent);
-            foreach (var variable in lexical) _env.Create(variable.Name, variable.Kind == TokenKind.Let, lexical: true);
+            foreach (var variable in lexical) CreateLexicalBindings(_env, variable);
         }
         return lexical;
     }
@@ -603,9 +610,10 @@ public sealed partial class Interpreter
         var current = _env;
         _env = new EnvironmentRecord(parent);
         foreach (var variable in lexical)
+        foreach (var name in variable.BoundNames(ConsumeStep))
         {
-            _env.Create(variable.Name, variable.Kind == TokenKind.Let, lexical: true);
-            _env.Initialize(variable.Name, current.Get(variable.Name));
+            _env.Create(name, variable.Kind == TokenKind.Let, lexical: true);
+            _env.Initialize(name, current.Get(name));
         }
     }
 
@@ -673,6 +681,11 @@ public sealed partial class Interpreter
         AttachErrorPrototype(error);
         _env = new EnvironmentRecord(_env);
         if (attempt.CatchName is not null) _env.Declare(attempt.CatchName, error.Value);
+        if (attempt.CatchPattern is { } pattern)
+        {
+            foreach (var name in pattern.BoundNames(ConsumeStep)) _env.Create(name, mutable: true, lexical: true);
+            BindPattern(pattern, error.Value).GetResult();
+        }
     }
 
     private static Completion FinishTry(Completion result, ExceptionDispatchInfo? pendingThrow, Completion final)
@@ -697,11 +710,13 @@ public sealed partial class Interpreter
         if (name is not null) closure = new EnvironmentRecord(closure);
         var strict = isClassMethod || _strict || body?.IsStrict == true;
         var constructible = !isAsync && !isGenerator && !isMethod && lexicalThis is null;
-        var hasParameterExpressions = restParameterIndex.HasValue || parameterDefaults?.Any(initializer => initializer is not null) == true;
+        var hasParameterExpressions = restParameterIndex.HasValue || parameterDefaults?.Any(initializer => initializer is not null) == true ||
+            parameterPatterns?.Any(pattern => pattern is ArrayBindingPattern or ObjectBindingPattern) == true;
         var module = _activeModule;
-        var function = new JsFunction((receiver, arguments) => RunGuarded(() =>
+        JsFunction? function = null;
+        function = new JsFunction((receiver, arguments) => RunGuarded(() =>
         {
-            if (isGenerator) throw JsException.TypeError("Generator execution is not supported by this runtime");
+            if (isGenerator && isAsync) throw JsException.TypeError("Async generators are not supported");
             ConsumeStep();
             if (_callDepth >= 512) throw new InvalidOperationException("Call depth limit exceeded");
             _callDepth++;
@@ -714,15 +729,14 @@ public sealed partial class Interpreter
             _this = lexicalThis ?? (!strict && AbstractOperations.IsNullish(receiver) ? JsValue.From(_globalObject) : receiver);
             try
             {
-                if (parameterPatterns is not null)
-                    foreach (var pattern in parameterPatterns) EnsureSupportedBindingPattern(pattern);
                 if (isAsync) return StartAsync(() => InvokeAsyncFunction(parameters, arguments, body, expressionBody, restParameterIndex, parameterDefaults,
-                    hasArgumentsBinding && hasParameterExpressions));
+                    hasArgumentsBinding && hasParameterExpressions, parameterPatterns));
                 var parameterScope = _env;
                 BindParameters(parameters, arguments, restParameterIndex, parameterDefaults,
-                    hasArgumentsBinding && hasParameterExpressions);
+                    hasArgumentsBinding && (hasParameterExpressions || isGenerator), parameterPatterns);
                 if (expressionBody is not null) return Eval(expressionBody);
                 PrepareScope(body!.Body, _env, functionScope: true, parameterScope: parameterScope);
+                if (isGenerator) return CreateGenerator(body, function!);
                 return FunctionCompletionValue(ExecuteList(body.Body));
             }
             finally
@@ -735,6 +749,11 @@ public sealed partial class Interpreter
             DefaultConstructionPrototype = constructible ? _objectPrototype : null
         };
         function.Prototype = _objectPrototype;
+        if (isGenerator)
+        {
+            var prototype = new JsObject { Prototype = _generatorPrototype };
+            function.DefineOwnProperty("prototype", PropertyDescriptor.Data(JsValue.From(prototype), writable: true));
+        }
         if (constructible)
         {
             var prototype = new JsObject { Prototype = _objectPrototype };
@@ -751,17 +770,27 @@ public sealed partial class Interpreter
     }
 
     private void BindParameters(List<string> parameters, JsValue[] arguments, int? restParameterIndex,
-        IReadOnlyList<Expr?>? defaults = null, bool hasArgumentsBinding = true)
+        IReadOnlyList<Expr?>? defaults = null, bool hasArgumentsBinding = true, IReadOnlyList<BindingPattern?>? parameterPatterns = null)
     {
+        BindingPattern? PatternAt(int i) => parameterPatterns is not null && i < parameterPatterns.Count ? parameterPatterns[i] : null;
         var parameterEnvironment = _env;
-        foreach (var parameter in parameters)
-            if (!parameterEnvironment.HasOwn(parameter)) parameterEnvironment.Create(parameter, mutable: true, lexical: false);
-        if (hasArgumentsBinding && !parameters.Contains("arguments", StringComparer.Ordinal))
+        for (var i = 0; i < parameters.Count; i++)
+        {
+            ConsumeStep();
+            var names = PatternAt(i)?.BoundNames(ConsumeStep) ?? [parameters[i]];
+            foreach (var parameter in names)
+                if (!parameterEnvironment.HasOwn(parameter)) parameterEnvironment.Create(parameter, mutable: true, lexical: false);
+        }
+        if (hasArgumentsBinding && !parameterEnvironment.HasOwn("arguments"))
         {
             var argumentsObject = new JsObject { Prototype = _objectPrototype };
             for (var index = 0; index < arguments.Length; index++)
+            {
+                ConsumeStep();
                 argumentsObject.DefineOwnProperty(index.ToString(System.Globalization.CultureInfo.InvariantCulture), PropertyDescriptor.Data(arguments[index]));
+            }
             argumentsObject.DefineOwnProperty("length", PropertyDescriptor.Data(JsValue.From((double)arguments.Length)));
+            argumentsObject.DefineOwnProperty(JsSymbol.IteratorKey, PropertyDescriptor.Data(_arrayValues, writable: true, configurable: true));
             parameterEnvironment.Create("arguments", mutable: true, lexical: false);
             parameterEnvironment.Initialize("arguments", JsValue.From(argumentsObject));
         }
@@ -781,7 +810,8 @@ public sealed partial class Interpreter
                 }
                 value = JsValue.From(rest);
             }
-            parameterEnvironment.Initialize(parameters[i], value);
+            if (PatternAt(i) is { } pattern and not IdentifierBindingPattern) BindPattern(pattern, value).GetResult();
+            else parameterEnvironment.Initialize(parameters[i], value);
         }
         _env = new EnvironmentRecord(_varEnv);
     }

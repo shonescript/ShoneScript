@@ -18,7 +18,8 @@ public static class CompatibilityBuiltins
         DefineMethod(iterator, "from", 1, (_, _) => JsValue.From(new JsArray()));
 
         var intl = new JsObject { Prototype = objectPrototype };
-        foreach (var name in new[] { "DateTimeFormat", "NumberFormat", "PluralRules", "RelativeTimeFormat", "ListFormat", "DisplayNames", "Locale", "Segmenter", "DurationFormat" })
+        DefineOwn(intl, "NumberFormat", JsValue.From(NumberFormatObject.CreateConstructor(objectPrototype)));
+        foreach (var name in new[] { "DateTimeFormat", "PluralRules", "RelativeTimeFormat", "ListFormat", "DisplayNames", "Locale", "Segmenter", "DurationFormat" })
             DefineOwn(intl, name, JsValue.From(CreateConstructor(name, objectPrototype)));
         setGlobal("Intl", JsValue.From(intl));
 

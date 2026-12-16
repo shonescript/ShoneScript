@@ -7,13 +7,28 @@ using System.Text;
 
 namespace ShoneJs.Runtime.Builtins;
 
+internal sealed class SymbolObject(JsSymbol value) : JsObject
+{
+    public JsSymbol Value { get; } = value;
+    public override string HostObjectTag => "Symbol";
+}
+
 internal sealed class PrimitiveBuiltins
 {
+    private readonly JsObject _symbolPrototype;
     private readonly JsObject _numberPrototype;
     private readonly JsObject _stringPrototype;
 
-    internal PrimitiveBuiltins(Action<string, JsValue> setGlobal, JsObject objectPrototype, JsArray arrayPrototype, RegExpBuiltins regex)
+    internal PrimitiveBuiltins(Action<string, JsValue> setGlobal, JsObject objectPrototype, JsArray arrayPrototype, RegExpBuiltins regex,
+        JsObject symbolPrototype)
     {
+        _symbolPrototype = symbolPrototype;
+        InstallMethod(symbolPrototype, "toString", 0, (receiver, _) => JsValue.From(RequireSymbol(receiver).ToString()));
+        InstallMethod(symbolPrototype, "valueOf", 0, (receiver, _) => JsValue.From(RequireSymbol(receiver)));
+        var description = CreateFunction("get description", 0, (receiver, _) =>
+            RequireSymbol(receiver).Description is { } text ? JsValue.From(text) : JsValue.Undefined);
+        symbolPrototype.DefineOwnProperty("description", PropertyDescriptor.Accessor(get: JsValue.From(description), configurable: true));
+
         _numberPrototype = new NumberObject(0, objectPrototype);
         InstallConstructor("Number", 1, _numberPrototype, (_, args) => JsValue.From(ConvertNumber(args)),
             args => JsValue.From(new NumberObject(ConvertNumber(args), _numberPrototype)));
@@ -86,6 +101,7 @@ internal sealed class PrimitiveBuiltins
         if (value.Data is JsObject obj) return obj;
         if (AbstractOperations.IsNullish(value)) throw JsException.TypeError("Cannot convert null or undefined to object");
         if (value.Type == JsType.Number) return new NumberObject(value.ToNumber(), _numberPrototype);
+        if (value.Data is JsSymbol symbol) return new SymbolObject(symbol) { Prototype = _symbolPrototype };
         var prototype = value.Type == JsType.String ? _stringPrototype : objectPrototype;
         var boxed = new JsObject { Prototype = prototype };
         if (value.Data is string text)
@@ -101,6 +117,7 @@ internal sealed class PrimitiveBuiltins
     internal JsValue GetProperty(JsValue receiver, string key)
     {
         if (receiver.Type == JsType.Number) return _numberPrototype.Get(key, receiver);
+        if (receiver.Type == JsType.Symbol) return _symbolPrototype.Get(key, receiver);
         if (receiver.Data is not string text) return JsValue.Undefined;
         if (key == "length") return JsValue.From((double)text.Length);
         if (uint.TryParse(key, NumberStyles.None, CultureInfo.InvariantCulture, out var index) && index < text.Length
@@ -108,6 +125,13 @@ internal sealed class PrimitiveBuiltins
             return JsValue.From(text[(int)index].ToString());
         return _stringPrototype.Get(key, receiver);
     }
+
+    private static JsSymbol RequireSymbol(JsValue receiver) => receiver.Data switch
+    {
+        JsSymbol symbol => symbol,
+        SymbolObject wrapper => wrapper.Value,
+        _ => throw JsException.TypeError("Symbol method requires a Symbol receiver")
+    };
 
     private static string RequireStringReceiver(JsValue receiver, string method)
     {

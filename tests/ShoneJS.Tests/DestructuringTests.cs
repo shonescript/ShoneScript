@@ -42,10 +42,16 @@ public sealed class DestructuringTests
     }
 
     [Theory]
-    [InlineData("let [a] = [1]")]
-    [InlineData("var x, {a: b = 2} = source")]
-    [InlineData("const {x, ...rest} = source")]
-    public void ThrowsCatchableErrorInsteadOfSilentlyIgnoringDestructuringDeclarations(string source) =>
+    [InlineData("let [a] = [1]; a", 1)]
+    [InlineData("var x, {a: b = 2} = {}; b", 2)]
+    [InlineData("const {x, ...rest} = {x: 1, y: 3}; x + rest.y", 4)]
+    public void ExecutesDestructuringDeclarations(string source, double expected) =>
+        Assert.Equal(expected, new JsEngine().Evaluate(source).ToNumber());
+
+    [Theory]
+    [InlineData("let [a] = null")]
+    [InlineData("const {x} = undefined")]
+    public void ThrowsCatchableErrorForNullishValues(string source) =>
         Assert.Equal("TypeError", Assert.Throws<JsException>(() => new JsEngine().Evaluate(source)).ErrorName);
 
     [Theory]
@@ -58,6 +64,6 @@ public sealed class DestructuringTests
     [Theory]
     [InlineData("const f = ([x]) => x; f([1])")]
     [InlineData("function f({x}) { return x; } f({x: 1})")]
-    public void ThrowsCatchableErrorWhenInvokingDestructuringParameters(string source) =>
-        Assert.Equal("TypeError", Assert.Throws<JsException>(() => new JsEngine().Evaluate(source)).ErrorName);
+    public void InvokesDestructuringParameters(string source) =>
+        Assert.Equal(1d, new JsEngine().Evaluate(source).ToNumber());
 }

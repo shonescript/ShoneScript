@@ -283,7 +283,9 @@ public sealed class WebBrowser : Component
     private void OnBrowserChanged()
     {
         if (_useSystemKernel.Peek()) return;
-        _status.Value = $"{_browser.ScriptEngine}：{(_browser.Status is { Length: > 0 } status ? status : "Ready")}";
+        var hint = !_browser.IsLoading && _browser.Page?.WebGlRequested == true
+            ? " · 轻量引擎不支持 WebGL，如显示异常请切换系统引擎" : "";
+        _status.Value = $"{_browser.ScriptEngine}：{(_browser.Status is { Length: > 0 } status ? status : "Ready")}{hint}";
         if (_browser.Address is { } address) _address.Value = address.AbsoluteUri;
     }
 

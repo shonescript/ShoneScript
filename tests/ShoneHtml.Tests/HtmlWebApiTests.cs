@@ -275,8 +275,10 @@ public sealed class HtmlWebApiTests
         Assert.Empty(errors);
     }
 
-    [Fact]
-    public async Task TrustedEnvironmentReportsHostMetricsAndOnlyRenderedCssCapabilities()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("TestBrowser/2.0 (desktop)")]
+    public async Task TrustedEnvironmentReportsHostMetricsAndOnlyRenderedCssCapabilities(string? agent)
     {
         string? requestUserAgent = null;
         await using var server = new BrowserHttpFixture(request =>
@@ -297,12 +299,14 @@ public sealed class HtmlWebApiTests
         using var browser = new HtmlBrowser(new HtmlBrowserOptions
         {
             EnableTrustedScripts = true,
+            UserAgent = agent ?? new HtmlBrowserOptions().UserAgent,
             GetDisplayMetrics = () => new(1440, 960, 1.5),
             ScriptOptions = new() { OnScriptError = errors.Enqueue }
         });
         await browser.NavigateAsync(server.Root).WaitAsync(TimeSpan.FromSeconds(8));
         Assert.Empty(errors);
-        Assert.StartsWith("ShoneHtml/", requestUserAgent);
+        if (agent is null) Assert.StartsWith("Mozilla/5.0", requestUserAgent);
+        else Assert.Equal(agent, requestUserAgent);
         Assert.Equal(requestUserAgent, browser.Page!.Document.Body!.GetAttribute("data-agent"));
         Assert.Equal($"{HtmlBrowser.Platform}|1440|960|1.5", browser.Page.Title);
         Assert.Equal("true|true|true|true|false|false|false|false|false|false",

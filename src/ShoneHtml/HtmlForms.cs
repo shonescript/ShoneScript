@@ -76,8 +76,8 @@ internal static class HtmlForms
             new(new UriBuilder(address!) { Query = data }.Uri, HttpMethod.Get, null, data);
     }
 
-    private static IEnumerable<IElement> Controls(IElement form) =>
-        form.Owner!.QuerySelectorAll("input, button, select, textarea")
+    internal static IEnumerable<IElement> Controls(IElement form) =>
+        (form.IsConnected() ? (IParentNode)form.Owner! : form).QuerySelectorAll("input, button, select, textarea")
             .Where(control => ReferenceEquals(FormOwner(control), form));
 
     private static IEnumerable<KeyValuePair<string, string>> Entries(IElement form, IElement? submitter)

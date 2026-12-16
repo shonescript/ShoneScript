@@ -9,8 +9,8 @@ using ShoneJs.Parsing;
 
 namespace ShoneJs.Runtime;
 
-// A single-consumer awaitable with inline continuations. Only a JS Promise reaction can
-// suspend these operations; no CLR scheduler or SynchronizationContext owns engine work.
+// A single-consumer awaitable with inline continuations. JS promise reactions and generator
+// resumes drive these operations; no CLR scheduler or SynchronizationContext owns engine work.
 [AsyncMethodBuilder(typeof(JsOperationBuilder<>))]
 internal sealed class JsOperation<T> : ICriticalNotifyCompletion
 {
@@ -108,10 +108,10 @@ public sealed partial class Interpreter
     }
 
     private async JsOperation<JsValue> InvokeAsyncFunction(List<string> parameters, JsValue[] args, BlockStmt? body, Expr? expression,
-        int? restParameterIndex, IReadOnlyList<Expr?>? parameterDefaults, bool hasArgumentsBinding)
+        int? restParameterIndex, IReadOnlyList<Expr?>? parameterDefaults, bool hasArgumentsBinding, IReadOnlyList<BindingPattern?>? parameterPatterns)
     {
         var parameterScope = _env;
-        BindParameters(parameters, args, restParameterIndex, parameterDefaults, hasArgumentsBinding);
+        BindParameters(parameters, args, restParameterIndex, parameterDefaults, hasArgumentsBinding, parameterPatterns);
         if (expression is not null) return await EvalAsync(expression);
         PrepareScope(body!.Body, _env, functionScope: true, parameterScope: parameterScope);
         return FunctionCompletionValue(await ExecListAsync(body.Body));
@@ -151,8 +151,12 @@ public sealed partial class Interpreter
                 finally { _env = previous; }
             }
             case VarStmt variable:
-                EnsureSupportedBindingPattern(variable.Pattern);
-                return InitializeVariable(variable, variable.Init is null ? JsValue.Undefined : await EvalAsync(variable.Init));
+            {
+                var value = variable.Init is null ? JsValue.Undefined : await EvalAsync(variable.Init);
+                if (variable.Pattern is null or IdentifierBindingPattern) return InitializeVariable(variable, value);
+                await BindPattern(variable.Pattern, value, variable.Kind == TokenKind.Var, async: true);
+                return Completion.Normal(JsValue.Undefined);
+            }
             case VarListStmt list: return await ExecListAsync(list.Declarations);
             case ExprStmt expression: return Completion.Normal(await EvalAsync(expression.Expression));
             case IfStmt branch:
@@ -164,6 +168,8 @@ public sealed partial class Interpreter
             case WhileStmt loop: return await LoopAsync(loop.Test, loop.Body, false);
             case DoWhileStmt loop: return await LoopAsync(loop.Test, loop.Body, true);
             case ForStmt loop: return await ForAsync(loop);
+            case ForInStmt loop: return await ForIn(loop, async: true);
+            case ForOfStmt loop: return await ForOf(loop, resumable: true);
             case SwitchStmt selection: return await SwitchAsync(selection);
             case LabelledStmt labelled: return await ExecuteLabelledAsync(labelled);
             case TryStmt attempt: return await TryAsync(attempt);
@@ -185,6 +191,8 @@ public sealed partial class Interpreter
             WhileStmt loop => await LoopAsync(loop.Test, loop.Body, false, labels),
             DoWhileStmt loop => await LoopAsync(loop.Test, loop.Body, true, labels),
             ForStmt loop => await ForAsync(loop, labels),
+            ForInStmt loop => await ForIn(loop, labels, async: true),
+            ForOfStmt loop => await ForOf(loop, resumable: true, labels),
             SwitchStmt selection => await SwitchAsync(selection, labels),
             _ => await ExecAsync(target)
         };
@@ -294,6 +302,10 @@ public sealed partial class Interpreter
         {
             pendingThrow = ExceptionDispatchInfo.Capture(error);
         }
+        catch (GeneratorReturn returned)
+        {
+            result = Completion.Return(returned.Value);
+        }
 
         return attempt.FinallyBody is null ? result
             : FinishTry(result, pendingThrow, await ExecAsync(attempt.FinallyBody));
@@ -304,8 +316,15 @@ public sealed partial class Interpreter
         ConsumeStep();
         switch (expression)
         {
+            case YieldExpr yielded:
+            {
+                var value = yielded.Value is null ? JsValue.Undefined : await EvalAsync(yielded.Value);
+                return yielded.IsDelegating ? await DelegateYield(value) : await SuspendYield(IteratorResult(value, false));
+            }
             case AwaitExpr awaitExpr: return await Suspend(await EvalAsync(awaitExpr.Operand));
             case MemberExpr or OptionalChainExpr: return (await ResolveAsync(expression)).Read();
+            case DestructuringAssignExpr assignment:
+                return await BindPattern(AssignmentBinding(assignment.Pattern), await EvalAsync(assignment.Value), async: true);
             case AssignExpr assignment:
             {
                 var reference = await ResolveAsync(assignment.Target);
@@ -345,7 +364,7 @@ public sealed partial class Interpreter
             case CallExpr call:
             {
                 var reference = IsReference(call.Target) ? await ResolveAsync(call.Target) : ValueReference(await EvalAsync(call.Target));
-                return await InvokeAsync(reference.Read(), reference.Receiver, call.Arguments);
+                return await InvokeAsync(reference.Read(), reference.Receiver, call.Arguments, call.Target);
             }
             case NewExpr construct:
             {
@@ -369,6 +388,7 @@ public sealed partial class Interpreter
                 {
                     ConsumeStep();
                     if (item is ArrayHoleExpr) obj.Set("length", JsValue.From(obj.ArrayLength + 1d));
+                    else if (item is SpreadExpr spread) ConsumeIterable(await EvalAsync(spread.Value), obj.Add);
                     else obj.Add(await EvalAsync(item));
                 }
                 return JsValue.From(obj);
@@ -415,7 +435,7 @@ public sealed partial class Interpreter
             current = segment switch
             {
                 ChainMember property => MemberReference(value, await EvalAsync(property.Key)),
-                ChainCall call => ValueReference(await InvokeAsync(value, current.Receiver, call.Arguments)),
+                ChainCall call => ValueReference(await InvokeAsync(value, current.Receiver, call.Arguments, chain)),
                 _ => throw new NotSupportedException()
             };
         }
@@ -424,15 +444,20 @@ public sealed partial class Interpreter
 
     private async JsOperation<JsValue[]> ArgumentsAsync(List<Expr> arguments)
     {
-        var values = new JsValue[arguments.Count];
-        for (var i = 0; i < arguments.Count; i++) values[i] = await EvalAsync(arguments[i]);
-        return values;
+        if (arguments.Count == 0) return [];
+        var values = new List<JsValue>(arguments.Count);
+        foreach (var argument in arguments)
+        {
+            if (argument is SpreadExpr spread) ConsumeIterable(await EvalAsync(spread.Value), values.Add);
+            else values.Add(await EvalAsync(argument));
+        }
+        return values.ToArray();
     }
 
-    private async JsOperation<JsValue> InvokeAsync(JsValue value, JsValue receiver, List<Expr> args)
+    private async JsOperation<JsValue> InvokeAsync(JsValue value, JsValue receiver, List<Expr> args, Expr target)
     {
         var arguments = await ArgumentsAsync(args);
-        if (value.Data is not JsFunction function) throw JsException.TypeError("Value is not callable");
+        if (value.Data is not JsFunction function) throw NotCallable(target, value);
         return function.Call(receiver, arguments);
     }
 }

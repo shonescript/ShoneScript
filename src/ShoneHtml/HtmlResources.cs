@@ -23,7 +23,7 @@ internal sealed partial class HtmlResources : IDisposable
             ConnectTimeout = options.RequestTimeout,
             PooledConnectionLifetime = TimeSpan.FromMinutes(5)
         }) { Timeout = Timeout.InfiniteTimeSpan };
-        _client.DefaultRequestHeaders.UserAgent.ParseAdd(HtmlBrowser.UserAgent);
+        _client.DefaultRequestHeaders.UserAgent.ParseAdd(options.UserAgent);
         _client.DefaultRequestHeaders.Accept.ParseAdd("text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8");
         _client.DefaultRequestHeaders.AcceptLanguage.ParseAdd("zh-CN,zh;q=0.9,en;q=0.8");
     }
@@ -41,7 +41,7 @@ internal sealed partial class HtmlResources : IDisposable
     public async Task<HtmlResource> LoadAsync(Uri address, CancellationToken cancellationToken,
         HttpMethod? method = null, byte[]? body = null, string? contentType = null,
         IReadOnlyDictionary<string, string>? headers = null, Func<Uri, Uri, bool>? allowRedirect = null,
-        string? encodedFormQuery = null)
+        string? encodedFormQuery = null, CookieContainer? xhrCookies = null)
     {
         if (!IsHttpAddress(address))
             throw new HttpRequestException("Only HTTP(S) addresses without user information are supported.");
@@ -75,6 +75,9 @@ internal sealed partial class HtmlResources : IDisposable
                     }
                 }
 
+                // Recompute for the actual path on every hop. Credentialed XHR never follows redirects.
+                if (xhrCookies?.GetCookieHeader(address) is { Length: > 0 } cookies)
+                    request.Headers.Add("Cookie", cookies);
                 using var response = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token)
                     .ConfigureAwait(false);
                 if (IsRedirect(response.StatusCode) && response.Headers.Location is { } location)
@@ -109,7 +112,11 @@ internal sealed partial class HtmlResources : IDisposable
                 foreach (var header in response.Headers.Concat(response.Content.Headers))
                     responseHeaders[header.Key] = string.Join(", ", header.Value);
                 return new HtmlResource(address, response.StatusCode, bytes,
-                    response.Content.Headers.ContentType?.ToString(), responseHeaders, redirects > 0);
+                    response.Content.Headers.ContentType?.ToString(), responseHeaders, redirects > 0)
+                {
+                    CookieFields = xhrCookies is not null && response.Headers.TryGetValues("Set-Cookie", out var fields)
+                        ? fields.ToArray() : []
+                };
             }
         }
         catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
@@ -150,6 +157,7 @@ internal sealed partial class HtmlResources : IDisposable
 internal sealed partial record HtmlResource(Uri Address, HttpStatusCode Status, byte[] Bytes, string? ContentType,
     IReadOnlyDictionary<string, string> Headers, bool Redirected)
 {
+    internal string[] CookieFields { get; init; } = [];
     public bool IsSuccess => (int)Status is >= 200 and < 300;
 
     public string DecodeText(bool html = false)

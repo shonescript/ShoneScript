@@ -1,0 +1,148 @@
+using AwAUI;
+using AwAUI.Graphics;
+using AwAUI.Render;
+using AwAUI.Text.Testing;
+using AwAUI.UI;
+
+namespace ShoneHtml.AwAUI.Tests;
+
+public sealed class InlineSvgTests
+{
+    [Theory]
+    [InlineData("width='24' height='12'", 24, 12)]
+    [InlineData("width='1.5em' viewBox='0,0,20,10'", 24, 12)]
+    [InlineData("viewBox='0 0 16 16' style='height:32px'", 32, 32)]
+    [InlineData("width='18' height='20' style='width:40px'", 40, 20)]
+    [InlineData("width='50%' viewBox='0 0 4 1'", 120, 30)]
+    [InlineData("width='60px'", 60, 150)]
+    [InlineData("", 300, 150)]
+    public void ReplacedBoxOwnsLayoutAndHitTesting(string attributes, int width, int height)
+    {
+        using var view = new View($"<svg id='icon' {attributes}><title>hidden title</title><rect width='5' height='5'/></svg>");
+        var icon = view.Page.Document.GetElementById("icon")!;
+        var items = view.Surface.LastLayout!.Items;
+        var item = Assert.Single(items, item => item.Element == icon);
+        Assert.Equal(width, item.ImageBounds!.Value.Width);
+        Assert.Equal(height, item.ImageBounds.Value.Height);
+        Assert.DoesNotContain(items, item => item.Text is not null || item.Element.LocalName is "rect" or "title");
+        Assert.Same(icon, view.Surface.HitTest((float)item.Bounds.X + 2, (float)item.Bounds.Y + 2));
+    }
+
+    [Fact]
+    public void CurrentColorPathPaintsAtContentOriginAndReusesListWhileScrolling()
+    {
+        using var view = new View("""
+            <div style='height:12px;color:#e03020'><svg id='icon' style='margin-left:10px;padding:4px;width:40px;height:20px' viewBox='0 0 10 10'>
+              <path d='M0 0H10V10H0Z' fill='currentColor'/>
+            </svg></div><div style='height:400px'></div>
+            """);
+        Assert.Equal("E03020FF", view.Pixel(30, 20));
+        Assert.Equal("FFFFFFFF", view.Pixel(18, 12)); // default preserveAspectRatio centers the square
+        var list = view.PathList();
+        view.Surface.SetScrollOffset(0, 10);
+        view.Render();
+        Assert.Equal("E03020FF", view.Pixel(30, 4));
+        Assert.Equal("FFFFFFFF", view.Pixel(30, 20));
+        Assert.Same(list, view.PathList());
+    }
+
+    [Fact]
+    public void MutationOfSpriteAndResizeInvalidateActualPaint()
+    {
+        using var view = new View("""
+            <svg style='display:none'><symbol id='square' viewBox='0 0 10 10'><path id='path' fill='#ff0000' d='M0 0H10V10H0Z'/></symbol></svg>
+            <svg id='icon' width='20' height='20'><use xlink:href='#square'/></svg>
+            <script>
+              document.getElementById('icon').onclick = function() {
+                document.getElementById('path').setAttribute('fill', '#00ff00');
+              };
+            </script>
+            """);
+        Assert.Equal("FF0000FF", view.Pixel(10, 10));
+        var icon = view.Page.Document.GetElementById("icon")!;
+        view.Page.Click(icon);
+        view.Render();
+        Assert.Equal("00FF00FF", view.Pixel(10, 10));
+        var list = view.PathList();
+        icon.SetAttribute("style", "width:40px;height:40px");
+        view.Surface.InvalidateLayout();
+        view.Render();
+        Assert.NotSame(list, view.PathList());
+        Assert.Equal("00FF00FF", view.Pixel(30, 30));
+    }
+
+    [Fact]
+    public void StrokeUsesInheritedColorAndDoesNotBleedPastViewport()
+    {
+        using var view = new View("""
+            <div id='parent' style='color:#008080'><svg width='20' height='20' fill='none' stroke='currentColor' stroke-width='4'>
+              <g transform='translate(0 10)'><path d='M0 0H50'/></g></svg></div>
+            """);
+        Assert.Equal("008080FF", view.Pixel(10, 10));
+        Assert.Equal("FFFFFFFF", view.Pixel(30, 10));
+        view.Page.Document.GetElementById("parent")!.SetAttribute("style", "color:#cc4400");
+        view.Surface.InvalidateLayout();
+        view.Render();
+        Assert.Equal("CC4400FF", view.Pixel(10, 10));
+    }
+
+    [Fact]
+    public void UnsupportedResourcesAndOverBudgetContentDoNotPaintOrBreakLaterIcons()
+    {
+        using var view = new View($"""
+            <svg width='20' height='20'><use href='outside.svg#badge'/><image href='file:///missing.png' width='20' height='20'/>
+              <foreignObject><div style='background:red'>hidden</div></foreignObject></svg><svg width='20' height='20'>
+              <rect width='20' height='20' fill='red' data-large='{new string('a', 524288)}'/></svg><svg width='20' height='20'>
+              <circle cx='10' cy='10' r='8' fill='#0099ff'/></svg>
+            """);
+        Assert.Equal("FFFFFFFF", view.Pixel(10, 10));
+        Assert.Equal("FFFFFFFF", view.Pixel(30, 10));
+        Assert.Equal("0099FFFF", view.Pixel(50, 10));
+        Assert.Empty(view.Page.ResourceFailures);
+    }
+
+    private sealed class View : IDisposable
+    {
+        private const int Width = 240, Height = 180;
+        private readonly RenderPipeline _pipeline = new(new TestTextEngine());
+        private readonly UIRoot _root;
+        private byte[] _pixels = [];
+        internal HtmlPage Page { get; }
+        internal HtmlAwAUILayoutSurface Surface { get; }
+
+        internal View(string html)
+        {
+            Page = HtmlPage.Parse("<style>html,body{margin:0;background:#fff}</style>" + html);
+            Surface = new HtmlAwAUILayoutSurface(Page);
+            _pipeline.SetViewport(new Size(Width, Height), 1);
+            _root = new UIRoot { Pipeline = _pipeline };
+            _root.Mount(Surface);
+            Render();
+        }
+
+        internal void Render()
+        {
+            _root.RunFrame();
+            using var backend = new SoftwareRenderBackend { RasterThreads = 1 };
+            using var target = (BitmapRenderTarget)backend.CreateOffscreenTarget(new PixelSize(Width, Height), scale: 1);
+            target.Render(_pipeline.Frame, new RenderOptions(global::AwAUI.Color.Transparent));
+            _pixels = target.Bitmap.ToRgbaUnpremultiplied();
+        }
+
+        internal string Pixel(int x, int y) => Convert.ToHexString(_pixels, (y * Width + x) * 4, 4);
+        internal DisplayList PathList() => Assert.Single(Lists(_pipeline.Frame), list => list.Resources.OfType<VectorPath>().Any());
+
+        private static IEnumerable<DisplayList> Lists(DisplayList list)
+        {
+            yield return list;
+            foreach (var nested in list.Resources.OfType<DisplayList>())
+                foreach (var child in Lists(nested)) yield return child;
+        }
+
+        public void Dispose()
+        {
+            _root.Unmount();
+            Page.Dispose();
+        }
+    }
+}

@@ -505,7 +505,7 @@ public sealed class HtmlLayout
             var padding = Resolve(style.Padding, flow.Width, font);
             var border = style.HasBorder ? style.BorderWidth.Resolve(flow.Width, font, _rootFont) : 0;
             var insets = new Edges(padding.Top + border, padding.Right + border, padding.Bottom + border, padding.Left + border);
-            var replacement = GetReplacement(element, style);
+            var replacement = GetReplacement(element, style, flow.Width, flow.ExplicitHeight);
             if (style.Display == HtmlDisplay.Inline && replacement is null && style.Position == HtmlPosition.Static)
             {
                 SpanBox? span = null;
@@ -533,8 +533,7 @@ public sealed class HtmlLayout
             {
                 preferred ??= replaced.AttributeWidth;
                 preferredHeight ??= replaced.AttributeHeight;
-                var ratio = replaced.Alt is null && replaced.Intrinsic is { Width: > 0, Height: > 0 } natural && !replaced.Control
-                    ? natural.Width / natural.Height : (double?)null;
+                var ratio = replaced.AspectRatio;
                 var widthFromIntrinsic = preferred is null;
                 var heightFromIntrinsic = preferredHeight is null;
                 preferred ??= ratio is { } r && preferredHeight is { } h ? h * r : replaced.Intrinsic?.Width ?? 0;
@@ -751,8 +750,16 @@ public sealed class HtmlLayout
             finally { _specialDepth--; }
         }
 
-        private Replacement? GetReplacement(IElement element, in HtmlStyle style)
+        private Replacement? GetReplacement(IElement element, in HtmlStyle style, double width = 0, double? height = null)
         {
+            if (element.LocalName == "svg")
+            {
+                // The SVG viewport is a single replaced box. Its descendants belong to the SVG renderer.
+                var viewBox = SvgViewBox(element.GetAttribute("viewBox") ?? element.GetAttribute("viewbox"));
+                var w = SvgDimension(element.GetAttribute("width"), width, style.Text.FontSize);
+                var h = SvgDimension(element.GetAttribute("height"), height, style.Text.FontSize);
+                return new(viewBox ?? new Size(300, 150), w, h, null, false, HasRatio: viewBox.HasValue);
+            }
             if (HtmlCanvas.IsCanvas(element))
                 return new(new Size(HtmlCanvas.GetWidth(element), HtmlCanvas.GetHeight(element)), null, null, null, false);
             if (element.LocalName == "iframe")
@@ -777,6 +784,30 @@ public sealed class HtmlLayout
                 _ => null
             };
             return native is { } control ? new(control, null, null, null, true) : null;
+        }
+
+        private double? SvgDimension(string? value, double? reference, double font)
+        {
+            var text = value.AsSpan().Trim();
+            var unit = CssUnit.Pixels;
+            if (text.EndsWith("rem", StringComparison.OrdinalIgnoreCase)) { unit = CssUnit.Rem; text = text[..^3]; }
+            else if (text.EndsWith("em", StringComparison.OrdinalIgnoreCase)) { unit = CssUnit.Em; text = text[..^2]; }
+            else if (text.EndsWith("px", StringComparison.OrdinalIgnoreCase)) text = text[..^2];
+            else if (text.EndsWith("%")) { unit = CssUnit.Percent; text = text[..^1]; }
+            return double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) &&
+                double.IsFinite(number) && number >= 0 ? ContentSize(new CssLength(number, unit), reference, font, false, 0) : null;
+        }
+
+        private static Size? SvgViewBox(string? value)
+        {
+            Span<Range> parts = stackalloc Range[5];
+            var text = value.AsSpan();
+            if (text.SplitAny(parts, ", \t\r\n", StringSplitOptions.RemoveEmptyEntries) != 4) return null;
+            Span<double> numbers = stackalloc double[4];
+            for (var i = 0; i < numbers.Length; i++)
+                if (!double.TryParse(text[parts[i]], NumberStyles.Float, CultureInfo.InvariantCulture, out numbers[i]) ||
+                    !double.IsFinite(numbers[i])) return null;
+            return numbers[2] > 0 && numbers[3] > 0 ? new Size(Nonnegative(numbers[2]), Nonnegative(numbers[3])) : null;
         }
 
         private static double? ImageDimension(string? value) =>
@@ -874,7 +905,10 @@ public sealed class HtmlLayout
         private double EstimateWidth(IElement element, in HtmlStyle style, double reference)
         {
             var padding = Insets(style, reference, false);
-            var natural = GetReplacement(element, style);
+            var natural = GetReplacement(element, style, reference);
+            if (element.LocalName == "svg" && natural is { AttributeWidth: null, AspectRatio: { } ratio } svg &&
+                (ContentSize(style.Height, null, style.Text.FontSize, style.BorderBox, Insets(style, reference, true)) ?? svg.AttributeHeight) is { } h)
+                natural = svg with { AttributeWidth = h * ratio };
             var size = natural?.AttributeWidth ?? natural?.Intrinsic?.Width ??
                 MeasureText(IsClosedDisclosure(element) ? HtmlPage.FirstSummary(element)?.TextContent ?? "" : element.TextContent, style.Text).Width;
             return padding + Limit(Math.Min(reference, size), style.MinWidth, style.MaxWidth, reference, style.Text.FontSize, style.BorderBox, padding);
@@ -1263,7 +1297,11 @@ public sealed class HtmlLayout
         }
 
         private readonly record struct Positioned(IElement Element, HtmlStyle Style, double StaticX, double StaticY);
-        private readonly record struct Replacement(Size? Intrinsic, double? AttributeWidth, double? AttributeHeight, string? Alt, bool Control);
+        private readonly record struct Replacement(Size? Intrinsic, double? AttributeWidth, double? AttributeHeight, string? Alt, bool Control, bool HasRatio = true)
+        {
+            internal double? AspectRatio => HasRatio && Alt is null && !Control && Intrinsic is { Width: > 0, Height: > 0 } size
+                ? size.Width / size.Height : null;
+        }
 
         private sealed class SpanBox(IElement element, HtmlStyle style, double border, Edges insets)
         {

@@ -9,6 +9,19 @@ namespace ShoneJs.Tests;
 public class RegExpTests
 {
     [Fact]
+    public void NamedCapturesPreserveSourceOrderAndReplacementSemantics()
+    {
+        var result = new JsEngine().Evaluate("""
+            const re = /(?<y>\d{4})-(\d+)(?<suffix>x)?/;
+            const m = re.exec('2026-12');
+            [m[1], m[2], m.groups.y, m.groups.suffix === undefined, Object.getPrototypeOf(m.groups) === null,
+             '2026-12'.replace(re, '$2/$<y>'),
+             '2026-12'.replace(re, (s,y,n,x,pos,text,groups) => groups.y + ':' + n)].join('|');
+            """);
+        Assert.Equal("2026|12|2026|true|true|12/2026|2026:12", result.ToString());
+    }
+
+    [Fact]
     public void SlashContextUsesTheGrammarInsteadOfOnlyThePreviousToken()
     {
         const string source = """

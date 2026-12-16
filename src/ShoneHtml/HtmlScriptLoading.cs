@@ -29,22 +29,28 @@ internal sealed partial class HtmlScriptHost
             _report?.Invoke(new HtmlScriptError("document", new InvalidOperationException("Page script limit exceeded.")));
             scripts = scripts[..MaximumScripts];
         }
-        var deferred = scripts.Where(script => !script.Async && script.Deferred).ToArray();
-        int parserIndex = 0, deferredIndex = 0;
+        _scriptCount = scripts.Length;
+        _nextScriptIndex = scripts.LastOrDefault()?.Index ?? 0;
+        var parser = new Stack<Script>(scripts.Reverse());
+        var deferred = new Queue<Script>();
         AdvanceParser();
         return completion.Task;
 
         void AdvanceParser()
         {
-            while (parserIndex < scripts.Length && !_page.Lifetime.IsCancellationRequested)
+            while (!_page.Lifetime.IsCancellationRequested)
             {
-                var script = scripts[parserIndex++];
+                // Resume at the writer's insertion point, including after a blocking download.
+                for (var i = _writtenScripts.Count - 1; i >= 0; i--) parser.Push(_writtenScripts[i]);
+                _writtenScripts.Clear();
+                if (!parser.TryPop(out var script)) break;
                 if (script.Async)
                 {
                     _asyncScripts++;
                     BeginScript(script, () => { _asyncScripts--; CompleteIfReady(); });
                 }
-                else if (!script.Deferred)
+                else if (script.Deferred) deferred.Enqueue(script);
+                else
                 {
                     if (script.External)
                     {
@@ -62,7 +68,7 @@ internal sealed partial class HtmlScriptHost
         void AdvanceDeferred()
         {
             if (_page.Lifetime.IsCancellationRequested) return;
-            if (deferredIndex < deferred.Length) { BeginScript(deferred[deferredIndex++], AdvanceDeferred); return; }
+            if (deferred.TryDequeue(out var next)) { BeginScript(next, AdvanceDeferred); return; }
             FireDomContentLoaded();
             CompleteIfReady();
         }
@@ -138,11 +144,18 @@ internal sealed partial class HtmlScriptHost
         {
             var address = script.External ? graph?.Root ?? ScriptAddress(script) : null;
             if (address is not null) source += $" ({address.AbsoluteUri})";
+            if (script.Written && script.External && graph is null && _page.Browser is { } browser &&
+                !_page.ReserveImageRequest(browser.Options.MaximumPageResources))
+                throw new HttpRequestException("Page resource count limit exceeded for written script.");
             if (script.Module)
             {
                 if (dependency is not null) await dependency.ConfigureAwait(false);
                 graph ??= await DownloadGraphAsync(script).ConfigureAwait(false);
-                if (!PostTask(source, () => EvaluateGraph(script, graph, done))) FailToSchedule();
+                if (!PostTask(source, () =>
+                {
+                    if (dependency is null && script.External && !CheckWrittenScriptBytes(graph.Sources[graph.Root].Source.Size)) return;
+                    EvaluateGraph(script, graph, done);
+                })) FailToSchedule();
             }
             else
             {
@@ -151,8 +164,13 @@ internal sealed partial class HtmlScriptHost
                 var text = resource.DecodeText();
                 if (!PostTask(source, () =>
                 {
+                    if (!CheckWrittenScriptBytes(resource.Bytes.Length)) return;
                     var success = false;
-                    Run(source, () => { ExecuteClassic(script.Element, source, text); success = true; });
+                    Run(source, () =>
+                    {
+                        ExecuteClassic(script.Element, source, text, parserBlocking: !script.Async && !script.Deferred);
+                        success = true;
+                    });
                     DrainJobs(source);
                     FinishScript(script, done, success);
                 })) FailToSchedule();
@@ -171,6 +189,15 @@ internal sealed partial class HtmlScriptHost
                 _report?.Invoke(new HtmlScriptError(source, error));
                 FinishScript(script, done, success: false);
             })) FailToSchedule();
+        }
+
+        bool CheckWrittenScriptBytes(long bytes)
+        {
+            if (!script.Written || _page.Browser is not { } browser ||
+                _page.CountResourceBytes(checked((int)bytes), browser.Options.MaximumPageResourceBytes)) return true;
+            _report?.Invoke(new HtmlScriptError(source, new HttpRequestException("Page resource byte limit exceeded for written script.")));
+            FinishScript(script, done, success: false);
+            return false;
         }
     }
 
@@ -347,6 +374,7 @@ internal sealed partial class HtmlScriptHost
 
     private sealed record Script(IElement Element, int Index, bool Module, string? Src, string Text, bool Async, bool Deferred)
     {
+        public bool Written { get; init; }
         public bool External => Src is not null;
     }
     internal sealed record ModuleSource(Uri Address, JsParsedModule? Parsed, string? Text, long Size);

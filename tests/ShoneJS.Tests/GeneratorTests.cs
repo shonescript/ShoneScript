@@ -23,14 +23,18 @@ public sealed class GeneratorTests
 
     [Theory]
     [InlineData("function* g(){yield 1;} g();")]
-    [InlineData("const g = function*(){const n=yield a;}; g();")]
+    [InlineData("const g = function*(){const n=yield 1;}; g();")]
     [InlineData("const o = { *g(){ yield 1; } }; o.g();")]
     [InlineData("class C { *g(){ yield 1; } } new C().g();")]
-    public void GeneratorCallsFailExplicitlyInsteadOfExecutingAsOrdinaryFunctions(string source)
+    public void GeneratorCallsProduceResumableIteratorsInsteadOfExecutingAsOrdinaryFunctions(string source)
     {
-        var error = Assert.Throws<JsException>(() => new JsEngine().Evaluate(source));
-        Assert.Equal("TypeError", error.ErrorName);
-        Assert.Contains("Generator execution is not supported", error.Message);
+        var iterator = Assert.IsAssignableFrom<JsObject>(new JsEngine().Evaluate(source).Data);
+        var next = Assert.IsType<JsFunction>(iterator.Get("next").Data);
+        var first = Assert.IsType<JsObject>(next.Call(JsValue.From(iterator), []).Data);
+        Assert.Equal(1d, first.Get("value").ToNumber());
+        Assert.False(first.Get("done").ToBoolean());
+        var last = Assert.IsType<JsObject>(next.Call(JsValue.From(iterator), []).Data);
+        Assert.True(last.Get("done").ToBoolean());
     }
 
     [Fact]

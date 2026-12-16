@@ -139,7 +139,7 @@ public sealed partial class Parser
                     foreach (var boundName in PatternNames(pattern))
                         names.Add(new Token(TokenKind.Identifier, boundName, parameterStart.Offset, parameterStart.Line, parameterStart.Column));
                     if (typeScript && !isRest && pattern is IdentifierBindingPattern) Match(TokenKind.Question);
-                    var type = typeScript && pattern is IdentifierBindingPattern && Match(TokenKind.Colon) ? ParseType() : null;
+                    var type = typeScript && Match(TokenKind.Colon) ? ParseType() : null;
                     Expr? defaultValue = null;
                     if (!isRest && Match(TokenKind.Equal))
                     {
@@ -187,7 +187,8 @@ public sealed partial class Parser
         if (Current.Kind == TokenKind.LeftBrace)
         {
             var body = FunctionBody(null, names, isAsync, false, restParameterIndex,
-                hasDefaultParameters: parameters.Any(parameter => parameter.Default is not null));
+                hasDefaultParameters: parameters.Any(parameter => parameter.Default is not null ||
+                    parameter.Pattern is ArrayBindingPattern or ObjectBindingPattern), arrow: true);
             return new ArrowFunctionExpr(parameters, null, body)
             {
                 IsAsync = isAsync,

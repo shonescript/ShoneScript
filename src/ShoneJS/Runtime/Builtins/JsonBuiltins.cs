@@ -48,7 +48,7 @@ internal static class JsonBuiltins
         obj.DefineOwnProperty(key, PropertyDescriptor.Data(value, writable: true, enumerable: true, configurable: true));
 
     private static string[] EnumerableKeys(JsObject obj) => obj.OwnPropertyKeys()
-        .Where(key => obj.GetOwnProperty(key)?.Enumerable == true).ToArray();
+        .Where(key => key != JsSymbol.IteratorKey && obj.GetOwnProperty(key)?.Enumerable == true).ToArray();
 
     private static long ArrayLikeLength(JsObject obj)
     {

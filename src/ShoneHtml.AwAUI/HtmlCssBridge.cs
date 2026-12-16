@@ -51,8 +51,9 @@ public static class HtmlCssBridge
         var tags = CollectTags(page);
         foreach (var sheet in page.GetStylesheets())
         {
-            if (sheet.CssText.Length == 0 || Unsafe.IsMatch(sheet.CssText)) continue;
+            if (sheet.CssText.Length is 0 or > MaximumCssCharacters) continue;
             var css = RewriteSelectors(sheet.CssText, tags);
+            if (Unsafe.IsMatch(css)) continue; // Unhandled resource-bearing prelude or malformed CSS.
             if (builder.Length + css.Length > MaximumCssCharacters) break;
             builder.Append('\n').Append(css);
         }
@@ -79,6 +80,14 @@ public static class HtmlCssBridge
         var parentheses = 0;
         var brackets = 0;
         var quote = '\0';
+
+        // Strip a resource-bearing declaration or @import, not its safe siblings.
+        // Scan only real delimiters, never semicolons inside strings, comments or url().
+        void FilterSegment(int end)
+        {
+            if (Unsafe.IsMatch(css.AsSpan(segmentStart, end - segmentStart)))
+                (replacements ??= []).Add((segmentStart, end - segmentStart, ""));
+        }
 
         for (var i = 0; i < css.Length; i++)
         {
@@ -115,6 +124,7 @@ public static class HtmlCssBridge
                     brackets--;
                     break;
                 case ';' when parentheses == 0 && brackets == 0:
+                    FilterSegment(i + 1);
                     segmentStart = i + 1;
                     break;
                 case '{' when parentheses == 0 && brackets == 0:
@@ -134,6 +144,7 @@ public static class HtmlCssBridge
                     break;
                 }
                 case '}' when parentheses == 0 && brackets == 0:
+                    FilterSegment(i);
                     segmentStart = i + 1;
                     break;
             }

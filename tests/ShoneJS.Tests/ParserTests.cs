@@ -225,8 +225,11 @@ public class ParserTests
     [InlineData("for (item of items) use(item);", "for-of")]
     public void ParsesForInAndForOfLoops(string source, string loopKind)
     {
-        var loop = Assert.IsType<SyntaxOnlyStmt>(Assert.Single(ParserFor(source).Parse()));
-        Assert.Equal(loopKind, loop.Kind);
+        var loop = Assert.Single(ParserFor(source).Parse());
+        if (loopKind == "for-of")
+            Assert.Equal("items", Assert.IsType<IdentifierExpr>(Assert.IsType<ForOfStmt>(loop).Iterable).Name);
+        else
+            Assert.Equal("options", Assert.IsType<IdentifierExpr>(Assert.IsType<ForInStmt>(loop).Source).Name);
     }
 
     [Fact]

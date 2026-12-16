@@ -222,6 +222,20 @@ internal sealed partial class HtmlScriptHost
             Constructor(name, 0, _ => JsValue.From(new JsObject { Prototype = prototype }), prototype);
         }
 
+        // Expose the WebIDL interfaces, not an indexedDB factory: there is no persistence backend.
+        foreach (var name in new[] { "IDBIndex", "IDBObjectStore", "IDBKeyRange", "IDBCursor", "IDBFactory",
+            "IDBDatabase", "IDBTransaction", "IDBRequest", "IDBOpenDBRequest", "IDBCursorWithValue", "IDBVersionChangeEvent" })
+        {
+            var parent = name switch
+            {
+                "IDBOpenDBRequest" => "IDBRequest", "IDBCursorWithValue" => "IDBCursor", "IDBVersionChangeEvent" => "Event",
+                "IDBDatabase" or "IDBTransaction" or "IDBRequest" => "EventTarget", _ => null
+            };
+            var prototype = NewObject();
+            if (parent is not null && _window.Get(parent).Data is JsObject ctor) prototype.Prototype = ctor.Get("prototype").Data as JsObject;
+            Constructor(name, 0, _ => throw TypeError("Illegal constructor"), prototype);
+        }
+
         if (_window.Get("FileReader").Data is JsObject reader)
         {
             foreach (var name in new[] { "readAsText", "readAsArrayBuffer", "readAsDataURL", "abort" })
@@ -237,11 +251,16 @@ internal sealed partial class HtmlScriptHost
 
     private void BindMediaConstructors()
     {
-        foreach (var name in new[] { "SVGElement", "SVGSVGElement", "SVGForeignObjectElement", "SVGAnimateElement", "HTMLMediaElement", "HTMLCanvasElement", "KeyframeEffect", "DocumentTimeline", "ImageDecoder", "WebGLRenderingContext", "WebGL2RenderingContext", "AudioContext", "OfflineAudioContext", "EyeDropper" })
+        BindSvgGeometry();
+        foreach (var name in new[] { "SVGForeignObjectElement", "SVGAnimateElement", "KeyframeEffect", "DocumentTimeline", "ImageDecoder", "WebGLRenderingContext", "WebGL2RenderingContext", "AudioContext", "OfflineAudioContext", "EyeDropper" })
             Constructor(name, 0, _ => JsValue.From(NewObject()), NewObject());
         var animationPrototype = NewObject();
         Constructor("Animation", 0, _ => JsValue.From(NewObject()), animationPrototype);
         Method(animationPrototype, "commitStyles", 0, (_, _) => JsValue.Undefined);
+        var media = new JsObject { Prototype = _htmlElementPrototype };
+        Constructor("HTMLMediaElement", 0, _ => throw TypeError("Illegal constructor"), media);
+        _htmlPrototypes["video"].Prototype = _htmlPrototypes["audio"].Prototype = media;
+        Constructor("HTMLCanvasElement", 0, _ => throw TypeError("Illegal constructor"), _canvasPrototype);
         foreach (var name in new[] { "HTMLMediaElement", "HTMLCanvasElement" })
             if (_window.Get(name).Data is JsObject ctor && ctor.Get("prototype").Data is JsObject prototype)
                 Method(prototype, "captureStream", 0, (_, _) => throw new JsException(Error("NotSupportedError", "Media capture is not available")));
@@ -254,8 +273,6 @@ internal sealed partial class HtmlScriptHost
             mediaPrototype.DefineOwnProperty("preservesPitch", PropertyDescriptor.Data(JsValue.From(true), configurable: true));
 
         _elementPrototype.DefineOwnProperty("createSVGRect", PropertyDescriptor.Data(JsValue.From(new JsFunction(_ => JsValue.From(NewObject()))), configurable: true));
-        if (_window.Get("HTMLCanvasElement").Data is JsObject canvasConstructor)
-            canvasConstructor.DefineOwnProperty("prototype", PropertyDescriptor.Data(JsValue.From(_canvasPrototype), writable: true, configurable: true));
         BindCanvasImages();
         Method(_canvasPrototype, "captureStream", 0, (_, _) => throw new JsException(Error("NotSupportedError", "Canvas capture is not available")));
         Constructor("CanvasRenderingContext2D", 0, _ => throw TypeError("Illegal constructor"), _canvasContextPrototype);
@@ -295,7 +312,8 @@ internal sealed partial class HtmlScriptHost
     private void BindMessagingConstructors()
     {
         BindXmlHttpRequest();
-        foreach (var name in new[] { "BroadcastChannel", "MessageChannel", "MessagePort", "Worker", "SharedWorker", "EventSource", "WebSocket" })
+        BindMessaging();
+        foreach (var name in new[] { "BroadcastChannel", "Worker", "SharedWorker", "EventSource", "WebSocket" })
             Constructor(name, 0, _ => JsValue.From(NewObject()), NewObject());
         Constructor("TrustedTypePolicy", 0, _ => JsValue.From(NewObject()), NewObject());
         _window.DefineOwnProperty("trustedTypes", PropertyDescriptor.Data(JsValue.From(NewObject()), configurable: true));

@@ -59,6 +59,12 @@ internal sealed partial class HtmlV8ScriptHost : IHtmlScriptRuntime
     public JsValue Invoke(JsFunction function, JsValue receiver, JsValue[] arguments) => function.Call(receiver, arguments);
     public JsValue GetHandler(JsObject target, string name) => Import(ExportObject(target).GetProperty(name));
 
+    internal void UpgradeElement(JsObject element, JsFunction constructor, JsObject prototype)
+    {
+        try { _bridge.InvokeMethod("upgradeElement", ExportObject(element), ExportObject(constructor), ExportObject(prototype)); }
+        catch (ScriptEngineException error) { throw new JsException(Import(error.ScriptExceptionAsObject)); }
+    }
+
     public JsValue CreatePromise(out Action<JsValue> resolve, out Action<JsValue> reject)
     {
         using var deferred = (ScriptObject)_bridge.InvokeMethod("defer");
@@ -150,7 +156,8 @@ internal sealed partial class HtmlV8ScriptHost : IHtmlScriptRuntime
         else if (obj is JsError error)
             result = (ScriptObject)_bridge.InvokeMethod("error", error.Name, error.Message);
         else if (obj is JsFunction fn)
-            result = (ScriptObject)_bridge.InvokeMethod("callable", fn, _constructors.ContainsKey(fn));
+            result = (ScriptObject)_bridge.InvokeMethod("callable", fn, _constructors.ContainsKey(fn),
+                ReferenceEquals(fn, Window.Get("HTMLElement").Data));
         else if (obj is JsArray)
             result = (ScriptObject)_bridge.InvokeMethod("array");
         else
@@ -159,6 +166,7 @@ internal sealed partial class HtmlV8ScriptHost : IHtmlScriptRuntime
 
         // Register before walking descriptors: constructors and prototypes refer to each other.
         _exports.AddOrUpdate(obj, (ScriptObject)_bridge.InvokeMethod("remember", result, obj));
+        if (obj is JsFunction { Prototype: JsFunction parent }) _bridge.InvokeMethod("setPrototype", result, ExportObject(parent));
         if (obj is not (TypedArrayBuiltins.ViewObject or JsError or ILiveScriptObject)) DefineProperties(obj, result);
         return result;
     }
@@ -239,6 +247,7 @@ internal sealed partial class HtmlV8ScriptHost : IHtmlScriptRuntime
             const bindings = new WeakMap(), failures = new WeakSet();
             const lookup = bindings.get.bind(bindings), track = bindings.set.bind(bindings);
             const define = Object.defineProperty, apply = Reflect.apply, create = Object.create;
+            const setPrototype = Object.setPrototypeOf;
             const promise = Promise.resolve(), then = promise.then.bind(promise);
             const NativePromise = Promise, Weak = WeakRef, Bytes = Uint8ClampedArray;
             const errors = {TypeError, RangeError, SyntaxError, Error};
@@ -248,7 +257,11 @@ internal sealed partial class HtmlV8ScriptHost : IHtmlScriptRuntime
                 return result;
             }
             return {
-                json: JSON, lookup, track,
+                json: JSON, lookup, track, setPrototype,
+                upgradeElement(element, ctor, prototype) {
+                    setPrototype(element, prototype);
+                    if (new ctor() !== element) throw new TypeError('Expected an HTMLElement subclass');
+                },
                 isClamped: value => value instanceof Bytes,
                 window(host) { track(globalThis, host); return globalThis; },
                 prototype: name => globalThis[name].prototype,
@@ -264,9 +277,9 @@ internal sealed partial class HtmlV8ScriptHost : IHtmlScriptRuntime
                 accessor: (obj, key, get, set, enumerable, configurable) => {
                     define(obj, key, {get, set, enumerable, configurable});
                 },
-                callable(host, constructible) {
+                callable(host, constructible, htmlElement) {
                     if (constructible) return function(...args) {
-                        return call(host, new.target ? 'new' : 'call', this, args);
+                        return call(host, new.target ? 'new' : 'call', this, htmlElement ? [new.target] : args);
                     };
                     return {invoke(...args) { return call(host, 'call', this, args); }}.invoke;
                 },
@@ -304,7 +317,7 @@ internal sealed partial class HtmlV8ScriptHost : IHtmlScriptRuntime
                     }
                 },
                 installIterators() {
-                    for (const proto of [NodeList.prototype, HTMLCollection.prototype])
+                    for (const proto of [NodeList.prototype, HTMLCollection.prototype, DOMTokenList.prototype])
                         define(proto, Symbol.iterator, {value: Array.prototype.values, writable: true, configurable: true});
                     for (const name of ['entries', 'keys', 'values'])
                         define(NodeList.prototype, name, {value: Array.prototype[name], writable: true, configurable: true});
@@ -315,7 +328,7 @@ internal sealed partial class HtmlV8ScriptHost : IHtmlScriptRuntime
                     if (tag) define(obj, Symbol.toStringTag, {value: tag, configurable: true});
                     if (!live) return obj;
                     return new Proxy(obj, {
-                        get: (o, k, receiver) => typeof k !== 'string' || ((tag === 'NodeList' || tag === 'HTMLCollection') && k in o)
+                        get: (o, k, receiver) => typeof k !== 'string' || ((tag === 'NodeList' || tag === 'HTMLCollection' || tag === 'DOMTokenList') && k in o)
                             ? Reflect.get(o, k, receiver) : call(host, 'get', k, []),
                         set: (o, k, v) => typeof k === 'string' && call(host, 'set', k, [v]),
                         deleteProperty: (o, k) => typeof k !== 'string' || call(host, 'delete', k, []),

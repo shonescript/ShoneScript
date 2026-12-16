@@ -16,7 +16,7 @@ public sealed partial class HtmlPage
         {
             if (node.LocalName == "style")
             {
-                result.Add(new(null, node.TextContent, true, node.GetAttribute("media")));
+                result.Add(new(null, HtmlStyles.SheetText(node), true, node.GetAttribute("media")));
                 continue;
             }
             if (node.HasAttribute("disabled")) continue;

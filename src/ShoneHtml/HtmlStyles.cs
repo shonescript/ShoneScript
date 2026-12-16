@@ -75,7 +75,7 @@ internal record struct HtmlStyle(HtmlTextStyle Text)
     internal bool HasBorder;
 }
 
-internal sealed class HtmlStyles
+internal sealed partial class HtmlStyles
 {
     private static readonly Regex Comments = new("/\\*[^*]*\\*+(?:[^/*][^*]*\\*+)*/|\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'", RegexOptions.NonBacktracking | RegexOptions.Singleline);
     private readonly Dictionary<string, List<Rule>> _rules = new(StringComparer.Ordinal);
@@ -117,7 +117,7 @@ internal sealed class HtmlStyles
             if (node is not IElement element) continue;
             var text = element.LocalName switch
             {
-                "style" => element.TextContent,
+                "style" => SheetText(element),
                 "link" when IsStyleSheet(element) => externalStyleSheet?.Invoke(element),
                 _ => null
             };
@@ -153,7 +153,7 @@ internal sealed class HtmlStyles
         return null;
     }
 
-    internal HtmlStyle Compute(IElement element, in HtmlStyle parent, double rootFont)
+    internal HtmlStyle Compute(IElement element, in HtmlStyle parent, double rootFont, Dictionary<string, string>? values = null)
     {
         var parentStyle = parent;
         var style = DefaultStyle(element, parentStyle, _dark);
@@ -211,10 +211,16 @@ internal sealed class HtmlStyles
             foreach (var rule in _matching)
                 foreach (var declaration in rule.Declarations)
                     if (declaration.Important == important)
-                        Apply(ref style, declaration, parentStyle, rootFont);
+                        ApplyDeclaration(declaration);
             foreach (var declaration in inline)
                 if (declaration.Important == important)
-                    Apply(ref style, declaration, parentStyle, rootFont);
+                    ApplyDeclaration(declaration);
+        }
+
+        void ApplyDeclaration(Declaration declaration)
+        {
+            if (values is not null) values[declaration.Name] = declaration.Value;
+            else Apply(ref style, declaration, parentStyle, rootFont);
         }
     }
 
@@ -610,8 +616,9 @@ internal sealed class HtmlStyles
                     "focus" or "focus-within" or "popover-open" or "hover" or "active" or "link" or "any-link" or "root" or
                     "first-child" or "last-child" or "only-child"));
         }
-        if (text.Length < 3 || text[0] != '(' || text[^1] != ')') return false;
-        var body = text[1..^1];
+        if (text.Length < 3) return false;
+        // CSS.supports accepts a bare declaration as well as a parenthesized condition.
+        var body = text[0] == '(' && text[^1] == ')' ? text[1..^1] : text;
         var colon = body.IndexOf(':');
         return colon > 0 && SupportsDeclaration(body[..colon].ToString(), body[(colon + 1)..].ToString());
 
