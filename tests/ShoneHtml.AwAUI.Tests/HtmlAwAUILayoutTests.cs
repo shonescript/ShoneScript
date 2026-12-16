@@ -83,6 +83,54 @@ public sealed class HtmlAwAUILayoutTests
         }
     }
 
+    [Theory]
+    [InlineData("cover", true)]
+    [InlineData("contain", false)]
+    public async Task DynamicCssLoadsOneRelativeBackgroundAndRepaints(string sizing, bool fillsCorner)
+    {
+        await using var server = new StaticHtmlServer($$"""
+            <style>body{margin:0;background:white} .tile{width:80px;height:80px;background-size:{{sizing}};background-position:center;background-repeat:no-repeat}</style>
+            <div class='tile'></div><div class='tile'></div>
+            <script>
+              indexedDB.open('image-cache').onerror = function() {
+                var sheet = document.createElement('style');
+                sheet.textContent = '.tile { background-image:url("/wall.svg") !important }';
+                document.head.appendChild(sheet);
+              };
+            </script>
+            """);
+        using var browser = new HtmlBrowser(new HtmlBrowserOptions { ScriptMode = HtmlBrowserScriptMode.TrustedInProcess });
+        await browser.NavigateAsync(server.Address);
+        var page = Assert.IsType<HtmlPage>(browser.Page);
+        var surface = new HtmlAwAUILayoutSurface(page);
+        var pipeline = new RenderPipeline(new TestTextEngine());
+        pipeline.SetViewport(new Size(100, 160), 1);
+        var root = new UIRoot { Pipeline = pipeline };
+        root.Mount(surface);
+        try
+        {
+            for (var i = 0; i < 100; i++)
+            {
+                root.RunFrame();
+                if (server.ImageRequests > 0 && Pixel(40, 40) == "FF0000FF") break;
+                await Task.Delay(20);
+            }
+            Assert.Equal(1, server.ImageRequests);
+            Assert.Equal("FF0000FF", Pixel(40, 40));
+            Assert.Equal("FF0000FF", Pixel(40, 120));
+            Assert.Equal(fillsCorner ? "FF0000FF" : "FFFFFFFF", Pixel(5, 5));
+        }
+        finally { root.Unmount(); }
+
+        string Pixel(int x, int y)
+        {
+            using var backend = new global::AwAUI.Render.SoftwareRenderBackend { RasterThreads = 1 };
+            using var target = (global::AwAUI.Render.BitmapRenderTarget)backend.CreateOffscreenTarget(new PixelSize(100, 160), 1);
+            target.Render(pipeline.Frame, new(Color.Transparent));
+            return Convert.ToHexString(target.Bitmap.ToRgbaUnpremultiplied(), (y * 100 + x) * 4, 4);
+        }
+    }
+
     private sealed class StaticHtmlServer : IAsyncDisposable
     {
         private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
@@ -99,6 +147,7 @@ public sealed class HtmlAwAUILayoutTests
         }
 
         public Uri Address { get; }
+        public int ImageRequests;
 
         private async Task AcceptLoopAsync()
         {
@@ -109,11 +158,15 @@ public sealed class HtmlAwAUILayoutTests
                     using var client = await _listener.AcceptTcpClientAsync(_stop.Token);
                     await using var stream = client.GetStream();
                     using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
-                    if (await reader.ReadLineAsync(_stop.Token) is null) continue;
+                    if (await reader.ReadLineAsync(_stop.Token) is not { } request) continue;
                     while (await reader.ReadLineAsync(_stop.Token) is { Length: > 0 }) { }
-                    var headers = Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {_body.Length}\r\nConnection: close\r\n\r\n");
+                    var image = request.StartsWith("GET /wall.svg ", StringComparison.Ordinal);
+                    if (image) Interlocked.Increment(ref ImageRequests);
+                    var body = image ? Encoding.ASCII.GetBytes("<svg xmlns='http://www.w3.org/2000/svg' width='40' height='20'><rect width='40' height='20' fill='red'/></svg>") : _body;
+                    var mime = image ? "image/svg+xml" : "text/html; charset=utf-8";
+                    var headers = Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n");
                     await stream.WriteAsync(headers, _stop.Token);
-                    await stream.WriteAsync(_body, _stop.Token);
+                    await stream.WriteAsync(body, _stop.Token);
                 }
             }
             catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }

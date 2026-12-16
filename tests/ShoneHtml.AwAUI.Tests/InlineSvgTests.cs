@@ -130,14 +130,15 @@ public sealed class InlineSvgTests
     internal sealed class View : IDisposable
     {
         private const int Width = 240, Height = 180;
-        private readonly RenderPipeline _pipeline = new(new TestTextEngine());
+        private readonly RenderPipeline _pipeline;
         private readonly UIRoot _root;
         private byte[] _pixels = [];
         internal HtmlPage Page { get; }
         internal HtmlAwAUILayoutSurface Surface { get; }
 
-        internal View(string html)
+        internal View(string html, global::AwAUI.Text.TextEngine? textEngine = null)
         {
+            _pipeline = new RenderPipeline(textEngine ?? new TestTextEngine());
             Page = HtmlPage.Parse("<style>html,body{margin:0;background:#fff}</style>" + html);
             Surface = new HtmlAwAUILayoutSurface(Page);
             _pipeline.SetViewport(new Size(Width, Height), 1);

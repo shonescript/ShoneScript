@@ -9,7 +9,11 @@ internal sealed record HtmlRendererSnapshot(string Title, HtmlRendererNode[] Nod
 internal sealed record HtmlRendererNode(int Id, int Parent, string? Tag, string? Text,
     Dictionary<string, string>? Attributes, string? Css, HtmlRendererPixels? Pixels);
 /// <summary>An immutable RGBA pixel snapshot owned by the core page bridge.</summary>
-public sealed record HtmlRendererPixels(int Width, int Height, byte[] Rgba);
+public sealed record HtmlRendererPixels(int Width, int Height, byte[] Rgba)
+{
+    // In-process only: the SVG viewport can differ from the intrinsic raster used by canvas and mirrors.
+    internal global::AwAUI.Svg.SvgDocument? Svg { get; init; }
+}
 internal sealed record HtmlRendererMirror(IDocument Document, Dictionary<IElement, int> Ids,
     Dictionary<IElement, string> Styles, Dictionary<IElement, HtmlRendererPixels> Images);
 

@@ -29,7 +29,33 @@ internal sealed partial class HtmlStyles
         };
     }
 
-    private static CssShadow[]? ParseBoxShadows(string value)
+    private static void ApplyTextDecoration(ref HtmlStyle style, string name, string value, in HtmlStyle parent)
+    {
+        var all = name == "text-decoration";
+        if (value is "inherit" or "initial" or "unset")
+        {
+            var inherit = value == "inherit";
+            if (all || name == "text-decoration-line") style.TextDecorationLine = inherit ? parent.TextDecorationLine : "none";
+            if (all || name == "text-decoration-style") style.DecorationStyle = inherit ? parent.DecorationStyle : "solid";
+            if (all || name == "text-decoration-color") style.DecorationColor = inherit ? parent.DecorationColor : null;
+            return;
+        }
+        string? lines = null, kind = null;
+        HtmlColor? color = null;
+        foreach (var token in CssTokens(value))
+        {
+            if (token is "underline" or "overline" or "line-through" or "blink" or "none")
+                lines = lines is null ? token : lines + " " + token;
+            else if (token is "solid" or "double" or "dotted" or "dashed" or "wavy") kind = token;
+            else if (TryColor(token, out var ink)) color = ink;
+            else if (token != "currentcolor" && !(all && (token is "auto" or "from-font" || TryLength(token, false, out _)))) return;
+        }
+        if (all || name == "text-decoration-line" && lines is not null) style.TextDecorationLine = lines ?? "none";
+        if (all || name == "text-decoration-style" && kind is not null) style.DecorationStyle = kind ?? "solid";
+        if (all || name == "text-decoration-color" && (color is not null || value == "currentcolor")) style.DecorationColor = color;
+    }
+
+    private static CssShadow[]? ParseShadows(string value, bool text)
     {
         var layers = CssTokens(value, ",");
         if (layers.Count is 0 or > 32) return null;
@@ -44,8 +70,8 @@ internal sealed partial class HtmlStyles
             HtmlColor? color = null;
             foreach (var token in CssTokens(layers[i]))
             {
-                if (!inset && token == "inset") inset = true;
-                else if (count < 4 && TryLength(token, count != 2, out var length) && length.Unit is not (CssUnit.Auto or CssUnit.Percent))
+                if (!text && !inset && token == "inset") inset = true;
+                else if (count < (text ? 3 : 4) && TryLength(token, count != 2, out var length) && length.Unit is not (CssUnit.Auto or CssUnit.Percent))
                     lengths[count++] = length;
                 else if (!hasColor && token == "currentcolor") hasColor = true;
                 else if (!hasColor && TryColor(token, out var ink)) { color = ink; hasColor = true; }

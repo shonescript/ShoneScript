@@ -90,7 +90,7 @@ internal static class HtmlImageDecoder
         using var target = (BitmapRenderTarget)backend.CreateOffscreenTarget(new PixelSize(width, height), scale: 1);
         target.Render(displayList, new RenderOptions(AwAUI.Color.Transparent));
         token.ThrowIfCancellationRequested();
-        return new(width, height, target.Bitmap.ToRgbaUnpremultiplied());
+        return new(width, height, target.Bitmap.ToRgbaUnpremultiplied()) { Svg = svg.HasViewBox ? svg : null };
     }
 
     private static byte[] NormalizePngCrc(ReadOnlySpan<byte> source)

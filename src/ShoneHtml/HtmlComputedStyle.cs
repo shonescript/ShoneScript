@@ -96,6 +96,8 @@ internal static class HtmlComputedStyle
         values["line-height"] = style.LineHeight is { } lineHeight ? Px(lineHeight.Resolve(font, font, rootFont)) : "normal";
         values["text-align"] = style.TextAlign;
         values["text-decoration-line"] = style.TextDecorationLine;
+        values["text-decoration-style"] = style.DecorationStyle;
+        values["text-decoration-color"] = Color(style.DecorationColor ?? style.Text.Color);
         values["text-transform"] = style.TextTransform;
         values["text-indent"] = Length(style.TextIndent);
         values["letter-spacing"] = Resolve(style.LetterSpacing) == 0 ? "normal" : Length(style.LetterSpacing);
@@ -178,7 +180,7 @@ internal static class HtmlComputedStyle
         Tracks("grid-template-rows", grid?.Rows, style.GridRows);
         GridLines(values, "grid-column", style.GridColumn);
         GridLines(values, "grid-row", style.GridRow);
-        Decorations(values, font, rootFont);
+        Decorations(values, font, rootFont, style.TextShadows);
     }
 
     private static void GridLines(Dictionary<string, string> values, string axis, int start)
@@ -230,7 +232,7 @@ internal static class HtmlComputedStyle
         return string.Join(", ", HtmlStyles.CssTokens(list, ",").Select(Name));
     }
 
-    private static void Decorations(Dictionary<string, string> values, double font, double rootFont)
+    private static void Decorations(Dictionary<string, string> values, double font, double rootFont, CssShadow[]? textShadows)
     {
         var current = values["color"];
         string Length(CssLength length) => ComputedLength(length, font, rootFont);
@@ -271,7 +273,9 @@ internal static class HtmlComputedStyle
         values["outline-color"] = outlineColor;
         values["outline"] = $"{outlineColor} {outlineStyle} {values["outline-width"]}";
         WriteShadows("box-shadow", 4);
-        WriteShadows("text-shadow", 3);
+        values["text-shadow"] = textShadows is not null
+            ? string.Join(", ", textShadows.Select(s => $"{(s.Color is { } ink ? Color(ink) : current)} {Length(s.X)} {Length(s.Y)} {Length(s.Blur)}"))
+            : "none";
         void WriteShadows(string key, int count)
         {
             if (!values.TryGetValue(key, out var shadows)) { values[key] = "none"; return; }

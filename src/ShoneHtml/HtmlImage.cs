@@ -187,7 +187,10 @@ internal sealed partial class HtmlScriptHost
         if (resource is { IsSuccess: true } &&
             _page.CountResourceBytes(resource.Bytes.Length, BrowserOptions?.MaximumPageResourceBytes ?? DefaultImagePageLimit) &&
             _page.DecodePageImage(resource, _page.Lifetime) is { } image)
+        {
             state.Load(resource.Bytes, image, address!);
+            _page.RememberImage(address!, image);
+        }
         MarkDomDirty(element);
         DispatchImageEvent(element, state.Bytes is not null);
     }

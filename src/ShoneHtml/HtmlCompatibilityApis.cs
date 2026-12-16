@@ -238,7 +238,8 @@ internal sealed partial class HtmlScriptHost
             Constructor(name, 0, _ => JsValue.From(new JsObject { Prototype = prototype }), prototype);
         }
 
-        // Expose the WebIDL interfaces, not an indexedDB factory: there is no persistence backend.
+        // No persistence backend: network documents receive an asynchronous open error
+        // so cache-first clients can run their normal network fallback.
         foreach (var name in new[] { "IDBIndex", "IDBObjectStore", "IDBKeyRange", "IDBCursor", "IDBFactory",
             "IDBDatabase", "IDBTransaction", "IDBRequest", "IDBOpenDBRequest", "IDBCursorWithValue", "IDBVersionChangeEvent" })
         {
@@ -250,6 +251,26 @@ internal sealed partial class HtmlScriptHost
             var prototype = NewObject();
             if (parent is not null && _window.Get(parent).Data is JsObject ctor) prototype.Prototype = ctor.Get("prototype").Data as JsObject;
             Constructor(name, 0, _ => throw TypeError("Illegal constructor"), prototype);
+        }
+
+        if (_page.Address?.Scheme is "https" or "http" && _window.Get("IDBFactory").Data is JsObject factoryCtor &&
+            _window.Get("IDBOpenDBRequest").Data is JsObject requestCtor)
+        {
+            var factory = new JsObject { Prototype = factoryCtor.Get("prototype").Data as JsObject };
+            Method(factory, "open", 1, (_, args) =>
+            {
+                if (args.Length == 0) throw TypeError("Expected a database name");
+                var request = new StandaloneEventTarget { Prototype = requestCtor.Get("prototype").Data as JsObject };
+                request.DefineOwnProperty("readyState", PropertyDescriptor.Data(JsValue.From("pending"), configurable: true));
+                PostTask("database open", () =>
+                {
+                    request.DefineOwnProperty("readyState", PropertyDescriptor.Data(JsValue.From("done"), configurable: true));
+                    request.DefineOwnProperty("error", PropertyDescriptor.Data(Error("UnknownError", "Database storage is unavailable")));
+                    Dispatch(request, NewEvent("error", true, true));
+                });
+                return JsValue.From(request);
+            });
+            _engine.SetGlobal("indexedDB", JsValue.From(factory));
         }
 
         if (_window.Get("FileReader").Data is JsObject reader)

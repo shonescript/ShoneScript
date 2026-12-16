@@ -20,7 +20,18 @@ public readonly record struct HtmlDrawItem(Rect Bounds, IElement Element, Color?
     internal string? ObjectFit { get; init; }
     internal double ControlRowHeight { get; init; }
     public string? MarkerType { get; init; }
-    internal string? TextDecoration { get; init; }
+    internal TextPaint? TextDecoration { get; init; }
+    internal sealed record TextPaint(string Lines, string Style, Color? Ink, CssShadow[]? Shadows, double Opacity)
+    {
+        internal double Outset(double font)
+        {
+            var d = Lines == "none" ? 0 : Math.Max(4, font / 3);
+            if (Shadows is not null)
+                foreach (var s in Shadows)
+                    d = Math.Max(d, Math.Max(Math.Abs(s.X.Value), Math.Abs(s.Y.Value)) + s.Blur.Value * 1.5 + 2);
+            return d;
+        }
+    }
     internal BackgroundPaint? Backdrop { get; init; }
     internal sealed record BackgroundPaint(string Image, string? Size, string? Position, string? Repeat);
     internal BorderPaint? Borders { get; init; }
@@ -32,8 +43,8 @@ public readonly record struct HtmlDrawItem(Rect Bounds, IElement Element, Color?
     {
         get
         {
-            if (Effects is not { Outset: > 0 } effects) return Bounds;
-            var d = effects.Outset;
+            var d = TextDecoration?.Outset(TextStyle.FontSize) ?? Effects?.Outset ?? 0;
+            if (d <= 0) return Bounds;
             var box = LayoutBounds;
             var expanded = new Rect(box.X - d, box.Y - d, box.Width + d * 2, box.Height + d * 2);
             return Geometry is { } geometry ? Project(expanded, geometry.Matrix) : expanded;
@@ -1595,7 +1606,7 @@ public sealed partial class HtmlLayout
             private readonly StringBuilder _text = new();
             private IElement? _textElement;
             private HtmlTextStyle _textStyle;
-            private string? _decoration;
+            private HtmlDrawItem.TextPaint? _decoration;
             private double _textStart;
             private double _textEnd;
             private double _textHeight;
@@ -1762,7 +1773,9 @@ public sealed partial class HtmlLayout
                     FlushText();
                     _textElement = element;
                     _textStyle = tokenStyle.Text;
-                    _decoration = tokenStyle.TextDecorationLine;
+                    _decoration = !tokenStyle.Visible || tokenStyle.TextDecorationLine == "none" && tokenStyle.TextShadows is null
+                        ? null : new(tokenStyle.TextDecorationLine, tokenStyle.DecorationStyle, tokenStyle.DecorationColor,
+                            tokenStyle.TextShadows, tokenStyle.Opacity);
                     _textStart = Cursor;
                     _textHeight = 0;
                 }

@@ -82,13 +82,25 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         OnClick = OnSurfaceClick,
     };
 
-    protected override void OnMount() => _page.Changed += OnPageChanged;
+    protected override void OnMount()
+    {
+        _page.Changed += OnPageChanged;
+        _page.BackgroundReady += OnBackgroundReady;
+    }
+
+    private void OnBackgroundReady()
+    {
+        if (_disposed) return;
+        PaintVersion++;
+        if (SurfaceRef.Current is DrawingSurfaceElement surface) surface.InvalidatePaint();
+    }
 
     protected override void OnUnmount()
     {
         if (_disposed) return;
         _disposed = true;
         _page.Changed -= OnPageChanged;
+        _page.BackgroundReady -= OnBackgroundReady;
         _page.LayoutBoxesProvider = null;
         foreach (var child in _children.Values) child.Dispose();
         _children.Clear();
@@ -190,10 +202,10 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
                     PaintChild(context, item.Element, imageRect);
                 else if (item.Element.LocalName == "svg" && item.ImageBounds is not null)
                     PaintInlineSvg(context.DrawingContext, item, imageRect);
-                else if (item.ImageBounds is not null && TryGetBitmap(item.Element) is { } image)
-                    PaintImage(context.DrawingContext, image, imageRect, item.ObjectFit);
-                else if (item.Element.LocalName == "canvas" && TryGetBitmap(item.Element) is { } canvas)
-                    context.DrawingContext.DrawImage(canvas, rect);
+                else if (item.ImageBounds is not null)
+                    PaintReplacedImage(context.DrawingContext, item.Element, imageRect, item.ObjectFit);
+                else if (item.Element.LocalName == "canvas")
+                    PaintReplacedImage(context.DrawingContext, item.Element, rect, "fill");
 
                 if (item.Text is { Length: > 0 } text)
                     PaintText(context, text, item.TextStyle, rect, item.TextDecoration);
@@ -248,8 +260,20 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         }
     }
 
-    private void PaintText(DrawingSurfacePaintContext context, string text, HtmlTextStyle htmlStyle, UiRect bounds, string? decoration = null)
+    private void PaintText(DrawingSurfacePaintContext context, string text, HtmlTextStyle htmlStyle, UiRect bounds, HtmlDrawItem.TextPaint? decoration = null)
     {
+        var lines = TextDecorationLine.None;
+        TextShadow[]? shadows = null;
+        Color Ink(HtmlColor color) => ToUiColor(color with { A = (byte)Math.Round(color.A * decoration!.Opacity) });
+        if (decoration is { } effects)
+        {
+            if (effects.Lines.Contains("underline")) lines |= TextDecorationLine.Underline;
+            if (effects.Lines.Contains("overline")) lines |= TextDecorationLine.Overline;
+            if (effects.Lines.Contains("line-through")) lines |= TextDecorationLine.LineThrough;
+            if (effects.Shadows is { } layers)
+                shadows = Array.ConvertAll(layers, s => new TextShadow((float)s.X.Value, (float)s.Y.Value, (float)s.Blur.Value,
+                    s.Color is { } color ? Ink(color) : ToUiColor(htmlStyle.Color)));
+        }
         var style = new TextStyle
         {
             FontFamilies = htmlStyle.FontFamily is { Length: > 0 } family ? new[] { family } : Array.Empty<string>(),
@@ -257,16 +281,24 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
             FontWeight = htmlStyle.Bold ? FontWeight.Bold : FontWeight.Normal,
             FontStyle = htmlStyle.Italic ? FontStyle.Italic : FontStyle.Normal,
             Color = ToUiColor(htmlStyle.Color),
+            Decoration = lines,
+            // Leave room for both wave crests and CJK descenders below the baseline.
+            UnderlineOffset = decoration?.Style == "wavy" ? Math.Max(3f, (float)htmlStyle.FontSize * .28f) : float.NaN,
+            DecorationThickness = decoration?.Style == "wavy" ? Math.Max(1.4f, (float)htmlStyle.FontSize / 10) : float.NaN,
+            DecorationColor = decoration?.Ink is { } ink ? Ink(ink) : null,
+            DecorationStyle = decoration?.Style switch
+            {
+                "wavy" => TextDecorationStyle.Wavy,
+                "dotted" => TextDecorationStyle.Dotted,
+                "dashed" => TextDecorationStyle.Dashed,
+                "double" => TextDecorationStyle.Double,
+                _ => TextDecorationStyle.Solid
+            },
+            Shadows = shadows
         };
         var paragraph = new ParagraphStyle { TextStyle = style };
         var layout = context.TextEngine.CreateLayout(text, paragraph);
         layout.PaintDirect(context.DrawingContext, new UiPoint(bounds.X, bounds.Y));
-        if (decoration is null or "none") return;
-        var thickness = Math.Max(1f, style.FontSize / 16);
-        void Line(float y) => context.DrawingContext.FillRect(new UiRect(bounds.X, y, layout.Width, thickness), style.Color);
-        if (decoration.Contains("underline")) Line(bounds.Bottom - thickness);
-        if (decoration.Contains("line-through")) Line(bounds.Y + bounds.Height / 2);
-        if (decoration.Contains("overline")) Line(bounds.Y);
     }
 
     private void EnsureLayout(float width, float height, TextEngine textEngine)
@@ -344,12 +376,19 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         return pixels is null ? null : new LayoutSize(pixels.Width, pixels.Height);
     }
 
-    private Bitmap? TryGetBitmap(IElement element)
+    private void PaintReplacedImage(DrawingContext dc, IElement element, UiRect box, string? fit)
     {
         var pixels = element.LocalName == "canvas" ? _page.GetCanvasPixels(element) : _page.GetPixels(element);
+        if (fit is null or "fill" && pixels?.Svg is { } svg)
+        {
+            // CSS fill sizes the viewport; the SVG maps its viewBox using preserveAspectRatio.
+            if (_images.Remove(element, out var previous)) previous.Dispose();
+            svg.Draw(dc, box);
+            return;
+        }
         if (!_images.TryGetValue(element, out var cache)) _images[element] = cache = new();
         cache.Update(pixels);
-        return cache.Bitmap;
+        if (cache.Bitmap is { } image) PaintImage(dc, image, box, fit);
     }
 
     private void TrimImageCache()

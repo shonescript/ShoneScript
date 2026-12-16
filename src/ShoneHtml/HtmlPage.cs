@@ -478,6 +478,7 @@ public sealed partial class HtmlPage : IDisposable
                     var image = DecodePageImage(result, token, out var exceededPixelBudget);
                     if (image is not null)
                     {
+                        RememberImage(sample.Key.Reference!, image);
                         foreach (var asset in item)
                             ImageState(asset.Element).Load(result.Bytes, image, sample.Key.Reference!);
                     }

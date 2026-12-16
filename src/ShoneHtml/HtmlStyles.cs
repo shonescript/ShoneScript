@@ -119,7 +119,9 @@ internal record struct HtmlStyle(HtmlTextStyle Text)
         BorderStyles.Right != HtmlBorderStyle.None ? BorderColors.Right : BorderStyles.Bottom != HtmlBorderStyle.None ? BorderColors.Bottom : BorderColors.Left;
     internal CssLength? BorderRadius;
     internal CssOutline? Outline;
-    internal CssShadow[]? BoxShadows;
+    internal CssShadow[]? BoxShadows, TextShadows;
+    internal string DecorationStyle = "solid";
+    internal Color? DecorationColor;
     internal double Opacity = 1;
     internal bool Visible = true;
     internal bool UnitlessLineHeight;
@@ -237,6 +239,13 @@ internal sealed partial class HtmlStyles
         var font = style.Text.FontSize;
         if (!style.UnitlessLineHeight && style.LineHeight is { } height)
             style.LineHeight = new(height.Resolve(font, font, rootFont));
+        // Inherit computed shadow lengths, not em units relative to the child's font.
+        if (style.TextShadows is { } shadows && !ReferenceEquals(shadows, parentStyle.TextShadows))
+            for (var i = 0; i < shadows.Length; i++)
+            {
+                var shadow = shadows[i];
+                shadows[i] = shadow with { X = ResolveFontUnits(shadow.X), Y = ResolveFontUnits(shadow.Y), Blur = ResolveFontUnits(shadow.Blur) };
+            }
         style.LetterSpacing = ResolveFontUnits(style.LetterSpacing);
         style.WordSpacing = ResolveFontUnits(style.WordSpacing);
         style.TextIndent = ResolveFontUnits(style.TextIndent);
@@ -310,8 +319,9 @@ internal sealed partial class HtmlStyles
                 var expanded = ExpandVariables(declaration.Value, name => style.Variables?.GetValueOrDefault(name));
                 declaration = declaration with { Value = expanded ?? "unset" };
             }
-            if (values is not null) values[declaration.Name] = declaration.Value;
-            Apply(ref style, declaration, parentStyle, rootFont);
+            var resolved = ResolveViewportUnits(declaration.Name, declaration.Value, _width, _height);
+            if (values is not null) values[declaration.Name] = resolved;
+            Apply(ref style, declaration with { Value = resolved }, parentStyle, rootFont);
         }
     }
 
@@ -440,6 +450,7 @@ internal sealed partial class HtmlStyles
             FontFamilyList = parent.FontFamilyList,
             FontWeight = parent.FontWeight,
             TextAlign = parent.TextAlign,
+            TextShadows = parent.TextShadows,
             TextTransform = parent.TextTransform,
             TextIndent = parent.TextIndent,
             LetterSpacing = parent.LetterSpacing,
@@ -846,6 +857,7 @@ internal sealed partial class HtmlStyles
     {
         if (property.Length > 128 || value.Length > 4096) return false;
         var name = property.Trim().ToLowerInvariant();
+        value = ResolveViewportUnits(name, value, 100, 100);
         var keyword = StripComments(value).Trim().ToLowerInvariant();
         if (keyword.Length == 0) return false;
         return name switch
@@ -864,6 +876,7 @@ internal sealed partial class HtmlStyles
             "inset" => TryInsets(keyword, out _),
             "top" or "right" or "bottom" or "left" => TryOffset(keyword, out _),
             "width" or "height" => keyword == "auto" || TryLength(keyword, false, out _),
+            "min-width" or "min-height" or "max-width" or "max-height" => TryLength(keyword, false, out _),
             "color" or "border-color" => keyword == "currentcolor" || TryColor(keyword, out _),
             "background-color" => TryColor(keyword, out _),
             "opacity" => TryNumber(keyword, out var opacity) && opacity is >= 0 and <= 1,
@@ -1173,7 +1186,7 @@ internal sealed partial class HtmlStyles
             case "box-shadow":
                 if (inherit) style.BoxShadows = parent.BoxShadows;
                 else if (keyword is "initial" or "unset" or "none") style.BoxShadows = null;
-                else if (ParseBoxShadows(keyword) is { } shadows) style.BoxShadows = shadows;
+                else if (ParseShadows(keyword, text: false) is { } shadows) style.BoxShadows = shadows;
                 break;
             case "outline": case "outline-width": case "outline-color": case "outline-style": case "outline-offset":
                 ApplyOutline(ref style, declaration.Name, keyword, parent.Outline);
@@ -1288,16 +1301,13 @@ internal sealed partial class HtmlStyles
                 else if (inherit || keyword == "unset") style.TextTransform = parent.TextTransform;
                 else if (initial) style.TextTransform = "none";
                 break;
-            case "text-decoration-line": case "text-decoration":
-                if (inherit) style.TextDecorationLine = parent.TextDecorationLine;
-                else if (keyword is "initial" or "unset" or "none") style.TextDecorationLine = "none";
-                else
-                {
-                    var lines = keyword.Split(HtmlSpace, StringSplitOptions.RemoveEmptyEntries)
-                        .Where(static token => token is "underline" or "overline" or "line-through" or "blink");
-                    var decoration = string.Join(' ', lines);
-                    if (decoration.Length > 0) style.TextDecorationLine = decoration;
-                }
+            case "text-shadow":
+                if (inherit || keyword == "unset") style.TextShadows = parent.TextShadows;
+                else if (keyword is "initial" or "none") style.TextShadows = null;
+                else if (ParseShadows(keyword, text: true) is { } textShadows) style.TextShadows = textShadows;
+                break;
+            case "text-decoration-line": case "text-decoration": case "text-decoration-style": case "text-decoration-color":
+                ApplyTextDecoration(ref style, declaration.Name, keyword, parent);
                 break;
             case "list-style-type": case "list-style-position": case "list-style":
                 if (declaration.Name != "list-style-type")
@@ -1714,6 +1724,45 @@ internal sealed partial class HtmlStyles
         }
         length = default;
         return value.Equals("initial", StringComparison.OrdinalIgnoreCase) || TryLength(value, negative, out length);
+    }
+
+    // Resolve dimension tokens after var() expansion, not when caching the stylesheet.
+    // Percentages and font-relative terms in calc() still use their usual layout bases.
+    private static string ResolveViewportUnits(string name, string value, double width, double height)
+    {
+        if (!value.AsSpan().ContainsAny('v', 'V') || name is not (
+            "width" or "height" or "min-width" or "max-width" or "min-height" or "max-height" or
+            "inset" or "top" or "right" or "bottom" or "left" or "transform" or "transform-origin" or
+            "margin" or "margin-top" or "margin-right" or "margin-bottom" or "margin-left" or
+            "padding" or "padding-top" or "padding-right" or "padding-bottom" or "padding-left" or
+            "font-size" or "line-height" or "letter-spacing" or "word-spacing" or "text-indent" or "vertical-align" or
+            "columns" or "column-width" or "gap" or "row-gap" or "column-gap" or "flex" or "flex-basis" or
+            "grid-template-rows" or "grid-template-columns" or "box-shadow" or "text-shadow" or "outline" or "outline-offset" or "outline-width") &&
+            !name.StartsWith("border", StringComparison.Ordinal)) return value;
+
+        System.Text.StringBuilder? result = null;
+        var start = 0;
+        foreach (var range in value.AsSpan().SplitAny(" \r\n\t\f,()*/"))
+        {
+            var token = value.AsSpan(range);
+            var unit = token.LastIndexOfAny('v', 'V');
+            if (unit <= 0) continue;
+            // A single host viewport serves small, large and dynamic viewport units.
+            var number = token[..unit];
+            if (number[^1] is 's' or 'S' or 'l' or 'L' or 'd' or 'D') number = number[..^1];
+            if (!TryNumber(number, out var magnitude)) continue;
+            var suffix = token[unit..];
+            var basis = suffix.Equals("vw", StringComparison.OrdinalIgnoreCase) || suffix.Equals("vi", StringComparison.OrdinalIgnoreCase) ? width :
+                suffix.Equals("vh", StringComparison.OrdinalIgnoreCase) || suffix.Equals("vb", StringComparison.OrdinalIgnoreCase) ? height :
+                suffix.Equals("vmin", StringComparison.OrdinalIgnoreCase) ? Math.Min(width, height) :
+                suffix.Equals("vmax", StringComparison.OrdinalIgnoreCase) ? Math.Max(width, height) : -1;
+            if (basis < 0) continue;
+            result ??= new(value.Length);
+            result.Append(value, start, range.Start.Value - start)
+                .Append((magnitude * basis / 100).ToString(CultureInfo.InvariantCulture)).Append("px");
+            start = range.End.Value;
+        }
+        return result?.Append(value.AsSpan(start)).ToString() ?? value;
     }
 
     private static bool TryLength(ReadOnlySpan<char> value, bool negative, out CssLength length)

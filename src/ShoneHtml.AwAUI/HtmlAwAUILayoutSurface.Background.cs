@@ -17,7 +17,19 @@ public sealed partial class HtmlAwAUILayoutSurface
         if (image.StartsWith("url(", StringComparison.OrdinalIgnoreCase) && image.EndsWith(')'))
         {
             var url = image[4..^1].Trim().Trim('\'', '"');
-            if (!url.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase) || url.Length > 512_000) return;
+            if (!url.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase))
+            {
+                if (url.Length is 0 or > 8192 || url[0] == '#' || _page.ResolveAddress(url) is not { } address) return;
+                url = HtmlResources.WithoutFragment(address).AbsoluteUri;
+                if (!_backgrounds.ContainsKey(url))
+                {
+                    if (_page.GetBackgroundPixels(url) is not { } pixels) return;
+                    var remote = new HtmlBitmapCache();
+                    remote.Update(pixels);
+                    _backgrounds.Add(url, remote);
+                }
+            }
+            else if (url.Length > 512_000) return;
             if (!_backgrounds.TryGetValue(url, out var cache))
             {
                 var comma = url.IndexOf(',');
@@ -32,8 +44,21 @@ public sealed partial class HtmlAwAUILayoutSurface
             }
             if (cache.Bitmap is not { } bitmap) return;
             var size = background.Size?.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            var w = Dimension(size?.FirstOrDefault(), rect.Width, bitmap.Width);
-            var h = Dimension(size?.ElementAtOrDefault(1), rect.Height, w * bitmap.Height / bitmap.Width);
+            float w, h;
+            if (size is ["cover" or "contain"])
+            {
+                var sx = rect.Width / bitmap.Width;
+                var sy = rect.Height / bitmap.Height;
+                var scale = size[0] == "cover" ? Math.Max(sx, sy) : Math.Min(sx, sy);
+                w = bitmap.Width * scale;
+                h = bitmap.Height * scale;
+            }
+            else
+            {
+                w = Dimension(size?.FirstOrDefault(), rect.Width, bitmap.Width);
+                h = Dimension(size?.ElementAtOrDefault(1), rect.Height, w * bitmap.Height / bitmap.Width);
+                if (size is ["auto", not "auto"]) w = h * bitmap.Width / bitmap.Height;
+            }
             if (w < .25f || h < .25f) return;
             var position = background.Position?.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             var x = rect.X + Dimension(position?.FirstOrDefault(), rect.Width - w, 0);
