@@ -13,16 +13,19 @@ internal static class Program
 
         switch (options.Mode)
         {
-            case "lightweight":
-                RunLightweight(options);
-                return 0;
-            case "webview":
-                return RunWebView(options);
-            case "diff":
-                return RunDiff(options);
+            case "lightweight" or "webview":
+            {
+                var isLight = options.Mode == "lightweight";
+                var snapshot = isLight ? RunLightweight(options) : RunWebView(options);
+                ScreenshotCoverage.Inspect(snapshot);
+                Save(options, options.Mode, snapshot);
+                Console.WriteLine(snapshot.Coverage.Summary(isLight ? "轻量引擎" : "WebView"));
+                if (snapshot.Probes.Count == 0) return 2;
+                return snapshot.Coverage.Complete ? 0 : 5;
+            }
             case "selftest":
                 return SelfTest.Run();
-            case "crop":
+            case "diff" or "crop":
             {
                 var light = Json.Read<Snapshot>(Path.Combine(options.OutputDirectory, "lightweight.json"));
                 var web = Json.Read<Snapshot>(Path.Combine(options.OutputDirectory, "webview.json"));
@@ -31,17 +34,15 @@ internal static class Program
                     Console.Error.WriteLine("缺少输入：需要 lightweight.json 与 webview.json。");
                     return 3;
                 }
+                if (options.Mode == "diff") return RunDiff(options, light, web);
                 var target = Path.Combine(options.OutputDirectory, "case-" + options.CaseId + ".png");
                 return DiffEngine.WriteCasePair(target, light, web, options.CaseId) ? 0 : 4;
             }
             case "all":
-                var webStatus = RunWebView(options);
-                if (webStatus != 0) return webStatus;
+                var baseline = RunWebView(options);
                 // WebView 的 CSS 视口宽度受 DPI 缩放影响，轻量引擎必须对齐到同一宽度才可比。
-                var baseline = Json.Read<Snapshot>(Path.Combine(options.OutputDirectory, "webview.json"));
-                if (baseline is { ViewportWidth: > 0 }) options.AlignWidth(baseline.ViewportWidth);
-                RunLightweight(options);
-                return RunDiff(options);
+                if (baseline.ViewportWidth > 0) options.AlignWidth(baseline.ViewportWidth);
+                return RunDiff(options, RunLightweight(options), baseline);
             default:
                 Console.Error.WriteLine("未知模式：" + options.Mode);
                 return 1;
@@ -52,48 +53,42 @@ internal static class Program
     {
         Console.WriteLine($"[1/2] 轻量引擎（{options.Engine}）渲染测试页：{options.Width}×{options.ViewportHeight}…");
         var snapshot = LightweightRunner.Run(options.ToRunOptions());
-        Save(options, snapshot);
         Console.WriteLine($"      探针 {snapshot.Probes.Count} 个，脚本错误 {snapshot.ScriptErrors.Count}，耗时 {snapshot.ElapsedMs}ms");
         return snapshot;
     }
 
-    private static void Save(CommandLine options, Snapshot snapshot)
+    private static void Save(CommandLine options, string name, Snapshot snapshot)
     {
         Directory.CreateDirectory(options.OutputDirectory);
-        File.WriteAllText(Path.Combine(options.OutputDirectory, "lightweight.json"), Json.Write(snapshot));
+        File.WriteAllText(Path.Combine(options.OutputDirectory, name + ".json"), Json.Write(snapshot));
     }
 
-    private static int RunWebView(CommandLine options)
+    private static Snapshot RunWebView(CommandLine options)
     {
         Console.WriteLine($"[2/2] WebView 内核（Chromium 无头）渲染测试页：{options.Width}×{options.ViewportHeight}…");
         var snapshot = ChromiumRunner.Run(options.ToRunOptions());
-        Directory.CreateDirectory(options.OutputDirectory);
-        File.WriteAllText(Path.Combine(options.OutputDirectory, "webview.json"), Json.Write(snapshot));
         Console.WriteLine($"      探针 {snapshot.Probes.Count} 个，页面错误 {snapshot.PageErrors.Count}，耗时 {snapshot.ElapsedMs}ms");
         if (snapshot.Probes.Count == 0)
-        {
             Console.Error.WriteLine(string.Join(Environment.NewLine, snapshot.PageErrors.Concat(snapshot.Notes)));
-            return 2;
-        }
-        return 0;
+        return snapshot;
     }
 
-    private static int RunDiff(CommandLine options)
+    private static int RunDiff(CommandLine options, Snapshot lightweight, Snapshot webview)
     {
         var directory = options.OutputDirectory;
-        var lightweight = Json.Read<Snapshot>(Path.Combine(directory, "lightweight.json"));
-        var webview = Json.Read<Snapshot>(Path.Combine(directory, "webview.json"));
-        if (lightweight is null || webview is null)
+        ScreenshotCoverage.Inspect(lightweight, webview);
+        ScreenshotCoverage.Inspect(webview, lightweight);
+        if (options.Mode == "all")
         {
-            Console.Error.WriteLine($"缺少输入：{directory}\\lightweight.json 与 {directory}\\webview.json 都必须存在。");
-            return 3;
+            Save(options, "lightweight", lightweight);
+            Save(options, "webview", webview);
         }
-
         var (cases, rows) = DiffEngine.Compare(lightweight, webview);
         DiffEngine.WriteConsole(cases, rows, lightweight, webview);
         DiffEngine.WriteMarkdown(Path.Combine(directory, "diff-report.md"), cases, rows, lightweight, webview);
         DiffEngine.WriteHtml(Path.Combine(directory, "diff-report.html"), cases, rows, lightweight, webview);
-        return 0;
+        if (lightweight.Probes.Count == 0 || webview.Probes.Count == 0) return 2;
+        return lightweight.Coverage.Complete && webview.Coverage.Complete ? 0 : 5;
     }
 }
 
@@ -103,7 +98,7 @@ internal sealed class CommandLine
     public int Width { get; private set; } = 1280;
     public int ViewportHeight { get; private set; } = 880;
     public int SettleMs { get; private set; } = 1200;
-    public int MaxSegments { get; private set; } = 10;
+    public int? MaxSegments { get; private set; }
     public JsEngineEnum Engine { get; private set; } = JsEngineEnum.ShoneJs;
     public string OutputDirectory { get; private set; } = "out";
     public string HtmlPath { get; private set; } = "";
@@ -120,7 +115,7 @@ internal sealed class CommandLine
                 case "--help" or "-h":
                     PrintHelp();
                     return null;
-                case "lightweight" or "webview" or "diff" or "all" or "crop":
+                case "lightweight" or "webview" or "diff" or "all" or "crop" or "selftest":
                     result.Mode = args[i].ToLowerInvariant();
                     break;
                 case "--case":
@@ -128,11 +123,11 @@ internal sealed class CommandLine
                     i++;
                     break;
                 case "--width":
-                    result.Width = int.Parse(value);
+                    result.Width = int.TryParse(value, out var width) ? width : 0;
                     i++;
                     break;
                 case "--height":
-                    result.ViewportHeight = int.Parse(value);
+                    result.ViewportHeight = int.TryParse(value, out var height) ? height : 0;
                     i++;
                     break;
                 case "--settle-ms":
@@ -140,7 +135,12 @@ internal sealed class CommandLine
                     i++;
                     break;
                 case "--segments":
-                    result.MaxSegments = int.Parse(value);
+                    if (!int.TryParse(value, out var segments) || segments < 1)
+                    {
+                        Console.Error.WriteLine("--segments 需要正整数。");
+                        return null;
+                    }
+                    result.MaxSegments = segments;
                     i++;
                     break;
                 case "--engine":
@@ -162,6 +162,11 @@ internal sealed class CommandLine
                         result.Mode = args[i].ToLowerInvariant();
                     break;
             }
+        }
+        if (!Screenshot.Fits(result.Width, result.ViewportHeight))
+        {
+            Console.Error.WriteLine("视口尺寸无效或超出截图内存安全限制。");
+            return null;
         }
         if (!File.Exists(result.HtmlPath))
         {
@@ -189,12 +194,14 @@ internal sealed class CommandLine
   ShoneHtml.HtmlDiff webview      [--out DIR]
   ShoneHtml.HtmlDiff diff         [--out DIR]
   ShoneHtml.HtmlDiff all          [--engine shone|v8] [--out DIR]
+  ShoneHtml.HtmlDiff crop         --case ID [--out DIR]
+  ShoneHtml.HtmlDiff selftest
 
 参数：
   --width N        视口宽度，默认 1280
   --height N       视口高度（决定页面布局宽度/首屏高度），默认 880
   --settle-ms N    页面稳定等待，默认 1200
-  --segments N     轻量引擎最多分段数，默认 10
+  --segments N     限制轻量引擎最多截取 N 段，默认按页高自动截全页；截图不完整返回 5
   --html PATH      指定测试页，默认 pages/conformance.html
   --out DIR        输出目录，默认 out
 

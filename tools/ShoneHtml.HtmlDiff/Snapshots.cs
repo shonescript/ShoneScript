@@ -2,7 +2,6 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using AwAUI;
 using AwAUI.Graphics;
-using AwAUI.Imaging;
 
 namespace ShoneHtml.HtmlDiff;
 
@@ -83,6 +82,8 @@ internal sealed class Snapshot
     public List<string> PageErrors { get; set; } = new();
     public List<string> Notes { get; set; } = new();
     public string? Screenshot { get; set; }
+    public string? CaptureWarning { get; set; }
+    public ScreenshotCoverage Coverage { get; set; } = new();
     public string? UserAgent { get; set; }
 }
 
@@ -127,31 +128,16 @@ internal static class Stitcher
         return dest;
     }
 
-    /// <summary>把截图裁剪到指定区域（越界部分裁掉）。</summary>
-    public static Bitmap? Crop(Bitmap source, int x, int y, int width, int height)
+    public static Bitmap CropCase(Snapshot snapshot, string caseId)
     {
-        var left = System.Math.Max(0, System.Math.Min(x, source.Width));
-        var top = System.Math.Max(0, System.Math.Min(y, source.Height));
-        var right = System.Math.Max(left, System.Math.Min(x + width, source.Width));
-        var bottom = System.Math.Max(top, System.Math.Min(y + height, source.Height));
-        if (right <= left || bottom <= top) return null;
-        var rgba = source.ToRgbaUnpremultiplied();
-        var stride = source.Width * 4;
-        var copy = new byte[(right - left) * 4 * (bottom - top)];
-        for (var row = 0; row < bottom - top; row++)
-            System.Array.Copy(rgba, (top + row) * stride + left * 4, copy, row * (right - left) * 4, (right - left) * 4);
-        return Bitmap.FromRgbaUnpremultiplied(copy, new PixelSize(right - left, bottom - top));
-    }
-
-    /// <summary>把整页截图按左上角起点裁到指定尺寸（无头浏览器的窗口边距会多出若干像素）。</summary>
-    public static bool CropFile(string sourcePath, int width, int height)
-    {
-        if (!File.Exists(sourcePath)) return false;
-        using var source = PngCodec.Decode(File.ReadAllBytes(sourcePath));
-        if (source.Width == width && source.Height == height) return true;
-        using var cropped = Crop(source, 0, 0, width, height);
-        if (cropped is null) return false;
-        File.WriteAllBytes(sourcePath, PngCodec.Encode(cropped));
-        return true;
+        using var source = Screenshot.Load(snapshot.Screenshot);
+        var box = snapshot.Cases.SingleOrDefault(entry => entry.Id == caseId)?.Box;
+        if (source.Width != snapshot.ViewportWidth || Screenshot.Region(source, box) is not { } rect ||
+            !Screenshot.HasContent(source, rect))
+            throw new InvalidDataException($"{snapshot.Engine} 的 {caseId} 用例盒缺失、空白或未完整覆盖。");
+        var result = new Bitmap(new PixelSize(rect.Width, rect.Height));
+        for (var y = 0; y < rect.Height; y++)
+            source.GetRow(rect.Y + y).Slice(rect.X * 4, rect.Width * 4).CopyTo(result.GetRow(y));
+        return result;
     }
 }

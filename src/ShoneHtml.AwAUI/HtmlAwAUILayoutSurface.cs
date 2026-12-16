@@ -177,6 +177,11 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
                     rect = new UiRect(0, 0, (float)box.Width, (float)box.Height);
                     if (geometry.Image is { } source) imageRect = ToUiRect(source.Offset(-box.X, -box.Y));
                 }
+                if (item.MarkerType is not null && item.Text is null)
+                {
+                    PaintMarker(context.DrawingContext, item, rect);
+                    continue;
+                }
                 PaintBox(context.DrawingContext, item, rect);
 
                 if (item.Element.LocalName == "iframe" && item.ImageBounds is not null)
@@ -189,7 +194,7 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
                     context.DrawingContext.DrawImage(canvas, rect);
 
                 if (item.Text is { Length: > 0 } text)
-                    PaintText(context, text, item.TextStyle, rect);
+                    PaintText(context, text, item.TextStyle, rect, item.TextDecoration);
 
                 if (item.ControlBounds is { } controlBounds)
                 {
@@ -213,7 +218,35 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         }
     }
 
-    private void PaintText(DrawingSurfacePaintContext context, string text, HtmlTextStyle htmlStyle, UiRect bounds)
+    private static void PaintMarker(DrawingContext dc, HtmlDrawItem item, UiRect rect)
+    {
+        var ink = ToUiColor(item.TextStyle.Color);
+        switch (item.MarkerType)
+        {
+            case "broken-image":
+                var w = rect.Width;
+                dc.StrokeRect(new UiRect(rect.X + .5f, rect.Y + .5f, w - 1, w - 1), Color.FromRgb(154, 164, 174), new Stroke(1));
+                dc.FillEllipse(new UiRect(rect.X + w * .18f, rect.Y + w * .18f, w * .22f, w * .22f), Color.FromRgb(129, 188, 236));
+                dc.FillPath(new PathBuilder().MoveTo(rect.X + w * .1f, rect.Bottom - w * .1f)
+                    .LineTo(rect.X + w * .6f, rect.Y + w * .38f).LineTo(rect.Right - w * .1f, rect.Y + w * .65f)
+                    .LineTo(rect.Right - w * .1f, rect.Bottom - w * .1f).Close().ToPath(), Color.FromRgb(74, 152, 81));
+                break;
+            case "disc": dc.FillEllipse(rect, ink); break;
+            case "circle": dc.StrokeRoundRect(new RoundRect(rect, rect.Width / 2), ink, new Stroke(1)); break;
+            case "square": dc.FillRect(rect, ink); break;
+            case "disclosure-open":
+            case "disclosure-closed":
+                var path = new PathBuilder().MoveTo(rect.X, rect.Y);
+                if (item.MarkerType == "disclosure-open")
+                    path.LineTo(rect.Right, rect.Y).LineTo(rect.X + rect.Width / 2, rect.Bottom);
+                else
+                    path.LineTo(rect.Right, rect.Y + rect.Height / 2).LineTo(rect.X, rect.Bottom);
+                dc.FillPath(path.Close().ToPath(), ink);
+                break;
+        }
+    }
+
+    private void PaintText(DrawingSurfacePaintContext context, string text, HtmlTextStyle htmlStyle, UiRect bounds, string? decoration = null)
     {
         var style = new TextStyle
         {
@@ -226,6 +259,12 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         var paragraph = new ParagraphStyle { TextStyle = style };
         var layout = context.TextEngine.CreateLayout(text, paragraph);
         layout.PaintDirect(context.DrawingContext, new UiPoint(bounds.X, bounds.Y));
+        if (decoration is null or "none") return;
+        var thickness = Math.Max(1f, style.FontSize / 16);
+        void Line(float y) => context.DrawingContext.FillRect(new UiRect(bounds.X, y, layout.Width, thickness), style.Color);
+        if (decoration.Contains("underline")) Line(bounds.Bottom - thickness);
+        if (decoration.Contains("line-through")) Line(bounds.Y + bounds.Height / 2);
+        if (decoration.Contains("overline")) Line(bounds.Y);
     }
 
     private void EnsureLayout(float width, float height, TextEngine textEngine)
@@ -257,7 +296,7 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         foreach (var item in result.Items)
         {
             // A block's own border box, not its overflowing glyphs, defines its DOMRect.
-            if (item.Text is not null && result.UsedLayout.GetBox(item.Element) is not null) continue;
+            if (item.MarkerType is not null || item.Text is not null && result.UsedLayout.GetBox(item.Element) is not null) continue;
             var bounds = item.Bounds;
             if (boxes.TryGetValue(item.Element, out var existing))
             {

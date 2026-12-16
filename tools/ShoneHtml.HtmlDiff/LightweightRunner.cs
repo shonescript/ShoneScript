@@ -19,7 +19,7 @@ internal sealed record RunOptions(
     int Width,
     int ViewportHeight,
     int SettleMs,
-    int MaxSegments,
+    int? MaxSegments,
     JsEngineEnum Engine,
     string OutputDirectory,
     string Html);
@@ -123,7 +123,7 @@ internal static class LightweightRunner
             }
             catch (Exception error)
             {
-                snapshot.Notes.Add("轻量引擎执行失败：" + OneLine(error.Message));
+                snapshot.CaptureWarning = "轻量引擎执行失败：" + OneLine(error.Message);
             }
             finally
             {
@@ -145,23 +145,20 @@ internal static class LightweightRunner
         var frame = window.Framebuffer;
         if (frame is null)
         {
-            snapshot.Notes.Add("无头窗口没有可用帧缓冲，跳过截图。");
+            snapshot.CaptureWarning = "无头窗口没有可用帧缓冲，跳过截图。";
             return;
         }
 
-        var pageHeight = (int)System.Math.Ceiling(System.Math.Max(snapshot.PageHeight, frame.Height));
+        if (frame.Width != snapshot.ViewportWidth || frame.Height != snapshot.ViewportHeight)
+            throw new InvalidDataException("帧缓冲尺寸与 CSS 视口不匹配。");
+        var height = Screenshot.CaptureHeight(snapshot, options.MaxSegments);
         var segment = frame.Height;
-        var segments = System.Math.Min(options.MaxSegments,
-            System.Math.Max(1, (int)System.Math.Ceiling(pageHeight / (double)segment)));
-        var height = System.Math.Min(segments * segment, pageHeight);
 
         // 无头窗口的 Framebuffer 实例会被后续帧复用，必须在捕获当场拷进目标位图
-        var stitched = new Bitmap(new PixelSize(frame.Width, height));
-        stitched.Clear(new Color(1f, 1f, 1f, 1f));
+        using var stitched = new Bitmap(new PixelSize(frame.Width, height));
         var capturedCount = 0;
-        for (var index = 0; index < segments; index++)
+        for (var offset = 0; offset < height; offset += segment)
         {
-            var offset = index * segment;
             view.SetScrollOffset(0, offset);
             for (var i = 0; i < 3; i++)
             {
@@ -169,25 +166,19 @@ internal static class LightweightRunner
                 platform.RunFrame();
             }
             var captured = window.Framebuffer;
-            if (captured is null) continue;
+            if (captured is null || captured.Width != frame.Width || captured.Height != segment)
+                throw new InvalidDataException($"截图第 {capturedCount + 1} 段缺失或尺寸发生变化。");
             Stitcher.CopyInto(stitched, offset, captured);
             capturedCount++;
         }
         view.SetScrollOffset(0, 0);
         for (var i = 0; i < 3; i++) platform.RunFrame();
 
-        if (capturedCount == 0)
-        {
-            snapshot.Notes.Add("截图拼接失败。");
-            return;
-        }
-
         Directory.CreateDirectory(options.OutputDirectory);
         var path = Path.Combine(options.OutputDirectory, "lightweight.png");
         File.WriteAllBytes(path, PngCodec.Encode(stitched));
         snapshot.Screenshot = path;
         snapshot.Notes.Add(FormattableString.Invariant($"截图：{stitched.Width}×{stitched.Height}（{capturedCount} 段）"));
-        stitched.Dispose();
     }
 
     /// <summary>读取页面自检脚本写入 #report 的 JSON。</summary>

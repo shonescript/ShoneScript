@@ -21,6 +21,7 @@ internal static class HtmlComputedStyle
         values["display"] = style.Display switch
         {
             HtmlDisplay.Inline => "inline",
+            HtmlDisplay.ListItem => "list-item",
             HtmlDisplay.InlineBlock => "inline-block",
             HtmlDisplay.None => "none",
             HtmlDisplay.Flex => "flex",
@@ -100,6 +101,7 @@ internal static class HtmlComputedStyle
         values["letter-spacing"] = Resolve(style.LetterSpacing) == 0 ? "normal" : Length(style.LetterSpacing);
         values["word-spacing"] = Length(style.WordSpacing);
         values["list-style-type"] = style.ListStyleType;
+        values["list-style-position"] = style.MarkerInside ? "inside" : "outside";
         values["column-count"] = style.ColumnCount > 0 ? Number(style.ColumnCount) : "auto";
         values["vertical-align"] = style.VerticalAlign switch
         {

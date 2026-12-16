@@ -34,4 +34,9 @@
     <Project Path="tests/ShoneProlog.Tests/ShoneProlog.Tests.csproj" />
     <Project Path="tests/ShonePy.Tests/ShonePy.Tests.csproj" />
   </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/ShoneHtml.HtmlDiff/ShoneHtml.HtmlDiff.csproj" />
+    <Project Path="tools/ShoneHtml.SiteCompare/ShoneHtml.SiteCompare.csproj" />
+    <Project Path="tools/ShoneHtml.SiteSmoke/ShoneHtml.SiteSmoke.csproj" />
+  </Folder>
 </Solution>

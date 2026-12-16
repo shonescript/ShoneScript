@@ -35,8 +35,7 @@ internal static class ChromiumRunner
         snapshot.Engine = "WebView 内核(Chromium 无头 · " + browserName + ")";
 
         Directory.CreateDirectory(options.OutputDirectory);
-        var profile = Path.Combine(options.OutputDirectory, "chromium-profile");
-        TryDelete(profile);
+        var profile = Path.Combine(options.OutputDirectory, "chromium-profile-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(profile);
         // 页面副本放在临时 profile 里，跑完随 profile 一起删掉，输出目录只留报告产物。
         var page = Path.Combine(profile, "conformance.html");
@@ -59,6 +58,7 @@ internal static class ChromiumRunner
             {
                 snapshot.PageErrors.Add("未从 --dump-dom 提取到页面自检 JSON。" + dumpError);
                 snapshot.ElapsedMs = stopwatch.ElapsedMilliseconds;
+                TryDelete(profile);
                 return snapshot;
             }
             MeasureViewport(json, out var cssWidth, out var cssHeight);
@@ -76,24 +76,21 @@ internal static class ChromiumRunner
         snapshot.ViewportWidth = snapshot.ViewportWidth > 0 ? snapshot.ViewportWidth : options.Width;
         snapshot.ViewportHeight = snapshot.ViewportHeight > 0 ? snapshot.ViewportHeight : options.ViewportHeight;
 
-        // 整页截图：把窗口开到整页高度（无头模式不受屏幕尺寸限制），再把多出的窗口边距裁掉。
-        var pageHeight = (int)System.Math.Ceiling(System.Math.Max(snapshot.PageHeight, snapshot.ViewportHeight));
-        var marginWidth = windowWidth - snapshot.ViewportWidth;
-        var marginHeight = windowHeight - snapshot.ViewportHeight;
-        var shot = Path.Combine(options.OutputDirectory, "webview.png");
-        TryDeleteFile(shot);
-        RunBrowser(browser, profile, snapshot.ViewportWidth + marginWidth, pageHeight + marginHeight,
-            "--screenshot=" + shot, uri, budget, out var shotError);
-        if (File.Exists(shot))
+        // --screenshot 按给定尺寸直接建立 CSS 视口；复用 --dump-dom 的窗口补偿会导致换行和横向布局偏移。
+        try
         {
-            Stitcher.CropFile(shot, snapshot.ViewportWidth, pageHeight);
-            snapshot.Screenshot = shot;
-            snapshot.Notes.Add(FormattableString.Invariant(
-                $"截图：{snapshot.ViewportWidth}×{pageHeight}（整页单次成图，CSS 视口 {snapshot.ViewportWidth}×{snapshot.ViewportHeight}）"));
+            var pageHeight = Screenshot.CaptureHeight(snapshot);
+            var shot = Path.Combine(profile, "capture.png");
+            RunBrowser(browser, profile, snapshot.ViewportWidth, pageHeight,
+                "--screenshot=" + shot, uri, budget, out var shotError);
+            if (!File.Exists(shot) || shotError.Length > 0) throw new InvalidDataException("未生成有效截图。" + shotError);
+            var target = Path.Combine(options.OutputDirectory, "webview.png");
+            File.Move(shot, target, true);
+            snapshot.Screenshot = target;
         }
-        else
+        catch (Exception error)
         {
-            snapshot.Notes.Add("整页截图失败，JSON 比对仍然有效。" + shotError);
+            snapshot.CaptureWarning = "WebView 截图失败：" + LightweightRunner.OneLine(error.Message);
         }
 
         TryDelete(profile);
@@ -159,16 +156,16 @@ internal static class ChromiumRunner
                 error = "浏览器进程启动失败。";
                 return "";
             }
-            var output = process.StandardOutput.ReadToEnd();
-            var stderr = process.StandardError.ReadToEnd();
+            var output = process.StandardOutput.ReadToEndAsync();
+            var stderr = process.StandardError.ReadToEndAsync();
             if (!process.WaitForExit(180000))
             {
                 try { process.Kill(true); } catch { }
                 error = "浏览器进程超时。";
-                return output;
+                return "";
             }
-            error = process.ExitCode == 0 ? "" : $"浏览器退出码 {process.ExitCode}：{LightweightRunner.OneLine(stderr)}";
-            return output;
+            error = process.ExitCode == 0 ? "" : $"浏览器退出码 {process.ExitCode}：{LightweightRunner.OneLine(stderr.GetAwaiter().GetResult())}";
+            return output.GetAwaiter().GetResult();
         }
         catch (Exception exception)
         {
@@ -314,8 +311,4 @@ internal static class ChromiumRunner
         try { if (Directory.Exists(directory)) Directory.Delete(directory, true); } catch { }
     }
 
-    private static void TryDeleteFile(string path)
-    {
-        try { if (File.Exists(path)) File.Delete(path); } catch { }
-    }
 }

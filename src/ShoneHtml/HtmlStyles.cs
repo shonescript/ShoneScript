@@ -14,7 +14,7 @@ public readonly record struct HtmlTextStyle(string? FontFamily, double FontSize,
     public static readonly HtmlTextStyle Default = new(null, 16, false, false, Color.FromRgb(232, 232, 232));
 }
 
-internal enum HtmlDisplay { Inline, Block, InlineBlock, None, Flex, InlineFlex, Grid, InlineGrid }
+internal enum HtmlDisplay { Inline, Block, InlineBlock, None, Flex, InlineFlex, Grid, InlineGrid, ListItem }
 internal enum HtmlBorderStyle { None, Solid, Dashed, Dotted, Double, Groove, Ridge, Inset, Outset }
 internal enum HtmlPosition { Static, Relative, Absolute, Fixed, Sticky }
 internal enum HtmlFloat { None, Left, Right }
@@ -77,6 +77,8 @@ internal record struct HtmlStyle(HtmlTextStyle Text)
     internal HtmlVerticalAlign VerticalAlign;
     internal CssLength VerticalAlignOffset;
     internal string TextAlign = "start", TextDecorationLine = "none", TextTransform = "none", ListStyleType = "disc";
+    internal bool MarkerInside, HasBefore, HasAfter;
+    internal string? GeneratedContent;
     internal CssLength TextIndent, LetterSpacing, WordSpacing;
     internal int ColumnCount;
     internal int FontWeight = Text.Bold ? 700 : 400;
@@ -197,12 +199,12 @@ internal sealed partial class HtmlStyles
         return null;
     }
 
-    internal HtmlStyle Compute(IElement element, in HtmlStyle parent, double rootFont, Dictionary<string, string>? values = null, bool forPaint = true)
+    internal HtmlStyle Compute(IElement element, in HtmlStyle parent, double rootFont, Dictionary<string, string>? values = null, bool forPaint = true, string? pseudo = null)
     {
         var parentStyle = parent;
         if (parentStyle.UnpaintedTextColor is { } inheritedColor)
             parentStyle.Text = parentStyle.Text with { Color = inheritedColor };
-        var style = DefaultStyle(element, parentStyle, _dark);
+        var style = DefaultStyle(element, parentStyle, _dark, pseudo is not null);
         if (_rules.Count > 0)
         {
             _matching.Clear();
@@ -215,7 +217,7 @@ internal sealed partial class HtmlStyles
             _matching.Sort(Rule.Compare);
         }
 
-        var inlineText = element.GetAttribute("style");
+        var inlineText = pseudo is null ? element.GetAttribute("style") : null;
         Declaration[] inline = string.IsNullOrEmpty(inlineText) ? [] : ReadDeclarations(StripComments(inlineText).AsSpan());
         Dictionary<string, string>? localVariables = null;
         ApplyRules(false, true);
@@ -271,8 +273,10 @@ internal sealed partial class HtmlStyles
                 return;
             foreach (var rule in rules)
             {
-                if (rule.Media.All(MatchesMedia) && Matches(rule, element))
-                    _matching.Add(rule);
+                if (!rule.Media.All(MatchesMedia) || !Matches(rule, element)) continue;
+                if (rule.Pseudo == pseudo) _matching.Add(rule);
+                else if (pseudo is null && rule.Pseudo == "before") style.HasBefore = true;
+                else if (pseudo is null && rule.Pseudo == "after") style.HasAfter = true;
             }
         }
 
@@ -417,7 +421,7 @@ internal sealed partial class HtmlStyles
         return false;
     }
 
-    private static HtmlStyle DefaultStyle(IElement element, HtmlStyle parent, bool dark)
+    private static HtmlStyle DefaultStyle(IElement element, HtmlStyle parent, bool dark, bool generated)
     {
         var style = new HtmlStyle(parent.Text)
         {
@@ -434,11 +438,13 @@ internal sealed partial class HtmlStyles
             LetterSpacing = parent.LetterSpacing,
             WordSpacing = parent.WordSpacing,
             ListStyleType = parent.ListStyleType,
+            MarkerInside = parent.MarkerInside,
             WhiteSpace = parent.WhiteSpace,
             LineHeight = parent.LineHeight,
             UnitlessLineHeight = parent.UnitlessLineHeight,
             Visible = parent.Visible
         };
+        if (generated) return style;
         if (element.LocalName == "html")
         {
             style.Background = dark ? Color.FromRgb(30, 30, 30) : Color.FromRgb(255, 255, 255);
@@ -447,8 +453,8 @@ internal sealed partial class HtmlStyles
         switch (element.LocalName)
         {
             case "html": case "main": case "section": case "article": case "aside": case "nav": case "header":
-            case "footer": case "div": case "form": case "li": case "dt":
-            case "dd": case "figcaption": case "address": case "details": case "summary":
+            case "footer": case "div": case "form": case "dt":
+            case "dd": case "figcaption": case "address": case "details":
             case "table": case "thead": case "tbody": case "tfoot": case "tr": case "caption":
                 style.Display = HtmlDisplay.Block;
                 if (element.LocalName == "dd") style.Margin = default(CssEdges) with { Left = new(40) };
@@ -468,19 +474,30 @@ internal sealed partial class HtmlStyles
                 style.Text = style.Text with { Bold = true };
                 style.TextAlign = "center";
                 break;
-            case "ul": case "ol": case "dl":
+            case "summary":
+                style.Display = HtmlDisplay.Block;
+                if (HtmlPage.IsDisclosureSummary(element))
+                {
+                    style.Display = HtmlDisplay.ListItem;
+                    style.MarkerInside = true;
+                    style.ListStyleType = element.ParentElement!.HasAttribute("open") ? "disclosure-open" : "disclosure-closed";
+                }
+                break;
+            case "li":
+                style.Display = HtmlDisplay.ListItem;
+                style.ListStyleType = MarkerType(element.GetAttribute("type"), style.ListStyleType);
+                break;
+            case "ul": case "ol": case "menu": case "dl":
                 style.Display = HtmlDisplay.Block;
                 var depth = 0;
                 for (var ancestor = element.ParentElement; ancestor is not null && depth < 2; ancestor = ancestor.ParentElement)
-                    if (ancestor.LocalName is "ul" or "ol" or "dl") depth++;
+                    if (ancestor.LocalName is "ul" or "ol" or "menu" or "dl") depth++;
                 if (depth == 0) style.Margin = new(new(1, CssUnit.Em), default, new(1, CssUnit.Em), default);
                 if (element.LocalName != "dl")
                 {
                     style.Padding = new(default, default, default, new(40));
-                    style.ListStyleType = element.LocalName == "ol" ? element.GetAttribute("type") switch
-                    {
-                        "i" => "lower-roman", "I" => "upper-roman", "a" => "lower-alpha", "A" => "upper-alpha", _ => "decimal"
-                    } : depth switch { 0 => "disc", 1 => "circle", _ => "square" };
+                    var defaultMarker = element.LocalName == "ol" ? "decimal" : depth switch { 0 => "disc", 1 => "circle", _ => "square" };
+                    style.ListStyleType = MarkerType(element.GetAttribute("type"), defaultMarker);
                 }
                 break;
             case "body":
@@ -523,6 +540,7 @@ internal sealed partial class HtmlStyles
                 if (element.LocalName == "sub") style.VerticalAlign = HtmlVerticalAlign.Sub;
                 if (element.LocalName == "sup") style.VerticalAlign = HtmlVerticalAlign.Super;
                 break;
+            case "abbr" when element.HasAttribute("title"):
             case "u": case "ins": style.TextDecorationLine = "underline"; break;
             case "s": case "strike": case "del": style.TextDecorationLine = "line-through"; break;
             case "mark":
@@ -596,6 +614,12 @@ internal sealed partial class HtmlStyles
             style.Display = HtmlDisplay.None;
         return style;
     }
+
+    private static string MarkerType(string? type, string fallback) => type switch
+    {
+        "1" => "decimal", "i" => "lower-roman", "I" => "upper-roman", "a" => "lower-alpha", "A" => "upper-alpha",
+        _ => type?.ToLowerInvariant() switch { "disc" => "disc", "circle" => "circle", "square" => "square", _ => fallback }
+    };
 
     private static CssLength? AttributeLength(IElement? element, string name, bool allowPercent = false)
     {
@@ -870,7 +894,7 @@ internal sealed partial class HtmlStyles
 
     private static HtmlDisplay? ParseDisplay(string value) => value switch
     {
-        "none" => HtmlDisplay.None, "block" => HtmlDisplay.Block, "inline" => HtmlDisplay.Inline,
+        "none" => HtmlDisplay.None, "block" => HtmlDisplay.Block, "inline" => HtmlDisplay.Inline, "list-item" => HtmlDisplay.ListItem,
         "inline-block" => HtmlDisplay.InlineBlock, "flex" => HtmlDisplay.Flex, "inline-flex" => HtmlDisplay.InlineFlex,
         "grid" => HtmlDisplay.Grid, "inline-grid" => HtmlDisplay.InlineGrid, _ => null
     };
@@ -1019,7 +1043,7 @@ internal sealed partial class HtmlStyles
             case "display":
                 style.Display = ParseDisplay(keyword) ?? (keyword switch
                 {
-                    "list-item" or "flow-root" => HtmlDisplay.Block, "initial" => HtmlDisplay.Inline,
+                    "flow-root" => HtmlDisplay.Block, "initial" or "unset" => HtmlDisplay.Inline,
                     "inherit" => parent.Display, _ => style.Display
                 });
                 break;
@@ -1218,6 +1242,10 @@ internal sealed partial class HtmlStyles
             case "text-overflow":
                 style.Ellipsis = inherit ? parent.Ellipsis : keyword == "ellipsis";
                 break;
+            case "content":
+                style.GeneratedContent = value.Length >= 2 && value[0] is '\'' or '"' && value[^1] == value[0]
+                    ? value[1..^1] : null;
+                break;
             case "text-transform":
                 if (keyword is "uppercase" or "lowercase" or "capitalize" or "none") style.TextTransform = keyword;
                 else if (inherit || keyword == "unset") style.TextTransform = parent.TextTransform;
@@ -1234,11 +1262,22 @@ internal sealed partial class HtmlStyles
                     if (decoration.Length > 0) style.TextDecorationLine = decoration;
                 }
                 break;
-            case "list-style-type": case "list-style":
+            case "list-style-type": case "list-style-position": case "list-style":
+                if (declaration.Name != "list-style-type")
+                {
+                    if (inherit || keyword == "unset") style.MarkerInside = parent.MarkerInside;
+                    else if (keyword is "inside" or "outside" or "initial" || declaration.Name == "list-style")
+                        style.MarkerInside = keyword.Split(HtmlSpace).Contains("inside");
+                }
+                if (declaration.Name == "list-style-position") break;
                 if (inherit || keyword == "unset") style.ListStyleType = parent.ListStyleType;
                 else if (initial) style.ListStyleType = "disc";
-                else foreach (var item in keyword.Split(HtmlSpace, StringSplitOptions.RemoveEmptyEntries))
-                    if (item is not ("outside" or "inside") && !item.Contains('(')) style.ListStyleType = item;
+                else
+                {
+                    if (declaration.Name == "list-style") style.ListStyleType = "disc";
+                    foreach (var item in keyword.Split(HtmlSpace, StringSplitOptions.RemoveEmptyEntries))
+                        if (item is not ("outside" or "inside") && !item.Contains('(')) style.ListStyleType = item;
+                }
                 break;
             case "column-count":
                 if (inherit) style.ColumnCount = parent.ColumnCount;
@@ -1909,7 +1948,7 @@ internal sealed partial class HtmlStyles
     }
 
     private sealed record Rule(Compound[] Parts, char[] Combinators, int IdCount, int ClassCount, int TagCount,
-        int Order, Declaration[] Declarations, string[] Media)
+        int Order, Declaration[] Declarations, string[] Media, string? Pseudo)
     {
         internal string Key => Parts[^1].Key;
 
@@ -1930,6 +1969,15 @@ internal sealed partial class HtmlStyles
             var classes = 0;
             var tags = 0;
             selector = selector.Trim();
+            string? pseudo = selector.EndsWith(":before", StringComparison.OrdinalIgnoreCase) ? "before" :
+                selector.EndsWith(":after", StringComparison.OrdinalIgnoreCase) ? "after" : null;
+            if (pseudo is not null)
+            {
+                selector = selector[..^(pseudo.Length + 1)];
+                if (selector.EndsWith(":")) selector = selector[..^1];
+                if (selector.IsEmpty) selector = "*";
+                tags++;
+            }
             while (!selector.IsEmpty)
             {
                 var offset = FindDelimiter(selector, " \t\r\n\f>+~");
@@ -1948,7 +1996,7 @@ internal sealed partial class HtmlStyles
                 combinators.Add(relation);
             }
             if (parts.Count == 0) return false;
-            rule = new([.. parts], [.. combinators], ids, classes, tags, order, declarations, media);
+            rule = new([.. parts], [.. combinators], ids, classes, tags, order, declarations, media, pseudo);
             return true;
         }
     }

@@ -67,7 +67,10 @@ public sealed class ReplacementSizingTests
             <!doctype html><img id=a alt='hello' width=100 height=90 style='line-height:24px'><img id=b alt=''>
             """);
         var layout = Layout(page);
-        var box = Assert.Single(layout.Items, item => item.Element.Id == "a" && item.Text is null);
+        var box = Assert.Single(layout.Items, item => item.Element.Id == "a" && item.Text is null && item.MarkerType is null);
+        var icon = Assert.Single(layout.Items, item => item.Element.Id == "a" && item.MarkerType == "broken-image");
+        Assert.Equal(16, icon.Bounds.Width);
+        Assert.Equal(icon.Bounds.Right, layout.Items.Single(item => item.Text == "hello").Bounds.Left);
         Assert.Equal(16 + 5 * 8, box.Bounds.Width);
         Assert.Equal(24, box.Bounds.Height);
         Assert.Null(box.ImageBounds);

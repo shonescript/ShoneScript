@@ -18,6 +18,8 @@ public readonly record struct HtmlDrawItem(Rect Bounds, IElement Element, Color?
     internal int RootStackLevel { get; init; }
     internal PaintGeometry? Geometry { get; init; }
     internal string? ObjectFit { get; init; }
+    public string? MarkerType { get; init; }
+    internal string? TextDecoration { get; init; }
     internal BackgroundPaint? Backdrop { get; init; }
     internal sealed record BackgroundPaint(string Image, string? Size, string? Position, string? Repeat);
     internal BorderPaint? Borders { get; init; }
@@ -425,11 +427,12 @@ public sealed partial class HtmlLayout
         {
             // Keep one frame per open DOM element. Sibling runs do not grow the stack.
             var frames = new Stack<Frame>();
-            if (Enter(root, parent, flow, out var rootFrame, isRoot, rootStyle, forceWidth, forceHeight)) frames.Push(rootFrame);
+            if (Enter(root, parent, flow, out var rootFrame, isRoot, rootStyle, forceWidth, forceHeight)) PushFrame(rootFrame);
             while (frames.TryPop(out var frame))
             {
                 if (frame.Next is not { } child)
                 {
+                    if (frame.Style.HasAfter) AddGenerated(frame, "after");
                     Leave(frame);
                     continue;
                 }
@@ -437,8 +440,23 @@ public sealed partial class HtmlLayout
                 if (child is IText text)
                     frame.Content.AddText(text.Data, frame.Element, frame.Style);
                 else if (child is IElement element && Enter(element, frame.Style, frame.Content, out var childFrame))
-                    frames.Push(childFrame);
+                    PushFrame(childFrame);
             }
+
+            void PushFrame(in Frame frame)
+            {
+                if (frame.Style.HasBefore) AddGenerated(frame, "before");
+                frames.Push(frame);
+            }
+        }
+
+        private void AddGenerated(in Frame frame, string pseudo)
+        {
+            var generated = styles.Compute(frame.Element, frame.Style, _rootFont, pseudo: pseudo);
+            if (generated.Display == HtmlDisplay.None || generated.GeneratedContent is not { Length: > 0 } value) return;
+            if (generated.Display == HtmlDisplay.Block) frame.Content.FlushLine();
+            frame.Content.AddText(value, frame.Element, generated);
+            if (generated.Display == HtmlDisplay.Block) frame.Content.FlushLine();
         }
 
         private static Point Flatten(Plane plane, List<HtmlDrawItem> result, List<HtmlScrollRegion> regions, bool fixedPosition)
@@ -632,14 +650,6 @@ public sealed partial class HtmlLayout
             var x = isolated ? 0 : flow.X + margin.Left;
             var y = isolated ? 0 : flow.Y + margin.Top;
             var position = style.Position == HtmlPosition.Static && !transforms ? flow.Position : new PositionContext(contentPlane);
-            if (GetOrderedListMarker(element) is { } marker)
-            {
-                var markerSize = MeasureText(marker, style.Text);
-                var markerWidth = Math.Max(0, markerSize.Width);
-                var markerHeight = Math.Max(markerSize.Height, style.Text.FontSize);
-                contentPlane.Items.Add(new(new(new Rect(x + insets.Left - markerWidth - 4, y + insets.Top,
-                    markerWidth, markerHeight), element, null, default, 0, marker, style.Text)));
-            }
             var item = AddBox(contentPlane, element, style, border);
             if (style.HasBorder)
             {
@@ -652,6 +662,7 @@ public sealed partial class HtmlLayout
             var content = new Flow(this, contentPlane, x + insets.Left, y + insets.Top,
                 outerWidth - insets.Horizontal, explicitHeight, style, position);
             if (!isolated && !IsContainer(style.Display)) content.InheritFloats(flow);
+            if (style.Display == HtmlDisplay.ListItem) content.PlaceMarker(element);
             frame = new(element, first, style, flow, content, item, new(x, y, outerWidth, 0), margin, insets, null,
                 isolated, isAtomic, border, forceWidth is null && preferred is null, OnlyChild: closed, Floating: floating);
             if (replacement is { } substitute)
@@ -671,6 +682,12 @@ public sealed partial class HtmlLayout
                     ControlBounds = substitute.Control ? surface : null,
                     ObjectFit = style.ObjectFit
                 } };
+                if (!substitute.Control && substitute.Alt is not null && element.GetAttribute("alt") != "")
+                {
+                    var side = Math.Min(16, Math.Min(surface.Width, surface.Height));
+                    var icon = new Rect(surface.X, surface.Y, side, side);
+                    contentPlane.Items.Add(new(new HtmlDrawItem(icon, element, null, default, 0, null, style.Text) { MarkerType = "broken-image" }));
+                }
                 if (substitute.Alt is { Length: > 0 } alt && surface.Width > 0 && surface.Height > 0)
                 {
                     var measured = MeasureText(alt, style.Text);
@@ -1411,19 +1428,6 @@ public sealed partial class HtmlLayout
         private Edges Resolve(CssEdges edges, double width, double font) => new(edges.Top.Resolve(width, font, _rootFont),
             edges.Right.Resolve(width, font, _rootFont), edges.Bottom.Resolve(width, font, _rootFont), edges.Left.Resolve(width, font, _rootFont));
 
-        private static string? GetOrderedListMarker(IElement element)
-        {
-            if (element.LocalName != "li") return null;
-            var orderedList = element.ParentElement;
-            if (orderedList is null || orderedList.LocalName != "ol") return null;
-
-            var value = long.TryParse(orderedList.GetAttribute("start"), NumberStyles.Integer,
-                CultureInfo.InvariantCulture, out var start) ? start : 1;
-            for (var sibling = element.PreviousElementSibling; sibling is not null; sibling = sibling.PreviousElementSibling)
-                if (sibling.LocalName == "li") value++;
-            return value.ToString(CultureInfo.InvariantCulture) + ".";
-        }
-
         private static int AddBox(Plane plane, IElement element, in HtmlStyle style, double border)
         {
             var index = plane.Items.Count;
@@ -1523,6 +1527,7 @@ public sealed partial class HtmlLayout
             private readonly StringBuilder _text = new();
             private IElement? _textElement;
             private HtmlTextStyle _textStyle;
+            private string? _decoration;
             private double _textStart;
             private double _textEnd;
             private double _textHeight;
@@ -1689,6 +1694,7 @@ public sealed partial class HtmlLayout
                     FlushText();
                     _textElement = element;
                     _textStyle = tokenStyle.Text;
+                    _decoration = tokenStyle.TextDecorationLine;
                     _textStart = Cursor;
                     _textHeight = 0;
                 }
@@ -1711,7 +1717,7 @@ public sealed partial class HtmlLayout
                 var run = _text.ToString();
                 if (style.Ellipsis && style.OverflowX != HtmlOverflow.Visible && _textEnd > LineRight)
                     run = Ellipsize(run, LineRight - _textStart);
-                Plane.Items.Add(new(new(bounds, element, null, default, 0, run, _textStyle)));
+                Plane.Items.Add(new(new HtmlDrawItem(bounds, element, null, default, 0, run, _textStyle) { TextDecoration = _decoration }));
                 _textElement = null;
                 _text.Clear();
             }

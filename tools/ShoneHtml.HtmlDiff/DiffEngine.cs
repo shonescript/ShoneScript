@@ -347,6 +347,8 @@ internal static class DiffEngine
                           $"探针 {lightweight.Probes.Count} · 脚本错误 {lightweight.ScriptErrors.Count} · 页面错误 {lightweight.PageErrors.Count} · {lightweight.ElapsedMs}ms");
         Console.WriteLine($"WebView ：页高 {webview.PageHeight:0}px · 探针 {webview.Probes.Count} · " +
                           $"页面错误 {webview.PageErrors.Count} · {webview.ElapsedMs}ms");
+        Console.WriteLine(lightweight.Coverage.Summary("轻量引擎"));
+        Console.WriteLine(webview.Coverage.Summary("WebView"));
         foreach (var note in lightweight.Notes) Console.WriteLine("  轻量备注：" + note);
         foreach (var note in webview.Notes) Console.WriteLine("  WebView 备注：" + note);
         foreach (var error in lightweight.ScriptErrors.Take(8)) Console.WriteLine("  轻量脚本错误：" + error);
@@ -397,6 +399,10 @@ internal static class DiffEngine
         var missing = cases.Sum(entry => entry.Missing);
         builder.AppendLine($"**探针合计 {ok + diff + unsupported + missing}：一致 {ok} · 差异 {diff} · 样式未实现 {unsupported} · 缺失 {missing}**");
         builder.AppendLine();
+        builder.AppendLine("- " + Escape(lightweight.Coverage.Summary("轻量引擎")));
+        builder.AppendLine("- " + Escape(webview.Coverage.Summary("WebView")));
+        builder.AppendLine();
+        builder.AppendLine("> 探针结论不代表截图完整或像素一致。截图按两端用例盒并集检查范围与空白区域。");
         builder.AppendLine("> 「样式未实现」= 轻量引擎 `getComputedStyle` 未返回该属性（WebView 侧有值），属实现缺失；");
         builder.AppendLine("> 「差异」= 两边都有值但不一致，或几何位置/尺寸超出 2px 容差。");
         builder.AppendLine();
@@ -441,8 +447,8 @@ internal static class DiffEngine
     public static void WriteHtml(string path, List<CaseSummary> cases, List<DiffRow> rows,
         Snapshot lightweight, Snapshot webview)
     {
-        var lightImage = Encode(lightweight.Screenshot);
-        var webImage = Encode(webview.Screenshot);
+        var lightImage = ImageUrl(lightweight);
+        var webImage = ImageUrl(webview);
         var builder = new StringBuilder();
         var ok = cases.Sum(entry => entry.Ok);
         var diff = cases.Sum(entry => entry.Diff);
@@ -480,6 +486,9 @@ code{background:#eaeef2;padding:1px 4px;border-radius:4px}
         builder.AppendLine($"<p>轻量引擎：{Escape(lightweight.Engine)} · DOM {lightweight.DomNodes} 节点 · 布局项 {lightweight.LayoutItems} · " +
                            $"页高 {lightweight.PageHeight:0}px · {lightweight.ElapsedMs} ms ｜ WebView 基准：页高 {webview.PageHeight:0}px · {webview.ElapsedMs} ms</p></header>");
         builder.AppendLine("<main>");
+        foreach (var (engine, coverage) in new[] { ("轻量引擎", lightweight.Coverage), ("WebView", webview.Coverage) })
+            builder.AppendLine($"<p class=\"tag {(coverage.Complete ? "ok" : "bad")}\">{Escape(coverage.Summary(engine))}</p>");
+        builder.AppendLine("<p>探针结论不代表截图完整或像素一致。截图按两端用例盒并集检查范围与空白区域。</p>");
         builder.AppendLine($"<div class=\"kpi\"><div><span>探针总数</span><b>{ok + diff + unsupported + missing}</b></div>" +
                            $"<div><span>一致</span><b style=\"color:#1a7f37\">{ok}</b></div>" +
                            $"<div><span>差异</span><b style=\"color:#b91c1c\">{diff}</b></div>" +
@@ -505,33 +514,20 @@ code{background:#eaeef2;padding:1px 4px;border-radius:4px}
                                $"<td>{Escape(row.Status)}</td><td>{Escape(row.Detail)}</td></tr>");
         builder.AppendLine("</tbody></table>");
 
-        if (lightImage is not null && webImage is not null)
+        if (lightImage is not null || webImage is not null)
         {
-            // 两张整页截图各只内联一次，逐用例用 background-position 裁剪，避免报告体积爆炸
-            builder.AppendLine($"<style>.shot-light{{background-image:url(data:image/png;base64,{lightImage});" +
-                               $"background-repeat:no-repeat;background-size:{lightweight.ViewportWidth}px auto}}" +
-                               $".shot-web{{background-image:url(data:image/png;base64,{webImage});" +
-                               $"background-repeat:no-repeat;background-size:{webview.ViewportWidth}px auto}}" +
-                               ".shot{width:100%;background-color:#fff}</style>");
+            builder.AppendLine($"<style>.shot-light{{background-image:url('{lightImage}')}}.shot-web{{background-image:url('{webImage}')}}</style>");
             builder.AppendLine("<h2 style=\"font-size:16px\">逐用例并排截图</h2>");
-            var webCases = webview.Cases.ToDictionary(entry => entry.Id, StringComparer.Ordinal);
-            var lightCases = lightweight.Cases.ToDictionary(entry => entry.Id, StringComparer.Ordinal);
-            foreach (var entry in cases)
+            // 以真实案例为准：有的用例无独立探针，另有部分探针汇总项并非页面卡片。
+            foreach (var entry in webview.Cases.Concat(lightweight.Cases).DistinctBy(row => row.Id))
             {
-                lightCases.TryGetValue(entry.Id, out var lightCase);
-                webCases.TryGetValue(entry.Id, out var webCase);
-                var lightBox = lightCase?.Box;
-                var webBox = webCase?.Box;
-                if (lightBox is null && webBox is null) continue;
-                var height = (int)System.Math.Ceiling((double)System.Math.Max(lightBox?.H ?? 0d, webBox?.H ?? 0d)) + 8;
-                if (height < 12) height = 12;
-                var bad = entry.Diff + entry.Missing > 0;
+                var summary = cases.FirstOrDefault(row => row.Id == entry.Id);
+                var shotMissing = !lightweight.Coverage.Regions.ContainsKey(entry.Id) || !webview.Coverage.Regions.ContainsKey(entry.Id);
+                var bad = shotMissing || summary is { Diff: > 0 } or { Missing: > 0 };
                 builder.AppendLine($"<div class=\"case\"><h3>{Escape(entry.Id)} · {Escape(entry.Title)}" +
-                                   $"<span class=\"tag {(bad ? "bad" : "ok")}\">{entry.Verdict}</span></h3><div class=\"pair\">");
-                builder.AppendLine($"<div class=\"col\"><h4>轻量引擎</h4>" +
-                                   $"<div class=\"shot shot-light\" style=\"height:{height}px;background-position:0 -{(int)(lightBox?.Y ?? 0)}px\"></div></div>");
-                builder.AppendLine($"<div class=\"col\"><h4>WebView 基准</h4>" +
-                                   $"<div class=\"shot shot-web\" style=\"height:{height}px;background-position:0 -{(int)(webBox?.Y ?? 0)}px\"></div></div>");
+                                   $"<span class=\"tag {(bad ? "bad" : "ok")}\">{(shotMissing ? "截图异常" : summary?.Verdict ?? "无独立探针")}</span></h3><div class=\"pair\">");
+                AppendShot("轻量引擎", "light", lightweight.Coverage, entry.Id);
+                AppendShot("WebView 基准", "web", webview.Coverage, entry.Id);
                 builder.AppendLine("</div>");
                 var caseRows = rows.Where(row => row.Case == entry.Id).Take(14).ToList();
                 if (caseRows.Count > 0)
@@ -549,81 +545,52 @@ code{background:#eaeef2;padding:1px 4px;border-radius:4px}
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, builder.ToString());
         Console.WriteLine("已写出 HTML 报告：" + path);
+
+        void AppendShot(string label, string engine, ScreenshotCoverage coverage, string id)
+        {
+            builder.AppendLine($"<div class=\"col\"><h4>{label}</h4>");
+            if (coverage.Regions.TryGetValue(id, out var rect))
+                builder.AppendLine($"<div class=\"shot\"><div class=\"shot-{engine}\" style=\"width:{rect.Width}px;height:{rect.Height}px;background-repeat:no-repeat;background-position:-{rect.X}px -{rect.Y}px\"></div></div>");
+            else builder.AppendLine("<span class=\"tag bad\">截图未完整覆盖或无有效内容</span>");
+            builder.AppendLine("</div>");
+        }
     }
 
     /// <summary>导出单个用例的左右并排对比图，便于直接贴到缺陷单里。</summary>
     public static bool WriteCasePair(string outputPath, Snapshot lightweight, Snapshot webview, string caseId)
     {
-        if (lightweight.Screenshot is null || webview.Screenshot is null) return false;
-        var lightBox = lightweight.Cases.FirstOrDefault(entry => entry.Id == caseId)?.Box;
-        var webBox = webview.Cases.FirstOrDefault(entry => entry.Id == caseId)?.Box;
-        if (lightBox is null && webBox is null) return false;
-
-        var lightImage = PngCodec.Load(lightweight.Screenshot);
-        var webImage = PngCodec.Load(webview.Screenshot);
-        Console.WriteLine($"源图：轻量 {lightImage.Width}×{lightImage.Height}，WebView {webImage.Width}×{webImage.Height}；" +
-                          FormattableString.Invariant($"用例盒：轻量[{lightBox}] WebView[{webBox}]"));
-        var lightScale = lightImage.Width / (double)System.Math.Max(1, lightweight.ViewportWidth);
-        var webScale = webImage.Width / (double)System.Math.Max(1, webview.ViewportWidth);
-
-        var lightCrop = lightBox is null ? null : Stitcher.Crop(lightImage,
-            (int)(lightBox.X * lightScale), (int)(lightBox.Y * lightScale),
-            (int)(lightBox.W * lightScale), (int)(lightBox.H * lightScale) + 6);
-        var webCrop = webBox is null ? null : Stitcher.Crop(webImage,
-            (int)(webBox.X * webScale), (int)(webBox.Y * webScale),
-            (int)(webBox.W * webScale), (int)(webBox.H * webScale) + 6);
-        if (lightCrop is null && webCrop is null) return false;
-
-        var panelWidth = System.Math.Max(lightCrop?.Width ?? 1, (int)System.Math.Round((webCrop?.Width ?? 1) / webScale));
-        var lightPanelHeight = lightCrop is null ? 0 : (int)System.Math.Round(lightCrop.Height / lightScale);
-        var webPanelHeight = webCrop is null ? 0 : (int)System.Math.Round(webCrop.Height / webScale);
-        var panelHeight = System.Math.Max(System.Math.Max(lightPanelHeight, webPanelHeight), 1);
-        const int gap = 12;
-
-        var width = panelWidth * 2 + gap;
-        var height = panelHeight;
-        var canvas = new byte[width * height * 4];
-        for (var index = 0; index < canvas.Length; index += 4)
+        try
         {
-            canvas[index] = 255; canvas[index + 1] = 255; canvas[index + 2] = 255; canvas[index + 3] = 255;
+            using var light = Stitcher.CropCase(lightweight, caseId);
+            using var web = Stitcher.CropCase(webview, caseId);
+            const int gap = 12;
+            var panelWidth = Math.Max(light.Width, web.Width);
+            var width = 2 * panelWidth + gap;
+            var height = Math.Max(light.Height, web.Height);
+            if (!Screenshot.Fits(width, height)) throw new InvalidDataException("并排截图超出内存安全限制。");
+            using var composed = new ImagingBitmap(new PixelSize(width, height));
+            composed.Clear(new global::AwAUI.Color(1f, 1f, 1f, 1f));
+            // 保持 1:1，较短一侧留白，而非拉伸到与另一侧相同的尺寸。
+            for (var y = 0; y < light.Height; y++) light.GetRow(y).CopyTo(composed.GetRow(y));
+            for (var y = 0; y < web.Height; y++) web.GetRow(y).CopyTo(composed.GetRow(y)[((panelWidth + gap) * 4)..]);
+            PngCodec.Save(composed, outputPath);
+            Console.WriteLine($"已导出用例对比图：{outputPath}（{width}×{height}）");
+            return true;
         }
-
-        Blit(lightCrop, canvas, width, 0, 0, panelWidth, panelHeight);
-        Blit(webCrop, canvas, width, panelWidth + gap, 0, panelWidth, panelHeight);
-
-        var composed = ImagingBitmap.FromRgbaUnpremultiplied(canvas, new PixelSize(width, height));
-        Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
-        PngCodec.Save(composed, outputPath);
-        Console.WriteLine($"已导出用例对比图：{outputPath}（{width}×{height}）");
-        return true;
-
-        static void Blit(ImagingBitmap? source, byte[] destination, int destinationWidth,
-            int offsetX, int offsetY, int panelWidth, int panelHeight)
+        catch (Exception error)
         {
-            if (source is null) return;
-            var rgba = source.ToRgbaUnpremultiplied();
-            var sourceStride = source.Width * 4;
-            for (var y = 0; y < panelHeight; y++)
-            {
-                var sourceY = System.Math.Min(source.Height - 1, y * source.Height / panelHeight);
-                for (var x = 0; x < panelWidth; x++)
-                {
-                    var sourceX = System.Math.Min(source.Width - 1, x * source.Width / panelWidth);
-                    var from = sourceY * sourceStride + sourceX * 4;
-                    var to = ((offsetY + y) * destinationWidth + offsetX + x) * 4;
-                    destination[to] = rgba[from];
-                    destination[to + 1] = rgba[from + 1];
-                    destination[to + 2] = rgba[from + 2];
-                    destination[to + 3] = 255;
-                }
-            }
+            Console.Error.WriteLine("裁剪失败：" + LightweightRunner.OneLine(error.Message));
+            return false;
         }
     }
 
-    private static string? Encode(string? path)    {
-        if (path is null || !File.Exists(path)) return null;
-        try { return Convert.ToBase64String(File.ReadAllBytes(path)); }
-        catch { return null; }
+    private static string? ImageUrl(Snapshot snapshot)
+    {
+        if (snapshot.Screenshot is not { } path || snapshot.Coverage.Covered == 0) return null;
+        // 大文件不复制成多份 Base64 字符串，直接引用报告同目录中的 PNG。
+        return new FileInfo(path).Length > 4 * 1024 * 1024
+            ? Uri.EscapeDataString(Path.GetFileName(path))
+            : "data:image/png;base64," + Convert.ToBase64String(File.ReadAllBytes(path));
     }
 
     private static string Escape(string value) =>
