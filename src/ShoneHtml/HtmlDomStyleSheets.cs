@@ -12,6 +12,21 @@ public sealed partial class HtmlPage
 
     private void CollectStyleValues(IElement element, Dictionary<string, string> values, HtmlLayoutMetrics metrics)
     {
+        var styles = PrepareStyles(metrics);
+        try { styles.Compute(element, new HtmlStyle(HtmlTextStyle.Default), HtmlTextStyle.Default.FontSize, values); }
+        finally { styles.EndLayout(); }
+    }
+
+    /// <summary>按真实祖先链计算级联样式（含 UA 默认值与继承），供 getComputedStyle 使用。</summary>
+    internal HtmlStyle ComputeElementStyle(IElement element, HtmlLayoutMetrics metrics)
+    {
+        var styles = PrepareStyles(metrics);
+        try { return styles.ComputeInherited(element, HtmlTextStyle.Default.FontSize); }
+        finally { styles.EndLayout(); }
+    }
+
+    private HtmlStyles PrepareStyles(HtmlLayoutMetrics metrics)
+    {
         var styles = _computedStyles ??= new HtmlStyles();
         if (_styleSourcesDirty)
         {
@@ -19,8 +34,7 @@ public sealed partial class HtmlPage
             _styleSourcesDirty = false;
         }
         styles.BeginLayout(metrics.Width, metrics.Height, FocusedElement, null, null);
-        try { styles.Compute(element, new HtmlStyle(HtmlTextStyle.Default), HtmlTextStyle.Default.FontSize, values); }
-        finally { styles.EndLayout(); }
+        return styles;
     }
 }
 

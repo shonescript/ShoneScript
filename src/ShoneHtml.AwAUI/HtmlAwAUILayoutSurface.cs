@@ -43,6 +43,8 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         _page = page ?? throw new ArgumentNullException(nameof(page));
         Key = page;
         HtmlCssBridge.EnsureRegistered();
+        // CSSOM 读取（getComputedStyle/getBoundingClientRect）需要实测盒模型：按需排版，等价于浏览器的同步重排。
+        _page.LayoutBoxesProvider = EnsureLayoutBoxes;
     }
 
     public HtmlPage Page => _page;
@@ -79,6 +81,7 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         if (_disposed) return;
         _disposed = true;
         _page.Changed -= OnPageChanged;
+        _page.LayoutBoxesProvider = null;
         foreach (var child in _children.Values) child.Dispose();
         _children.Clear();
         SurfaceRef.Current?.ClearStyleOverrides();
@@ -117,6 +120,14 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         EnsureLayout(width, context.AvailableHeight, context.TextEngine);
         var height = _result is { Height: var value } && value > 0 ? (float)value : 1;
         return new UiSize(width, height);
+    }
+
+    /// <summary>供 CSSOM 按需取实测盒模型；尚未测量过（无文本引擎）时返回 null，调用方退回声明值。</summary>
+    private IReadOnlyDictionary<IElement, HtmlDomRect>? EnsureLayoutBoxes()
+    {
+        if (_disposed || _textEngine is null || _width <= 0) return _page.LayoutBoxes;
+        EnsureLayout(_width, _height, _textEngine);
+        return _page.LayoutBoxes;
     }
 
     private void Paint(DrawingSurfacePaintContext context) =>
@@ -212,7 +223,28 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
             focusedElement: _page.FocusedElement,
             dark: true);
         _frame = null;
+        PublishLayoutBoxes(_result);
         TrimImageCache();
+    }
+
+    /// <summary>把最近一次布局的元素盒模型回写给页面，供 getBoundingClientRect / getComputedStyle 使用实测值。</summary>
+    private void PublishLayoutBoxes(HtmlLayoutResult result)
+    {
+        var boxes = new Dictionary<IElement, HtmlDomRect>(ReferenceEqualityComparer.Instance);
+        foreach (var item in result.Items)
+        {
+            var bounds = item.Bounds;
+            if (boxes.TryGetValue(item.Element, out var existing))
+            {
+                var left = Math.Min(existing.X, bounds.X);
+                var top = Math.Min(existing.Y, bounds.Y);
+                var right = Math.Max(existing.X + existing.Width, bounds.X + bounds.Width);
+                var bottom = Math.Max(existing.Y + existing.Height, bounds.Y + bounds.Height);
+                boxes[item.Element] = new(left, top, Math.Max(0, right - left), Math.Max(0, bottom - top));
+            }
+            else boxes[item.Element] = new(bounds.X, bounds.Y, Math.Max(0, bounds.Width), Math.Max(0, bounds.Height));
+        }
+        _page.LayoutBoxes = boxes;
     }
 
     private static LayoutSize MeasureText(string text, HtmlTextStyle htmlStyle, TextEngine engine)

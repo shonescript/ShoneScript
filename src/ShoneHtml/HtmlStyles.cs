@@ -15,6 +15,7 @@ public readonly record struct HtmlTextStyle(string? FontFamily, double FontSize,
 }
 
 internal enum HtmlDisplay { Inline, Block, InlineBlock, None, Flex, InlineFlex, Grid, InlineGrid }
+internal enum HtmlBorderStyle { None, Solid, Dashed, Dotted, Double, Groove, Ridge, Inset, Outset }
 internal enum HtmlPosition { Static, Relative, Absolute, Fixed }
 public enum HtmlOverflow { Visible, Hidden, Clip, Auto, Scroll }
 internal enum HtmlAlign { Normal, Start, Center, End, Stretch, SpaceBetween, SpaceAround, SpaceEvenly }
@@ -69,6 +70,7 @@ internal record struct HtmlStyle(HtmlTextStyle Text)
     internal Color? Background;
     internal Color? BorderColor;
     internal CssLength BorderWidth = new(3);
+    internal HtmlBorderStyle BorderStyle = HtmlBorderStyle.Solid;
     internal CssLength? BorderRadius;
     internal double Opacity = 1;
     internal bool Visible = true;
@@ -222,6 +224,23 @@ internal sealed partial class HtmlStyles
             if (values is not null) values[declaration.Name] = declaration.Value;
             else Apply(ref style, declaration, parentStyle, rootFont);
         }
+    }
+
+    /// <summary>
+    /// 按真实祖先链计算元素的级联样式（含 UA 默认值与继承），供 CSSOM 使用。
+    /// 与布局调用 <see cref="Compute"/> 的路径一致，但不依赖布局结果，脚本在排版前调用也成立。
+    /// </summary>
+    internal HtmlStyle ComputeInherited(IElement element, double rootFont)
+    {
+        List<IElement> ancestors = [];
+        for (var parent = element.ParentElement; parent is not null; parent = parent.ParentElement) ancestors.Add(parent);
+        var style = new HtmlStyle(HtmlTextStyle.Default);
+        for (var i = ancestors.Count - 1; i >= 0; i--)
+        {
+            style = Compute(ancestors[i], style, rootFont);
+            if (ancestors[i].ParentElement is null) rootFont = style.Text.FontSize;
+        }
+        return Compute(element, style, rootFont);
     }
 
     private bool Matches(Rule rule, IElement element)
@@ -783,18 +802,23 @@ internal sealed partial class HtmlStyles
                 else if (TryLength(value, false, out var radius)) style.BorderRadius = radius;
                 break;
             case "border":
-                if (TryBorder(value, out var borderWidth, out var visible, out var borderColor))
+                if (TryBorder(value, out var borderWidth, out var visible, out var borderColor, out var borderKind))
                 {
                     style.BorderWidth = borderWidth;
                     style.HasBorder = visible;
                     style.BorderColor = borderColor;
+                    style.BorderStyle = borderKind;
                 }
                 break;
             case "border-width":
                 if (TryBorderWidth(value, out var width)) style.BorderWidth = width;
                 break;
             case "border-style":
-                if (TryBorderStyle(keyword, out var hasBorder)) style.HasBorder = hasBorder;
+                if (TryBorderStyle(keyword, out var hasBorder))
+                {
+                    style.HasBorder = hasBorder;
+                    if (TryBorderStyleKind(keyword, out var kind)) style.BorderStyle = kind;
+                }
                 break;
             case "border-color":
                 if (keyword == "currentcolor") style.BorderColor = null;
@@ -1160,11 +1184,29 @@ internal sealed partial class HtmlStyles
         return visible || value is "none" or "hidden";
     }
 
-    private static bool TryBorder(string value, out CssLength width, out bool visible, out Color? color)
+    private static bool TryBorderStyleKind(string value, out HtmlBorderStyle kind)
+    {
+        kind = value switch
+        {
+            "solid" => HtmlBorderStyle.Solid,
+            "dotted" => HtmlBorderStyle.Dotted,
+            "dashed" => HtmlBorderStyle.Dashed,
+            "double" => HtmlBorderStyle.Double,
+            "groove" => HtmlBorderStyle.Groove,
+            "ridge" => HtmlBorderStyle.Ridge,
+            "inset" => HtmlBorderStyle.Inset,
+            "outset" => HtmlBorderStyle.Outset,
+            _ => HtmlBorderStyle.None
+        };
+        return kind != HtmlBorderStyle.None || value is "none" or "hidden";
+    }
+
+    private static bool TryBorder(string value, out CssLength width, out bool visible, out Color? color, out HtmlBorderStyle kind)
     {
         width = new(3);
         visible = false;
         color = null;
+        kind = HtmlBorderStyle.Solid;
         var hasWidth = false;
         var hasStyle = false;
         var hasColor = false;
@@ -1175,7 +1217,12 @@ internal sealed partial class HtmlStyles
             var token = end < 0 ? remaining : remaining[..end];
             remaining = end < 0 ? [] : remaining[(end + 1)..].TrimStart();
             if (!hasWidth && TryBorderWidth(token, out var parsedWidth)) { width = parsedWidth; hasWidth = true; }
-            else if (!hasStyle && TryBorderStyle(token.ToString().ToLowerInvariant(), out var parsedStyle)) { visible = parsedStyle; hasStyle = true; }
+            else if (!hasStyle && TryBorderStyle(token.ToString().ToLowerInvariant(), out var parsedStyle))
+            {
+                visible = parsedStyle;
+                hasStyle = true;
+                TryBorderStyleKind(token.ToString().ToLowerInvariant(), out kind);
+            }
             else if (!hasColor && token.Equals("currentcolor", StringComparison.OrdinalIgnoreCase)) hasColor = true;
             else if (!hasColor && TryColor(token, out var parsedColor)) { color = parsedColor; hasColor = true; }
             else return false;

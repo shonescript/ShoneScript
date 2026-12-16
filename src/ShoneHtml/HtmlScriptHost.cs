@@ -347,6 +347,9 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
                 : document.CreateElement(name)));
         });
         Method(_documentPrototype, "createTextNode", 1, (receiver, args) => Wrap(CreateText(Arg(args, 0).ToJsString(), Document(receiver))));
+        // 兼容旧式事件创建：接口名只影响类型归属，这里统一返回可 initEvent 的通用 Event。
+        Method(_documentPrototype, "createEvent", 1, (_, _) =>
+            JsValue.From(NewEvent("", bubbles: false, cancelable: false)));
     }
 
     private void DrainJobs(string source)

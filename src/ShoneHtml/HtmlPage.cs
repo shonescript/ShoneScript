@@ -164,6 +164,8 @@ public sealed partial class HtmlPage : IDisposable
         var host = Browser?.Options.GetBoundingClientRect?.Invoke(element) ?? _pageOptions?.GetBoundingClientRect?.Invoke(element);
         if (host is { } rect && IsFinite(rect)) return rect;
         var metrics = GetLayoutMetrics();
+        if (CurrentLayoutBoxes() is { } boxes && boxes.TryGetValue(element, out var layoutBox))
+            return new(layoutBox.X, layoutBox.Y - metrics.ScrollY, layoutBox.Width, layoutBox.Height);
         if (element.LocalName is "html" or "body")
             return new(0, -metrics.ScrollY, metrics.Width, metrics.EffectiveContentHeight);
         var style = GetComputedStyle(element);
@@ -190,11 +192,35 @@ public sealed partial class HtmlPage : IDisposable
             ["height"] = "auto"
         };
         var metrics = GetLayoutMetrics();
+        // 先收集级联声明值，覆盖未被布局建模的属性；再用真实级联结果改写已建模属性的计算值。
         CollectStyleValues(element, values, metrics);
-        var rect = GetBoundingClientRectFallback(element, values, metrics);
-        if (values["width"] == "auto") values["width"] = Pixels(rect.Width);
-        if (values["height"] == "auto") values["height"] = Pixels(rect.Height);
+        HtmlDomRect? usedBox = null;
+        if (CurrentLayoutBoxes() is { } boxes && boxes.TryGetValue(element, out var box)) usedBox = box;
+        var computed = ComputeElementStyle(element, metrics);
+        HtmlComputedStyle.Write(values, computed, element, metrics.Width, HtmlTextStyle.Default.FontSize, usedBox);
+        if (usedBox is null)
+        {
+            var rect = GetBoundingClientRectFallback(element, values, metrics);
+            if (values["width"] == "auto") values["width"] = Pixels(rect.Width);
+            if (values["height"] == "auto") values["height"] = Pixels(rect.Height);
+        }
         return values;
+    }
+
+    /// <summary>最近一次布局的元素盒模型（边界盒，含滚动前坐标），由布局面回写。</summary>
+    internal IReadOnlyDictionary<IElement, HtmlDomRect>? LayoutBoxes { get; set; }
+
+    /// <summary>由布局面提供：按需完成一次排版并返回最新盒模型，模拟浏览器的同步重排。</summary>
+    internal Func<IReadOnlyDictionary<IElement, HtmlDomRect>?>? LayoutBoxesProvider { get; set; }
+
+    private IReadOnlyDictionary<IElement, HtmlDomRect>? CurrentLayoutBoxes()
+    {
+        if (LayoutBoxesProvider is { } provider)
+        {
+            try { return provider() ?? LayoutBoxes; }
+            catch { return LayoutBoxes; }
+        }
+        return LayoutBoxes;
     }
 
     internal Action<Action>? FrameScheduler => Browser?.Options.ScheduleFrame ?? _pageOptions?.ScheduleFrame;

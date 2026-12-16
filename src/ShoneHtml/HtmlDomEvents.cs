@@ -41,6 +41,15 @@ internal sealed partial class HtmlScriptHost
         });
         Constructor("Event", 1, args => JsValue.From(NewEvent(RequiredEventType(args),
             Option(Arg(args, 1), "bubbles"), Option(Arg(args, 1), "cancelable"))), _eventPrototype);
+        Method(_eventPrototype, "initEvent", 3, (receiver, args) =>
+        {
+            var evt = Event(receiver);
+            if (evt.Dispatching) return JsValue.Undefined;
+            evt.Type = Arg(args, 0).ToJsString();
+            evt.Bubbles = Arg(args, 1).ToBoolean();
+            evt.Cancelable = Arg(args, 2).ToBoolean();
+            return JsValue.Undefined;
+        });
         BindErrorEvent();
         var customPrototype = new JsObject { Prototype = _eventPrototype };
         Accessor(customPrototype, "detail", e => e.Data is DomEvent { Detail: { } detail } ? detail : throw TypeError("Expected a CustomEvent"));
@@ -262,9 +271,9 @@ internal sealed partial class HtmlScriptHost
 
     private class DomEvent(string type, bool bubbles, bool cancelable) : JsObject
     {
-        public string Type { get; } = type;
-        public bool Bubbles { get; } = bubbles;
-        public bool Cancelable { get; } = cancelable;
+        public string Type { get; internal set; } = type;
+        public bool Bubbles { get; internal set; } = bubbles;
+        public bool Cancelable { get; internal set; } = cancelable;
         public JsValue? Detail { get; init; }
         public JsValue OldState { get; init; } = JsValue.From("");
         public JsValue NewState { get; init; } = JsValue.From("");

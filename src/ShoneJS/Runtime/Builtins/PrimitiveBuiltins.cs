@@ -30,11 +30,27 @@ internal sealed class PrimitiveBuiltins
         symbolPrototype.DefineOwnProperty("description", PropertyDescriptor.Accessor(get: JsValue.From(description), configurable: true));
 
         _numberPrototype = new NumberObject(0, objectPrototype);
-        InstallConstructor("Number", 1, _numberPrototype, (_, args) => JsValue.From(ConvertNumber(args)),
+        var numberConstructor = InstallConstructor("Number", 1, _numberPrototype, (_, args) => JsValue.From(ConvertNumber(args)),
             args => JsValue.From(new NumberObject(ConvertNumber(args), _numberPrototype)));
         InstallMethod(_numberPrototype, "toFixed", 1, ToFixed);
         InstallMethod(_numberPrototype, "valueOf", 0, (receiver, _) => JsValue.From(RequireNumber(receiver)));
         InstallMethod(_numberPrototype, "toString", 0, (receiver, _) => JsValue.From(AbstractOperations.NumberToString(RequireNumber(receiver))));
+        InstallMethod(numberConstructor, "isNaN", 1, (_, args) => JsValue.From(At(args, 0).Type == JsType.Number && double.IsNaN(At(args, 0).ToNumber())));
+        InstallMethod(numberConstructor, "isFinite", 1, (_, args) => JsValue.From(At(args, 0).Type == JsType.Number && double.IsFinite(At(args, 0).ToNumber())));
+        InstallMethod(numberConstructor, "isInteger", 1, (_, args) =>
+        {
+            var value = At(args, 0);
+            return JsValue.From(value.Type == JsType.Number && double.IsFinite(value.ToNumber()) && Math.Truncate(value.ToNumber()) == value.ToNumber());
+        });
+        InstallMethod(numberConstructor, "parseInt", 2, (_, args) => JsValue.From(ParseInt(args)));
+        InstallMethod(numberConstructor, "parseFloat", 1, (_, args) => JsValue.From(ParseFloat(args)));
+        foreach (var (name, value) in new[]
+        {
+            ("EPSILON", 2.220446049250313e-16), ("MAX_SAFE_INTEGER", 9007199254740991d), ("MIN_SAFE_INTEGER", -9007199254740991d),
+            ("MAX_VALUE", double.MaxValue), ("MIN_VALUE", double.Epsilon),
+            ("POSITIVE_INFINITY", double.PositiveInfinity), ("NEGATIVE_INFINITY", double.NegativeInfinity), ("NaN", double.NaN)
+        })
+            numberConstructor.DefineOwnProperty(name, PropertyDescriptor.Data(JsValue.From(value)));
 
         _stringPrototype = new JsObject { Prototype = objectPrototype };
         InstallConstructor("String", 1, _stringPrototype, (_, args) =>
@@ -63,15 +79,128 @@ internal sealed class PrimitiveBuiltins
         InstallMethod(_stringPrototype, "match", 1, regex.StringMatch);
         InstallMethod(_stringPrototype, "matchAll", 1, (receiver, _) => JsValue.From(new JsArray()));
         InstallMethod(_stringPrototype, "split", 2, (receiver, args) => StringSplit(receiver, args, arrayPrototype));
+        InstallMethod(_stringPrototype, "trim", 0, (receiver, _) => JsValue.From(RequireStringReceiver(receiver, "trim").Trim(JsWhitespace)));
+        InstallMethod(_stringPrototype, "trimStart", 0, (receiver, _) => JsValue.From(RequireStringReceiver(receiver, "trimStart").TrimStart(JsWhitespace)));
+        InstallMethod(_stringPrototype, "trimEnd", 0, (receiver, _) => JsValue.From(RequireStringReceiver(receiver, "trimEnd").TrimEnd(JsWhitespace)));
+        InstallMethod(_stringPrototype, "toUpperCase", 0, (receiver, _) =>
+        {
+            var text = RequireStringReceiver(receiver, "toUpperCase");
+            Interpreter.ChargeNativeWork(text.Length);
+            return JsValue.From(text.ToUpperInvariant());
+        });
+        InstallMethod(_stringPrototype, "charAt", 1, (receiver, args) =>
+        {
+            var text = RequireStringReceiver(receiver, "charAt");
+            var index = ToInteger(At(args, 0));
+            return JsValue.From(index < 0 || index >= text.Length ? "" : text[(int)index].ToString());
+        });
+        InstallMethod(_stringPrototype, "charCodeAt", 1, (receiver, args) =>
+        {
+            var text = RequireStringReceiver(receiver, "charCodeAt");
+            var index = ToInteger(At(args, 0));
+            return JsValue.From(index < 0 || index >= text.Length ? double.NaN : (double)text[(int)index]);
+        });
+        InstallMethod(_stringPrototype, "slice", 2, (receiver, args) =>
+        {
+            var text = RequireStringReceiver(receiver, "slice");
+            var start = RelativeIndex(At(args, 0), text.Length);
+            var end = At(args, 1).Type == JsType.Undefined ? text.Length : RelativeIndex(At(args, 1), text.Length);
+            return JsValue.From(end <= start ? "" : text[start..end]);
+        });
+        InstallMethod(_stringPrototype, "substring", 2, (receiver, args) =>
+        {
+            var text = RequireStringReceiver(receiver, "substring");
+            var start = (int)Math.Clamp(ToInteger(At(args, 0)), 0, text.Length);
+            var end = At(args, 1).Type == JsType.Undefined ? text.Length : (int)Math.Clamp(ToInteger(At(args, 1)), 0, text.Length);
+            if (start > end) (start, end) = (end, start);
+            return JsValue.From(text[start..end]);
+        });
+        InstallMethod(_stringPrototype, "lastIndexOf", 1, (receiver, args) =>
+        {
+            var text = RequireStringReceiver(receiver, "lastIndexOf");
+            var search = AbstractOperations.ToPrimitive(At(args, 0), preferString: true).ToJsString();
+            var position = At(args, 1);
+            var from = position.Type == JsType.Undefined ? text.Length : (int)Math.Clamp(ToInteger(position), 0, text.Length);
+            if (search.Length == 0) return JsValue.From((double)from);
+            if (text.Length == 0) return JsValue.From(-1d);
+            return JsValue.From((double)text.LastIndexOf(search, Math.Min(from, text.Length - 1), StringComparison.Ordinal));
+        });
+        InstallMethod(_stringPrototype, "startsWith", 1, (receiver, args) =>
+        {
+            var text = RequireStringReceiver(receiver, "startsWith");
+            var search = AbstractOperations.ToPrimitive(At(args, 0), preferString: true).ToJsString();
+            var start = (int)Math.Clamp(ToInteger(At(args, 1)), 0, text.Length);
+            return JsValue.From(text.AsSpan(start).StartsWith(search, StringComparison.Ordinal));
+        });
+        InstallMethod(_stringPrototype, "endsWith", 1, (receiver, args) =>
+        {
+            var text = RequireStringReceiver(receiver, "endsWith");
+            var search = AbstractOperations.ToPrimitive(At(args, 0), preferString: true).ToJsString();
+            var end = At(args, 1).Type == JsType.Undefined ? text.Length : (int)Math.Clamp(ToInteger(At(args, 1)), 0, text.Length);
+            return JsValue.From(text.AsSpan(0, end).EndsWith(search, StringComparison.Ordinal));
+        });
+        InstallMethod(_stringPrototype, "repeat", 1, (receiver, args) =>
+        {
+            var text = RequireStringReceiver(receiver, "repeat");
+            var count = ToInteger(At(args, 0));
+            if (count < 0 || count > 1_048_576 || (long)text.Length * count > 1_048_576)
+                throw JsException.RangeError("String repeat result limit exceeded");
+            Interpreter.ChargeNativeWork((long)(text.Length * count));
+            return JsValue.From(string.Create((int)(text.Length * count), text, static (span, source) =>
+            {
+                for (var offset = 0; offset < span.Length; offset += source.Length) source.AsSpan().CopyTo(span[offset..]);
+            }));
+        });
+        InstallMethod(_stringPrototype, "concat", 1, (receiver, args) =>
+        {
+            var builder = new StringBuilder(RequireStringReceiver(receiver, "concat"));
+            foreach (var arg in args) builder.Append(AbstractOperations.ToPrimitive(arg, preferString: true).ToJsString());
+            return JsValue.From(builder.ToString());
+        });
+
+        // 全局数值解析：与浏览器一致，允许 "42px"、"1.5em" 这类带后缀的输入。
+        setGlobal("parseInt", JsValue.From(CreateFunction("parseInt", 2, (_, args) => JsValue.From(ParseInt(args)))));
+        setGlobal("parseFloat", JsValue.From(CreateFunction("parseFloat", 1, (_, args) => JsValue.From(ParseFloat(args)))));
+        setGlobal("isNaN", JsValue.From(CreateFunction("isNaN", 1, (_, args) => JsValue.From(double.IsNaN(ToNumber(At(args, 0)))))));
+        setGlobal("isFinite", JsValue.From(CreateFunction("isFinite", 1, (_, args) => JsValue.From(double.IsFinite(ToNumber(At(args, 0)))))));
 
         var math = new JsObject { Prototype = objectPrototype };
-        math.DefineOwnProperty("PI", PropertyDescriptor.Data(JsValue.From(Math.PI)));
+        foreach (var (name, value) in new[]
+        {
+            ("PI", Math.PI), ("E", Math.E), ("LN2", Math.Log(2)), ("LN10", Math.Log(10)),
+            ("LOG2E", Math.Log2(Math.E)), ("LOG10E", Math.Log10(Math.E)),
+            ("SQRT2", Math.Sqrt(2)), ("SQRT1_2", Math.Sqrt(0.5))
+        })
+            math.DefineOwnProperty(name, PropertyDescriptor.Data(JsValue.From(value)));
         InstallMethod(math, "sin", 1, (_, args) => JsValue.From(Math.Sin(ToNumber(At(args, 0)))));
         InstallMethod(math, "cos", 1, (_, args) => JsValue.From(Math.Cos(ToNumber(At(args, 0)))));
         InstallMethod(math, "tan", 1, (_, args) => JsValue.From(Math.Tan(ToNumber(At(args, 0)))));
+        InstallMethod(math, "asin", 1, (_, args) => JsValue.From(Math.Asin(ToNumber(At(args, 0)))));
+        InstallMethod(math, "acos", 1, (_, args) => JsValue.From(Math.Acos(ToNumber(At(args, 0)))));
+        InstallMethod(math, "atan", 1, (_, args) => JsValue.From(Math.Atan(ToNumber(At(args, 0)))));
         InstallMethod(math, "atan2", 2, (_, args) => JsValue.From(Math.Atan2(ToNumber(At(args, 0)), ToNumber(At(args, 1)))));
         InstallMethod(math, "random", 0, (_, _) => JsValue.From(Random.Shared.NextDouble()));
         InstallMethod(math, "round", 1, (_, args) => JsValue.From(Round(ToNumber(At(args, 0)))));
+        InstallMethod(math, "floor", 1, (_, args) => JsValue.From(Math.Floor(ToNumber(At(args, 0)))));
+        InstallMethod(math, "ceil", 1, (_, args) => JsValue.From(Math.Ceiling(ToNumber(At(args, 0)))));
+        InstallMethod(math, "trunc", 1, (_, args) => JsValue.From(Math.Truncate(ToNumber(At(args, 0)))));
+        InstallMethod(math, "abs", 1, (_, args) => JsValue.From(Math.Abs(ToNumber(At(args, 0)))));
+        InstallMethod(math, "sign", 1, (_, args) => JsValue.From((double)Math.Sign(ToNumber(At(args, 0)))));
+        InstallMethod(math, "sqrt", 1, (_, args) => JsValue.From(Math.Sqrt(ToNumber(At(args, 0)))));
+        InstallMethod(math, "cbrt", 1, (_, args) => JsValue.From(Math.Cbrt(ToNumber(At(args, 0)))));
+        InstallMethod(math, "pow", 2, (_, args) => JsValue.From(Math.Pow(ToNumber(At(args, 0)), ToNumber(At(args, 1)))));
+        InstallMethod(math, "exp", 1, (_, args) => JsValue.From(Math.Exp(ToNumber(At(args, 0)))));
+        InstallMethod(math, "log", 1, (_, args) => JsValue.From(Math.Log(ToNumber(At(args, 0)))));
+        InstallMethod(math, "log2", 1, (_, args) => JsValue.From(Math.Log2(ToNumber(At(args, 0)))));
+        InstallMethod(math, "log10", 1, (_, args) => JsValue.From(Math.Log10(ToNumber(At(args, 0)))));
+        InstallMethod(math, "max", 2, (_, args) => JsValue.From(MathExtreme(args, true)));
+        InstallMethod(math, "min", 2, (_, args) => JsValue.From(MathExtreme(args, false)));
+        InstallMethod(math, "hypot", 2, (_, args) =>
+        {
+            var sum = 0d;
+            foreach (var arg in args) { var value = ToNumber(arg); sum += value * value; }
+            return JsValue.From(Math.Sqrt(sum));
+        });
         InstallMethod(math, "sumPrecise", 1, (_, _) => JsValue.From(0d));
         setGlobal("Math", JsValue.From(math));
 
@@ -285,6 +414,100 @@ internal sealed class PrimitiveBuiltins
 
     private static JsValue At(JsValue[] args, int i) => i < args.Length ? args[i] : JsValue.Undefined;
     private static double ToNumber(JsValue value) => AbstractOperations.ToPrimitive(value).ToNumber();
+
+    /// <summary>ECMAScript WhiteSpace + LineTerminator 码位（含 NBSP、BOM 与 Unicode Zs）。</summary>
+    private static readonly char[] JsWhitespace =
+    [
+        '\u0020', '\u0009', '\u000B', '\u000C', '\u00A0', '\uFEFF', '\u000A', '\u000D', '\u2028', '\u2029', '\u1680', '\u2000',
+        '\u2001', '\u2002', '\u2003', '\u2004', '\u2005', '\u2006', '\u2007', '\u2008', '\u2009', '\u200A', '\u202F', '\u205F', '\u3000'
+    ];
+
+    private static int RelativeIndex(JsValue value, int length)
+    {
+        var index = ToInteger(value);
+        return index < 0 ? (int)Math.Max(length + index, 0) : (int)Math.Min(index, length);
+    }
+
+    private static int DigitValue(char c) => c switch
+    {
+        >= '0' and <= '9' => c - '0',
+        >= 'a' and <= 'z' => c - 'a' + 10,
+        >= 'A' and <= 'Z' => c - 'A' + 10,
+        _ => -1
+    };
+
+    private static double ParseInt(JsValue[] args)
+    {
+        var text = AbstractOperations.ToPrimitive(At(args, 0), preferString: true).ToJsString().TrimStart(JsWhitespace);
+        var radixValue = At(args, 1);
+        var radix = radixValue.Type == JsType.Undefined ? 0 : (int)ToInteger(radixValue);
+        if (radix != 0 && (radix < 2 || radix > 36)) return double.NaN;
+        var sign = 1d;
+        var index = 0;
+        if (index < text.Length && text[index] is '+' or '-')
+        {
+            if (text[index] == '-') sign = -1;
+            index++;
+        }
+        var stripPrefix = radix is 0 or 16;
+        if (radix == 0) radix = 10;
+        if (stripPrefix && index + 1 < text.Length && text[index] == '0' && text[index + 1] is 'x' or 'X')
+        {
+            radix = 16;
+            index += 2;
+        }
+        var start = index;
+        var value = 0d;
+        while (index < text.Length)
+        {
+            var digit = DigitValue(text[index]);
+            if (digit < 0 || digit >= radix) break;
+            value = value * radix + digit;
+            index++;
+        }
+        return index == start ? double.NaN : sign * value;
+    }
+
+    private static double ParseFloat(JsValue[] args)
+    {
+        var text = AbstractOperations.ToPrimitive(At(args, 0), preferString: true).ToJsString().TrimStart(JsWhitespace);
+        var index = 0;
+        if (index < text.Length && text[index] is '+' or '-') index++;
+        if (text.AsSpan(index).StartsWith("Infinity", StringComparison.Ordinal))
+            return text.StartsWith('-') ? double.NegativeInfinity : double.PositiveInfinity;
+
+        var digits = 0;
+        while (index < text.Length && char.IsAsciiDigit(text[index])) { index++; digits++; }
+        if (index < text.Length && text[index] == '.')
+        {
+            index++;
+            while (index < text.Length && char.IsAsciiDigit(text[index])) { index++; digits++; }
+        }
+        if (digits == 0) return double.NaN;
+        var end = index;
+        if (index < text.Length && text[index] is 'e' or 'E')
+        {
+            var exponent = index + 1;
+            if (exponent < text.Length && text[exponent] is '+' or '-') exponent++;
+            var exponentDigits = exponent;
+            while (exponent < text.Length && char.IsAsciiDigit(text[exponent])) exponent++;
+            if (exponent > exponentDigits) end = exponent;
+        }
+        return double.TryParse(text.AsSpan(0, end), NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
+            ? value : double.NaN;
+    }
+
+    private static double MathExtreme(JsValue[] args, bool max)
+    {
+        var result = max ? double.NegativeInfinity : double.PositiveInfinity;
+        foreach (var arg in args)
+        {
+            var value = ToNumber(arg);
+            if (double.IsNaN(value)) return double.NaN;
+            if (max ? value > result : value < result) result = value;
+        }
+        return result;
+    }
 
     private static double Round(double number)
     {
