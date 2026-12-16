@@ -171,6 +171,7 @@ public sealed class WebBrowser : Component
             toolbarChildren.Add(new Button("内置网页测试") { OnClick = _ => LoadStartHtml() });
             toolbarChildren.Add(new Button("切换为ClearScriptV8引擎") { OnClick = _ => SwitchScriptEngine(JsEngineEnum.ClearScriptV8) });
             toolbarChildren.Add(new Button("切换为ShoneJs引擎") { OnClick = _ => SwitchScriptEngine(JsEngineEnum.ShoneJs) });
+            toolbarChildren.Add(new Button("切换为Jaunt引擎") { OnClick = _ => SwitchScriptEngine(JsEngineEnum.Jaunt) });
         }
 
         Node content = nativeMode

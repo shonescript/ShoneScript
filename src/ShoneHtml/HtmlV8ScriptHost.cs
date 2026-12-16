@@ -9,7 +9,7 @@ namespace ShoneHtml;
 
 /// <summary>Projects the shared browser bindings into one trusted V8 realm. The page sees
 /// native JavaScript objects and functions, never AngleSharp nodes or the bridge itself.</summary>
-internal sealed partial class HtmlV8ScriptHost : IHtmlScriptRuntime
+internal sealed partial class HtmlV8ScriptHost : IProjectedScriptRuntime
 {
     private readonly V8ScriptEngine _engine = new(V8ScriptEngineFlags.HideHostExceptions);
     private readonly ScriptObject _bridge;
@@ -28,7 +28,7 @@ internal sealed partial class HtmlV8ScriptHost : IHtmlScriptRuntime
             _engine.DisableExtensionMethods = true;
             _engine.EnableRuntimeInterruptPropagation = true;
             _engine.ContinuationCallback = () => !lifetime.IsCancellationRequested && !_executionToken.IsCancellationRequested;
-            using var factory = (ScriptObject)_engine.Evaluate("browser-bindings.js", Bootstrap);
+            using var factory = (ScriptObject)_engine.Evaluate("browser-bindings.js", BrowserScriptBindings.Bootstrap);
             _bridge = (ScriptObject)factory.Invoke(false, new Func<JsObject, string, object?, ScriptObject, object?>(Dispatch));
             _imports.Add(Window, (ScriptObject)_bridge.InvokeMethod("window", Window));
         }
@@ -82,7 +82,7 @@ internal sealed partial class HtmlV8ScriptHost : IHtmlScriptRuntime
     public JsValue Invoke(JsFunction function, JsValue receiver, JsValue[] arguments) => function.Call(receiver, arguments);
     public JsValue GetHandler(JsObject target, string name) => Import(ExportObject(target).GetProperty(name));
 
-    internal void UpgradeElement(JsObject element, JsFunction constructor, JsObject prototype)
+    public void UpgradeElement(JsObject element, JsFunction constructor, JsObject prototype)
     {
         try { _bridge.InvokeMethod("upgradeElement", ExportObject(element), ExportObject(constructor), ExportObject(prototype)); }
         catch (ScriptEngineException error) { throw new JsException(Import(error.ScriptExceptionAsObject)); }
@@ -104,7 +104,7 @@ internal sealed partial class HtmlV8ScriptHost : IHtmlScriptRuntime
     // V8 drains its own microtask queue when the outermost script call returns.
     public void DrainJobs() { }
 
-    internal bool BindClampedPixels(JsObject source, TypedArrayBuiltins.ViewObject view)
+    public bool BindClampedPixels(JsObject source, TypedArrayBuiltins.ViewObject view)
     {
         if (!_imports.TryGetValue(source, out var script) || script is not IArrayBufferView buffer ||
             buffer.Size != (ulong)view.Length || _bridge.InvokeMethod("isClamped", script) is not true) return false;
@@ -273,7 +273,11 @@ internal sealed partial class HtmlV8ScriptHost : IHtmlScriptRuntime
         _engine.Dispose();
     }
 
-    private const string Bootstrap = """
+}
+
+internal static class BrowserScriptBindings
+{
+    internal const string Bootstrap = """
         dispatch => {
             const bindings = new WeakMap(), failures = new WeakSet();
             const lookup = bindings.get.bind(bindings), track = bindings.set.bind(bindings);

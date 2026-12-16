@@ -111,11 +111,11 @@ internal sealed partial class HtmlScriptHost
         name is not ("annotation-xml" or "color-profile" or "font-face" or "font-face-src" or "font-face-uri" or
             "font-face-format" or "font-face-name" or "missing-glyph");
 
-    private JsValue ReadScriptProperty(JsObject obj, string key) => _v8?.GetHandler(obj, key) ?? obj.Get(key);
+    private JsValue ReadScriptProperty(JsObject obj, string key) => _projected?.GetHandler(obj, key) ?? obj.Get(key);
 
     private JsValue ConstructHtmlElement(JsValue[] args)
     {
-        if (_v8 is null || Arg(args, 0).Data is not JsFunction ctor) throw TypeError("Illegal constructor");
+        if (_projected is null || Arg(args, 0).Data is not JsFunction ctor) throw TypeError("Illegal constructor");
         if (_constructing is { } target && target.Constructor == ctor)
         {
             _constructing = null;
@@ -181,11 +181,11 @@ internal sealed partial class HtmlScriptHost
                     wrapper.Prototype = definition.Prototype;
                     // ShoneJs cannot construct a native subclass; upgrade the real node in place
                     // so its prototype, methods and lifecycle still work without copying expandos.
-                    if (_v8 is { } v8)
+                    if (_projected is { } runtime)
                     {
                         var previous = _constructing;
                         _constructing = (wrapper, definition.Constructor);
-                        try { v8.UpgradeElement(wrapper, definition.Constructor, definition.Prototype); }
+                        try { runtime.UpgradeElement(wrapper, definition.Constructor, definition.Prototype); }
                         catch (JsException error) { _report?.Invoke(new HtmlScriptError("custom element constructor", error)); continue; }
                         finally { _constructing = previous; }
                     }

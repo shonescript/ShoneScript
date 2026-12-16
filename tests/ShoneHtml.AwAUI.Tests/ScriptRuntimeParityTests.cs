@@ -5,6 +5,7 @@ public sealed class ScriptRuntimeParityTests
     [Theory]
     [InlineData(JsEngineEnum.ShoneJs)]
     [InlineData(JsEngineEnum.ClearScriptV8)]
+    [InlineData(JsEngineEnum.Jaunt)]
     public void LiveDomPrototypesAndEvents(JsEngineEnum engine)
     {
         var errors = new List<HtmlScriptError>();
@@ -42,6 +43,7 @@ public sealed class ScriptRuntimeParityTests
     [Theory]
     [InlineData(JsEngineEnum.ShoneJs)]
     [InlineData(JsEngineEnum.ClearScriptV8)]
+    [InlineData(JsEngineEnum.Jaunt)]
     // Use the manual frame pump, not xUnit's non-thread-affine synchronization context.
     public Task PromisesSchedulingAndWebApis(JsEngineEnum engine) => Task.Run(() =>
     {
@@ -77,6 +79,7 @@ public sealed class ScriptRuntimeParityTests
     [Theory]
     [InlineData(JsEngineEnum.ShoneJs)]
     [InlineData(JsEngineEnum.ClearScriptV8)]
+    [InlineData(JsEngineEnum.Jaunt)]
     public void CanvasVectorDrawingAndImageDataSharePixels(JsEngineEnum engine)
     {
         var errors = new List<HtmlScriptError>();
@@ -102,6 +105,7 @@ public sealed class ScriptRuntimeParityTests
     [Theory]
     [InlineData(JsEngineEnum.ShoneJs)]
     [InlineData(JsEngineEnum.ClearScriptV8)]
+    [InlineData(JsEngineEnum.Jaunt)]
     public void CanvasClampedArrayAndHostErrors(JsEngineEnum engine)
     {
         var errors = new List<HtmlScriptError>();

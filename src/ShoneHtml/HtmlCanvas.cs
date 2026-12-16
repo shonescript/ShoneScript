@@ -352,7 +352,7 @@ internal sealed partial class HtmlScriptHost
                 right = (int)Math.Clamp(Math.Max(dx, dx + dw), 0, image.Width);
                 bottom = (int)Math.Clamp(Math.Max(dy, dy + dh), 0, image.Height);
             }
-            _v8?.ReadPixels(image.Get("data"), image.Bytes);
+            _projected?.ReadPixels(image.Get("data"), image.Bytes);
             canvas.WritePixels(x, y, image.Width, image.Height, image.Bytes, left, top, right - left, bottom - top);
             return JsValue.Undefined;
         });

@@ -6,7 +6,9 @@ public enum JsEngineEnum
 {
     ShoneJs,
     /// <summary>Trusted inline or in-process browser documents. Requires the platform-specific ClearScript V8 native package.</summary>
-    ClearScriptV8
+    ClearScriptV8,
+    /// <summary>Fully managed Jaunt engine for trusted inline or in-process browser documents.</summary>
+    Jaunt
 }
 
 internal interface IHtmlScriptHost : IDisposable

@@ -7,12 +7,13 @@ namespace ShoneHtml.AwAUI.Tests;
 
 public sealed class BrowserEngineSwitchTests
 {
-    // V8 exposes the non-standard stack trace API; check execution, not just the selected enum.
+    // Probe the active realm. Jaunt also implements captureStackTrace, but lacks V8's stackTraceLimit.
     private const string Probe = """
         <p id="result">initial</p>
         <script>
           var result = document.getElementById('result');
-          result.textContent += typeof Error.captureStackTrace === 'function' ? ':v8' : ':shone';
+          result.textContent += typeof Error.captureStackTrace !== 'function' ? ':shone' :
+            typeof Error.stackTraceLimit === 'number' ? ':v8' : ':jaunt';
         </script>
         """;
 
@@ -45,6 +46,9 @@ public sealed class BrowserEngineSwitchTests
         await browser.GoForwardAsync();
         Assert.Equal("next", view.Page.Title);
         Assert.Equal("initial:v8", Result(view.Page));
+        await view.SwitchScriptEngineAsync(JsEngineEnum.Jaunt);
+        Assert.Equal(JsEngineEnum.Jaunt, view.ScriptEngine);
+        Assert.Equal("initial:jaunt", Result(view.Page));
         await browser.SwitchScriptEngineAsync(JsEngineEnum.ShoneJs);
         Assert.Equal(JsEngineEnum.ShoneJs, view.ScriptEngine);
         Assert.Equal("initial:shone", Result(view.Page));
@@ -101,6 +105,7 @@ public sealed class BrowserEngineSwitchTests
         var view = new HtmlBrowserView(browser);
         var page = view.Page;
         await Assert.ThrowsAsync<NotSupportedException>(() => view.SwitchScriptEngineAsync(JsEngineEnum.ClearScriptV8));
+        await Assert.ThrowsAsync<NotSupportedException>(() => view.SwitchScriptEngineAsync(JsEngineEnum.Jaunt));
         Assert.Equal(JsEngineEnum.ShoneJs, browser.ScriptEngine);
         Assert.Same(page, view.Page);
         Assert.Equal("initial", Result(page));

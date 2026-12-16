@@ -183,7 +183,8 @@ internal sealed partial class HtmlScriptHost
         {
             TerminateRenderer(error.Message);
         }
-        catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException or InvalidOperationException or FormatException or ArgumentException or ShoneJs.Parsing.JsSyntaxException)
+        catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException or InvalidOperationException or
+            FormatException or ArgumentException or ShoneJs.Parsing.JsSyntaxException or Jaunt.JsCompileException)
         {
             if (!PostLoadingTask(source, () =>
             {
@@ -307,16 +308,20 @@ internal sealed partial class HtmlScriptHost
             }
             sources.Add(source.Address, new ModuleEntry(source, new(StringComparer.Ordinal)));
             // V8 requests its dependencies directly during module linking.
-            if (source.Parsed is { } parsed)
-                foreach (var specifier in parsed.RequestedModules)
+            if ((source.Parsed?.RequestedModules ?? source.JauntModule?.RequestedModules) is { } requests)
+                foreach (var specifier in requests)
                     await ResolveAsync(source.Address, specifier).ConfigureAwait(false);
             return source.Address;
         }
     }
 
-    private ModuleSource CreateModule(Uri address, string text, long size) => _v8 is null
-        ? new(address, _shoneJs.ParseModule(text, _page.Lifetime), null, size)
-        : new(address, null, text, size);
+    private ModuleSource CreateModule(Uri address, string text, long size)
+    {
+        if (_engine is HtmlJauntScriptHost)
+            return new(address, null, null, size, Jaunt.JsCompiler.CompileModule(text, new() { SourceName = address.AbsoluteUri }, _page.Lifetime));
+        if (_v8 is not null) return new(address, null, text, size);
+        return new(address, _shoneJs.ParseModule(text, _page.Lifetime), null, size);
+    }
 
     private async Task<ModuleSource> DownloadModuleAsync(Uri uri)
     {
@@ -330,6 +335,13 @@ internal sealed partial class HtmlScriptHost
         var started = false;
         Run(source, () =>
         {
+            if (_engine is HtmlJauntScriptHost jaunt)
+            {
+                jaunt.EvaluateModule(graph.Root, graph.Sources);
+                PostFinish(true, JsValue.Undefined);
+                started = true;
+                return;
+            }
             JsValue promise;
             if (_v8 is not null)
             {
@@ -378,7 +390,7 @@ internal sealed partial class HtmlScriptHost
         public bool Written { get; init; }
         public bool External => Src is not null;
     }
-    internal sealed record ModuleSource(Uri Address, JsParsedModule? Parsed, string? Text, long Size);
-    private sealed record ModuleEntry(ModuleSource Source, Dictionary<string, Uri> Resolutions);
+    internal sealed record ModuleSource(Uri Address, JsParsedModule? Parsed, string? Text, long Size, Jaunt.JsModule? JauntModule = null);
+    internal sealed record ModuleEntry(ModuleSource Source, Dictionary<string, Uri> Resolutions);
     private sealed record ModuleGraph(Uri Root, Dictionary<Uri, ModuleEntry> Sources, Func<Uri, string, Task<ModuleSource>> ResolveAsync);
 }

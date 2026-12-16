@@ -18,12 +18,14 @@ internal static class Program
 #endif
 
         // Optional launch options so the same demo can be driven site-by-site from a script:
-        //   --url https://www.baidu.com/  --engine v8|shone  --system
+        //   --url https://www.baidu.com/  --engine v8|shone|jaunt  --system
         BrowserApplication.StartupUrl = ArgumentValue(args, "--url");
-        BrowserApplication.StartupEngine = ArgumentValue(args, "--engine") is { Length: > 0 } engine &&
-            engine.Equals("shone", StringComparison.OrdinalIgnoreCase)
-                ? JsEngineEnum.ShoneJs
-                : JsEngineEnum.ClearScriptV8;
+        BrowserApplication.StartupEngine = ArgumentValue(args, "--engine")?.ToLowerInvariant() switch
+        {
+            "shone" => JsEngineEnum.ShoneJs,
+            "jaunt" => JsEngineEnum.Jaunt,
+            _ => JsEngineEnum.ClearScriptV8
+        };
         BrowserApplication.StartupSystemKernel = Array.IndexOf(args, "--system") >= 0;
 
         return AwAppBuilder.Create()

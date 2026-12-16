@@ -29,7 +29,7 @@ internal sealed partial class HtmlScriptHost
         if (source.Data is CanvasBitmap bitmap) return bitmap.Pixels ?? throw new JsException(Error("InvalidStateError", "Closed ImageBitmap"));
         if (source.Data is CanvasImageData data)
         {
-            _v8?.ReadPixels(data.Get("data"), data.Bytes);
+            _projected?.ReadPixels(data.Get("data"), data.Bytes);
             Interpreter.ChargeNativeWork(data.Bytes.Length / 4);
             return new(data.Width, data.Height, data.Bytes.ToArray());
         }
@@ -133,7 +133,7 @@ internal sealed partial class HtmlScriptHost
                 return JsValue.From(new CanvasImageData((int)w,(int)h,view) { Prototype = _imageDataPrototype });
             }
             var data = NewCanvasImageData(w,h);
-            if (_v8?.BindClampedPixels(bytes, (TypedArrayBuiltins.ViewObject)data.Get("data").Data!) != true)
+            if (_projected?.BindClampedPixels(bytes, (TypedArrayBuiltins.ViewObject)data.Get("data").Data!) != true)
                 throw TypeError("Expected Uint8ClampedArray");
             return JsValue.From(data);
         },_imageDataPrototype);

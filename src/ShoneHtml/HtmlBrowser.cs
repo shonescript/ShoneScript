@@ -197,7 +197,7 @@ public sealed class HtmlBrowser : IDisposable
     {
         if (!Enum.IsDefined(engine)) throw new ArgumentOutOfRangeException(nameof(engine));
         if (engine != JsEngineEnum.ShoneJs && !RunsScripts)
-            throw new NotSupportedException("ClearScript requires enabled, trusted in-process scripts.");
+            throw new NotSupportedException($"{engine} requires enabled, trusted in-process scripts.");
     }
 
     public void UpdateScroll(double offset) => Run(() => StoreScroll(ScrollOffsetX, offset));

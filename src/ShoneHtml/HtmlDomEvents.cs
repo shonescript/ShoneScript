@@ -238,7 +238,7 @@ internal sealed partial class HtmlScriptHost
             Run(evt.Type, () =>
             {
                 var name = "on" + evt.Type;
-                var listener = _v8 is null ? target.Get(name) : _v8.GetHandler(target, name);
+                var listener = ReadScriptProperty(target, name);
                 if (listener.Data is JsFunction handler &&
                     _engine.Invoke(handler, evt.Current, arguments).Equals(JsValue.From(false)) && evt.Cancelable)
                     evt.Prevented = true;

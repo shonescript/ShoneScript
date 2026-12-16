@@ -20,6 +20,17 @@ internal interface IHtmlScriptRuntime : IJavaScriptEngine, IDisposable
     void DrainJobs();
 }
 
+// Engines with their own object model project the shared DOM bindings into a separate realm.
+internal interface IProjectedScriptRuntime : IHtmlScriptRuntime
+{
+    void RegisterConstructor(JsFunction function, Func<JsValue[], JsValue> create);
+    void InstallBindings();
+    JsValue GetHandler(JsObject target, string name);
+    void UpgradeElement(JsObject element, JsFunction constructor, JsObject prototype);
+    bool BindClampedPixels(JsObject source, ShoneJs.Runtime.Builtins.TypedArrayBuiltins.ViewObject view);
+    void ReadPixels(JsValue data, Span<byte> bytes);
+}
+
 internal sealed class HtmlShoneScriptRuntime(JsEngine engine) : IHtmlScriptRuntime
 {
     internal JsEngine Engine => engine;

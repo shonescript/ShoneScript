@@ -23,6 +23,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     private string? _rendererFailure;
     private readonly IHtmlScriptRuntime _engine;
     private HtmlV8ScriptHost? _v8 => _engine as HtmlV8ScriptHost;
+    private IProjectedScriptRuntime? _projected => _engine as IProjectedScriptRuntime;
     private JsEngine _shoneJs => ((HtmlShoneScriptRuntime)_engine).Engine;
     private readonly HtmlTaskQueue _tasks;
     private int _dispatchDepth;
@@ -66,11 +67,12 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         {
             JsEngineEnum.ShoneJs => new HtmlShoneScriptRuntime(new JsEngine(engineOptions)),
             JsEngineEnum.ClearScriptV8 when Renderer is null => new HtmlV8ScriptHost(page.Lifetime),
+            JsEngineEnum.Jaunt when Renderer is null => new HtmlJauntScriptHost(page.Lifetime),
             _ => throw new NotSupportedException("Unsupported JavaScript engine for this document.")
         };
         _tasks = new HtmlTaskQueue(page.Context, page.Lifetime, RunTask);
         var objectPrototype = _engine.Prototype("Object");
-        _functionPrototype = _v8 is null ? _engine.Prototype("Function") : null;
+        _functionPrototype = _projected is null ? _engine.Prototype("Function") : null;
         _eventTargetPrototype = new JsObject { Prototype = objectPrototype };
         _nodePrototype = new JsObject { Prototype = _eventTargetPrototype };
         _elementPrototype = new JsObject { Prototype = _nodePrototype };
@@ -105,7 +107,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
                 if (prototype.Get("constructor").Data is JsFunction ctor && prototype.Prototype?.Get("constructor").Data is JsFunction parent && ctor != parent)
                     ctor.Prototype = parent;
             }
-            _v8?.InstallBindings();
+            _projected?.InstallBindings();
         }
         catch
         {
@@ -355,7 +357,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     private void DrainJobs(string source)
     {
         ThrowIfRendererFailed();
-        if (_checkpointFailed || _loadBudgetExceeded || _v8 is not null) return;
+        if (_checkpointFailed || _loadBudgetExceeded || _projected is not null) return;
         var success = false;
         Run($"{source} Promise jobs", () => { _engine.DrainJobs(); success = true; });
         _checkpointFailed = !success;
@@ -388,13 +390,14 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         catch (Microsoft.ClearScript.ScriptInterruptedException) when (_page.Lifetime.IsCancellationRequested)
         {
         }
-        catch (Exception error) when (error is JsException or JsSyntaxException or InvalidOperationException or Microsoft.ClearScript.ScriptEngineException)
+        catch (Exception error) when (error is JsException or JsSyntaxException or InvalidOperationException or Microsoft.ClearScript.ScriptEngineException
+            or Jaunt.JsCompileException or Jaunt.JsException or Jaunt.JsLimitExceededException)
         {
             // Unsupported APIs in one third-party bundle are isolated to that task;
             // later scripts, timers, and DOM updates continue through the page pump.
             _report?.Invoke(new HtmlScriptError(source, error)
             {
-                IsBudgetExceeded = error is InvalidOperationException failure && IsEngineBudgetError(failure)
+                IsBudgetExceeded = error is Jaunt.JsLimitExceededException || error is InvalidOperationException failure && IsEngineBudgetError(failure)
             });
         }
         ThrowIfRendererFailed();
