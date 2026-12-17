@@ -271,8 +271,19 @@ internal static class Program
             ElapsedMs = stopwatch.Elapsed.TotalMilliseconds,
             ScriptErrors = errors.Length,
             ScriptBudgetExceeded = errors.Count(error => error.IsBudgetExceeded),
-            ScriptErrorSamples = errors.OrderByDescending(error => error.IsBudgetExceeded).Take(8).Select(error =>
-                $"{error.Source}: {error.Exception.GetType().Name}: {OneLine(error.Exception.Message)}").ToArray()
+            ScriptErrorSamples = errors.OrderByDescending(error => error.IsBudgetExceeded).Take(24).Select(error =>
+                $"{error.Source}: {error.Exception.GetType().Name}: {OneLine(error.Exception.Message)}").ToArray(),
+            ScriptErrorDistinct = errors.Select(ErrorSignature).Distinct(StringComparer.Ordinal).Count(),
+            ScriptErrorGroups = errors
+                .GroupBy(ErrorSignature, StringComparer.Ordinal)
+                .OrderByDescending(group => group.Count())
+                .Take(12)
+                .ToDictionary(group => Truncate(group.Key, 180), group => group.Count(), StringComparer.Ordinal),
+            ScriptErrorSources = errors
+                .GroupBy(error => Truncate(error.Source, 120), StringComparer.Ordinal)
+                .OrderByDescending(group => group.Count())
+                .Take(8)
+                .ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal)
         };
         if (page is null)
         {
@@ -408,6 +419,12 @@ internal static class Program
 
     internal static string OneLine(string value) =>
         string.Join(' ', value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+
+    private static string ErrorSignature(HtmlScriptError error) =>
+        $"{error.Exception.GetType().Name}: {OneLine(error.Exception.Message)}";
+
+    private static string Truncate(string value, int length) =>
+        value.Length <= length ? value : value[..length] + "…";
 
     // ---- feature probe -------------------------------------------------------------------
 
@@ -640,6 +657,9 @@ internal sealed class SiteMetrics
 
     public int ScriptCount { get; set; }
     public int ScriptErrors { get; set; }
+    public int ScriptErrorDistinct { get; set; }
+    public Dictionary<string, int> ScriptErrorGroups { get; set; } = [];
+    public Dictionary<string, int> ScriptErrorSources { get; set; } = [];
     public string[] ScriptErrorSamples { get; set; } = [];
 
     public int StyleElementCount { get; set; }

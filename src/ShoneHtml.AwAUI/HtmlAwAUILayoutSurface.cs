@@ -527,6 +527,14 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
     private void OnPageChanged()
     {
         if (_disposed) return;
+        if (_result is not null && _page.LastPublishedChangeWasCanvasOnly)
+        {
+            // Canvas-only mutations publish pixels without changing layout. Repaint the
+            // retained drawing surface and keep the current layout/frame for the next tick.
+            PaintVersion++;
+            if (SurfaceRef.Current is DrawingSurfaceElement paintSurface) paintSurface.InvalidatePaint();
+            return;
+        }
         NativeControlHost?.Sync();
         foreach (var (element, child) in _children.ToArray())
         {

@@ -17,9 +17,48 @@ internal sealed class HtmlBitmapCache : IDisposable
     internal bool Update(HtmlRendererPixels? source)
     {
         if (ReferenceEquals(_source, source)) return false;
-        var next = source == null ? null : Bitmap.FromRgbaUnpremultiplied(source.Rgba, new PixelSize(source.Width, source.Height));
-        Bitmap?.Dispose();
-        Bitmap = next;
+        if (source is null)
+        {
+            Bitmap?.Dispose();
+            Bitmap = null;
+            _source = null;
+            return true;
+        }
+
+        var size = new PixelSize(source.Width, source.Height);
+        if (Bitmap is null || Bitmap.IsDisposed || Bitmap.Size != size)
+        {
+            Bitmap?.Dispose();
+            Bitmap = new Bitmap(size);
+        }
+
+        // Keep the backing allocation stable across animation frames. Bitmap's version
+        // invalidates render backends' cached GPU texture without allocating a new bitmap.
+        var rgba = source.Rgba.AsSpan();
+        var bitmap = Bitmap;
+        for (var y = 0; y < source.Height; y++)
+        {
+            var row = bitmap.GetRow(y);
+            var offset = y * source.Width * 4;
+            for (var x = 0; x < row.Length; x += 4)
+            {
+                var alpha = rgba[offset + x + 3];
+                if (alpha == 255)
+                {
+                    row[x] = rgba[offset + x];
+                    row[x + 1] = rgba[offset + x + 1];
+                    row[x + 2] = rgba[offset + x + 2];
+                }
+                else
+                {
+                    row[x] = (byte)((rgba[offset + x] * alpha + 127) / 255);
+                    row[x + 1] = (byte)((rgba[offset + x + 1] * alpha + 127) / 255);
+                    row[x + 2] = (byte)((rgba[offset + x + 2] * alpha + 127) / 255);
+                }
+                row[x + 3] = alpha;
+            }
+        }
+        bitmap.Invalidate();
         _source = source;
         return true;
     }

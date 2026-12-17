@@ -196,7 +196,7 @@ internal sealed partial class HtmlCanvas(HtmlPage page, IElement element)
     private void PixelsChanged()
     {
         _published = null;
-        page.MarkDirty();
+        page.MarkCanvasDirty();
     }
 
     private static void Blend(Span<byte> pixel, Color color, double sourceAlpha)

@@ -938,15 +938,26 @@ public sealed partial class HtmlPage : IDisposable
     internal long StyleRevision { get; private set; }
     // Unlike live CSSOM objects, the layout host must not invalidate itself when publishing a pass.
     internal long LayoutRevision { get; private set; }
+    internal bool LastPublishedChangeWasCanvasOnly { get; private set; }
+    private bool _canvasOnlyDirty;
 
     internal void MarkDirty()
     {
+        _canvasOnlyDirty = false;
         LayoutRevision++;
         LayoutBoxes = null;
         UsedLayout = null;
         StyleRevision++;
         _dirty = true;
         _styleSourcesDirty = true;
+    }
+
+    // Canvas pixels do not change DOM structure, styles, or geometry. Publish a page
+    // change so hosts repaint, while keeping the expensive style and layout caches valid.
+    internal void MarkCanvasDirty()
+    {
+        if (!_dirty) _canvasOnlyDirty = true;
+        _dirty = true;
     }
 
     internal void PublishChanges()
@@ -959,8 +970,11 @@ public sealed partial class HtmlPage : IDisposable
             FocusedElement = null;
         }
         _dirty = false;
+        LastPublishedChangeWasCanvasOnly = _canvasOnlyDirty;
+        _canvasOnlyDirty = false;
         Version++;
         Changed?.Invoke();
+        LastPublishedChangeWasCanvasOnly = false;
     }
 
     // Cancellation can come from another thread while the owner is inside JavaScript.

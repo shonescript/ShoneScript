@@ -228,6 +228,39 @@ internal sealed partial class HtmlCanvas
     private void Composite(byte[] source, byte[]? clip, string op, double alpha, int stride, int columns, int x, int y)
     {
         var dst = _rgba!;
+        if (op == "source-over" && alpha == 1 && clip is null)
+        {
+            int destination = (y * stride + x) * 4;
+            for (int index = 0, col = 0; index < source.Length; index += 4, destination += 4, col++)
+            {
+                if (col == columns)
+                {
+                    destination += (stride - columns) * 4;
+                    col = 0;
+                }
+
+                var sourceAlpha = source[index + 3];
+                if (sourceAlpha == 0) continue;
+                if (sourceAlpha == 255)
+                {
+                    dst[destination] = source[index];
+                    dst[destination + 1] = source[index + 1];
+                    dst[destination + 2] = source[index + 2];
+                    dst[destination + 3] = 255;
+                    continue;
+                }
+
+                var sourceOpacity = sourceAlpha / 255d;
+                var destinationOpacity = dst[destination + 3] / 255d;
+                var outputOpacity = sourceOpacity + destinationOpacity * (1 - sourceOpacity);
+                dst[destination + 3] = Byte(outputOpacity * 255);
+                for (int channel = 0; channel < 3; channel++)
+                    dst[destination + channel] = Byte((source[index + channel] * sourceOpacity +
+                        dst[destination + channel] * destinationOpacity * (1 - sourceOpacity)) / outputOpacity);
+            }
+            return;
+        }
+
         int i = (y * stride + x) * 4;
         for (int index = 0, col = 0; index < source.Length; index += 4, i += 4, col++)
         {
