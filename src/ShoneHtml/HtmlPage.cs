@@ -352,7 +352,8 @@ public sealed partial class HtmlPage : IDisposable
         options ??= new HtmlPageOptions();
         if (!Enum.IsDefined(options.ScriptEngine)) throw new ArgumentOutOfRangeException(nameof(options.ScriptEngine));
         options.ValidateLimits();
-        var document = ParseMarkup(HtmlDocumentSource.ToHtml(html, options, options.EnableScripts, token));
+        var markup = HtmlDocumentSource.ToMarkup(html, options, options.EnableScripts, token);
+        var document = ParseMarkup(markup.Html, markup.RawText);
         token.ThrowIfCancellationRequested();
         HtmlShadowDom.ApplyDeclarativeRoots(document);
         var page = new HtmlPage(document, pageOptions: options);
@@ -401,7 +402,10 @@ public sealed partial class HtmlPage : IDisposable
             var html = mediaType is null or "text/html" or "application/xhtml+xml";
             var text = resource.DecodeText(html);
             if (detectSourceFormat)
-                return ParseMarkup(HtmlDocumentSource.ToHtml(text, options.ScriptOptions, allowEvaluation, token));
+            {
+                var markup = HtmlDocumentSource.ToMarkup(text, options.ScriptOptions, allowEvaluation, token);
+                return ParseMarkup(markup.Html, markup.RawText);
+            }
             return html ? ParseMarkup(text) : parser.ParseDocument("<!doctype html><pre>" + WebUtility.HtmlEncode(text) + "</pre>");
         }, token);
         token.ThrowIfCancellationRequested();
@@ -431,18 +435,32 @@ public sealed partial class HtmlPage : IDisposable
         }
     }
 
-    private static IDocument ParseMarkup(string html)
+    private static IDocument ParseMarkup(string html, IReadOnlyList<string>? rawText = null)
     {
         // AngleSharp normally treats unknown elements as markup. Only switch to raw text
         // after the parser has recognized a real HTML start tag, never in comments or strings.
         var source = new AngleSharp.Text.TextSource(html);
-        var parser = new HtmlParser(new HtmlParserOptions { OnCreated = ReadLanguageText });
-        return parser.ParseDocument(source);
-
-        void ReadLanguageText(IElement element, AngleSharp.Text.TextPosition position)
+        List<IElement>? rawElements = rawText is null ? null : new(rawText.Count);
+        var parser = new HtmlParser(new HtmlParserOptions { OnCreated = ReadElementText });
+        var document = parser.ParseDocument(source);
+        if (rawText is not null && rawElements is not null)
         {
-            if (position.Index < 0 || element.NamespaceUri != "http://www.w3.org/1999/xhtml" ||
-                !HtmlScriptHost.IsLanguageTag(element.LocalName)) return;
+            // Attributes are available after parsing, including on elements in detached subtrees.
+            foreach (var element in rawElements)
+            {
+                if (!int.TryParse(element.GetAttribute(HtmlDocumentSource.RawTextAttribute), NumberStyles.None,
+                        CultureInfo.InvariantCulture, out var index) || index >= rawText.Count) continue;
+                element.RemoveAttribute(HtmlDocumentSource.RawTextAttribute);
+                element.TextContent = rawText[index];
+            }
+        }
+        return document;
+
+        void ReadElementText(IElement element, AngleSharp.Text.TextPosition position)
+        {
+            if (position.Index < 0 || element.NamespaceUri != "http://www.w3.org/1999/xhtml") return;
+            if (element.LocalName is "script" or "style") rawElements?.Add(element);
+            if (!HtmlScriptHost.IsLanguageTag(element.LocalName)) return;
             var start = source.Index;
             var closing = "</" + element.LocalName;
             var end = start;

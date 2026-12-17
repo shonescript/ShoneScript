@@ -50,6 +50,37 @@ public sealed class HtmlDocumentSourceTests
     }
 
     [Fact]
+    public void RendersCompactStringValuesAsHtmlElementBodies()
+    {
+        using var page = HtmlPage.Parse("""
+            html {
+                head {
+                    style { 'p::before { content: "A & B </style>"; }' },
+                    script { 'if (1 < 2 && 2 > 1) document.title = "A & B </script>";' },
+                },
+                body {
+                    h1 { '标题' },
+                    p.note { '<b>说明</b> & 示例' },
+                    p { value: '前', strong { '中' } },
+                },
+            }
+            """);
+
+        var script = page.Document.QuerySelector("head > script")!;
+        var style = page.Document.QuerySelector("head > style")!;
+        Assert.Equal("A & B </script>", page.Title);
+        Assert.Equal("if (1 < 2 && 2 > 1) document.title = \"A & B </script>\";", script.TextContent);
+        Assert.Equal("p::before { content: \"A & B </style>\"; }", style.TextContent);
+        Assert.Empty(script.Attributes);
+        Assert.Empty(style.Attributes);
+        Assert.Equal("标题", page.Document.QuerySelector("body > h1")!.TextContent);
+        Assert.Equal("<b>说明</b> & 示例", page.Document.QuerySelector("p#note")!.TextContent);
+        Assert.Null(page.Document.QuerySelector("p#note > b"));
+        Assert.Equal("前中", page.Document.QuerySelector("body > p:last-child")!.TextContent);
+        Assert.Equal("中", page.Document.QuerySelector("body > p > strong")!.TextContent);
+    }
+
+    [Fact]
     public void UsesStringifyHooksBeforeRendering()
     {
         using var page = HtmlPage.Parse("""
@@ -123,12 +154,15 @@ public sealed class HtmlDocumentSourceTests
     public async Task ApplicationSuppliedBrowserSourceRespectsBrowserPolicy()
     {
         using var trusted = new HtmlBrowser(new() { ScriptMode = HtmlBrowserScriptMode.TrustedInProcess });
-        await trusted.LoadHtmlAsync("h3 { 6 * 7 }");
+        const string source = "body { h3 { 6 * 7 }, script { 'document.title = \"computed\";' } }";
+        await trusted.LoadHtmlAsync(source);
         Assert.Equal("42", trusted.Page!.Document.QuerySelector("h3")!.TextContent);
+        Assert.Equal("computed", trusted.Page.Title);
 
         using var disabled = new HtmlBrowser(new() { ScriptMode = HtmlBrowserScriptMode.Disabled });
-        await disabled.LoadHtmlAsync("h3 { 6 * 7 }");
+        await disabled.LoadHtmlAsync(source);
         Assert.Null(disabled.Page!.Document.QuerySelector("h3"));
+        Assert.Null(disabled.Page.Document.QuerySelector("script"));
         await disabled.LoadHtmlAsync("# Markdown");
         Assert.Equal("Markdown", disabled.Page!.Document.QuerySelector("h1")!.TextContent);
     }

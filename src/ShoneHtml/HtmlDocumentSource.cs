@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -12,6 +13,9 @@ internal static class HtmlDocumentSource
 {
     private const int MaximumJsonLength = 4_000_000;
     private const int MaximumMarkupLength = 8_000_000;
+    internal const string RawTextAttribute = "data-shone-document-raw-text";
+    internal readonly record struct Markup(string Html, IReadOnlyList<string>? RawText = null);
+
     private static readonly MarkdownPipeline MarkdownPipeline = new MarkdownPipelineBuilder()
         .UsePipeTables().UseTaskLists().DisableHtml().Build();
 
@@ -24,15 +28,15 @@ internal static class HtmlDocumentSource
         "tr", "th", "td", "details", "summary", "button", "label"
     };
 
-    internal static string ToHtml(string source, HtmlPageOptions options, bool allowEvaluation, CancellationToken token)
+    internal static Markup ToMarkup(string source, HtmlPageOptions options, bool allowEvaluation, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (LooksLikeMarkup(source.AsSpan())) return source;
+        if (LooksLikeMarkup(source.AsSpan())) return new(source);
         if (allowEvaluation && TryEvaluate(source, options, token) is { } computed) return computed;
         token.ThrowIfCancellationRequested();
         var html = Markdown.ToHtml(source, MarkdownPipeline);
         token.ThrowIfCancellationRequested();
-        return "<!doctype html>" + html;
+        return new("<!doctype html>" + html);
     }
 
     private static bool LooksLikeMarkup(ReadOnlySpan<char> source)
@@ -72,7 +76,7 @@ internal static class HtmlDocumentSource
         return true;
     }
 
-    private static string? TryEvaluate(string source, HtmlPageOptions options, CancellationToken token)
+    private static Markup? TryEvaluate(string source, HtmlPageOptions options, CancellationToken token)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(options.ScriptTimeout < options.PageScriptTimeout ? options.ScriptTimeout : options.PageScriptTimeout);
@@ -91,7 +95,7 @@ internal static class HtmlDocumentSource
             using var document = JsonDocument.Parse(serialized, new JsonDocumentOptions { MaxDepth = 256 });
             var renderer = new JsonHtmlRenderer(timeout.Token);
             renderer.Write(document.RootElement);
-            return renderer.ToString();
+            return renderer.GetMarkup();
         }
         catch (Exception error) when (error is JsSyntaxException or InvalidOperationException or JsonException ||
             error is OperationCanceledException && !token.IsCancellationRequested)
@@ -103,6 +107,8 @@ internal static class HtmlDocumentSource
     private sealed class JsonHtmlRenderer(CancellationToken token)
     {
         private readonly StringBuilder _html = new("<!doctype html>");
+        private List<string>? _rawText;
+        private int _rawTextLength;
 
         public void Write(JsonElement value)
         {
@@ -137,8 +143,10 @@ internal static class HtmlDocumentSource
 
         private void WriteNode(JsonElement node, string nodeType)
         {
-            var known = DocumentTags.Contains(nodeType);
-            var tag = known ? nodeType.ToLowerInvariant() : "div";
+            var tag = nodeType.ToLowerInvariant();
+            var rawText = tag is "script" or "style" ? ReadRawText(node, tag) : null;
+            var known = rawText is not null || DocumentTags.Contains(nodeType);
+            if (!known) tag = "div";
             _html.Append('<').Append(tag);
             if (!known) WriteAttribute("data-type", nodeType);
             if (!node.TryGetProperty("id", out _) && node.TryGetProperty("name", out var name) && name.ValueKind == JsonValueKind.String)
@@ -149,6 +157,17 @@ internal static class HtmlDocumentSource
                 var text = ScalarText(property.Value);
                 if (property.Name is not ("href" or "src") || IsDocumentUrl(text)) WriteAttribute(property.Name, text);
             }
+            if (rawText is not null)
+            {
+                // The parser installs raw bodies as DOM text so they cannot affect HTML tokenization.
+                _rawText ??= [];
+                WriteAttribute(RawTextAttribute, _rawText.Count.ToString(CultureInfo.InvariantCulture));
+                _rawText.Add(rawText);
+                _rawTextLength += rawText.Length;
+                _html.Append("></").Append(tag).Append('>');
+                return;
+            }
+
             _html.Append('>');
             if (tag is "br" or "hr" or "img") return;
 
@@ -169,6 +188,19 @@ internal static class HtmlDocumentSource
             _html.Append("</").Append(tag).Append('>');
         }
 
+        private static string? ReadRawText(JsonElement node, string tag)
+        {
+            string? body = null;
+            foreach (var property in node.EnumerateObject())
+            {
+                if (property.Name is "type" or "name" || IsAttribute(tag, property.Name) && IsScalar(property.Value)) continue;
+                if (property.Name is not ("value" or "text") || property.Value.ValueKind != JsonValueKind.String || body is not null)
+                    return null;
+                body = property.Value.GetString();
+            }
+            return body;
+        }
+
         private void WriteProperty(JsonProperty property)
         {
             _html.Append("<dt>").Append(WebUtility.HtmlEncode(property.Name)).Append("</dt><dd>");
@@ -184,10 +216,10 @@ internal static class HtmlDocumentSource
 
         private void CheckLength()
         {
-            if (_html.Length > MaximumMarkupLength) throw new JsonException("Generated document is too large.");
+            if (_html.Length + _rawTextLength > MaximumMarkupLength) throw new JsonException("Generated document is too large.");
         }
 
-        public override string ToString() => _html.ToString();
+        public Markup GetMarkup() => new(_html.ToString(), _rawText);
 
         private static bool IsAttribute(string tag, string name) => name is "id" or "class" or "lang" or "dir" ||
             tag == "a" && name == "href" || tag == "img" && name is "src" or "alt" or "width" or "height";
