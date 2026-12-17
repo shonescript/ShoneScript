@@ -67,6 +67,54 @@ config.values[0] // 42
 
 JSON5 风格的对象和数组可直接传给 `Evaluate`。`JSON.parse` 仍严格遵循 JSON 语法，会拒绝 JSON5 扩展。`Evaluate` 会执行代码，只应用于可信脚本。
 
+### 声明式文档节点
+
+节点是可求值的 ShoneJS 表达式。`panel {}` 生成 `{ type: 'panel' }`，`button.save {}` 生成 `{ type: 'button', name: 'save' }`。类型名、实例名和字段名都可以用标识符或引号字符串，节点最多有一个用点号引入的实例名。
+
+| 写法 | 含义 |
+|---|---|
+| `panel { width: base * 2 }` | 字段值可以是 ShoneJS 表达式 |
+| `panel { title'概览' }` | 字符串字段 `title: '概览'` |
+| `item { 1 }` | 单个表达式简写为 `item { value: 1 }` |
+| `item { '保存' }` | 单个字符串简写为 `item { value: '保存' }` |
+| `button.save'保存'` | 具名节点的字符串简写，等价于 `button.save { value: '保存' }` |
+
+属性和子节点用逗号分隔，允许尾逗号。子节点按源码顺序生成 `children` 数组，叶节点省略 `children`，显式书写 `children` 字段会报语法错误。`type` 和 `name` 字段遵循普通对象的覆盖规则。如果一个节点同时有 `value` 和其他字段或子节点，请显式写出 `value:`。如果想把另一个节点对象作为 `value`，可以写成 `item { value: child {} }`。
+
+```js
+panel {
+    title'概览',
+    button.save'保存',
+    button.cancel'取消',
+    group {
+        item { 1 },
+        item { 2 },
+    },
+}
+```
+
+求值后的对象可用 `JSON.stringify` 序列化。
+
+```json
+{
+  "type": "panel",
+  "title": "概览",
+  "children": [
+    { "type": "button", "name": "save", "value": "保存" },
+    { "type": "button", "name": "cancel", "value": "取消" },
+    {
+      "type": "group",
+      "children": [
+        { "type": "item", "value": 1 },
+        { "type": "item", "value": 2 }
+      ]
+    }
+  ]
+}
+```
+
+在普通表达式位置，节点头末尾与 `{` 必须在同一行。文档体中的子节点可以在 `{` 前换行。具名节点的字符串简写中，实例名和字符串也要在同一行。使用 `JsEngine.Evaluate` 或 CLI 执行这类文档时，字段表达式会随节点一起求值。
+
 ### TypeScript 默认启用
 
 `JsEngine.Evaluate` 和 CLI 默认接受已支持的 TypeScript 语法，包括类型注解、接口、类型别名和泛型。解释器直接执行解析得到的语法树，省略静态类型检查。`--ts` 参数保留兼容性。

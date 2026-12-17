@@ -10,20 +10,26 @@ public sealed partial class Parser
 
     private static bool IsDocumentName(Token token) => token.Kind == TokenKind.String || IsIdentifierName(token);
 
-    private bool IsDocumentLiteralAhead()
+    private bool IsDocumentLiteralAhead(bool allowLineBreakBeforeBrace = false)
     {
         var last = Current;
         if (!IsDocumentType(last)) return false;
-        var open = PeekToken(1);
-        if (open.Kind == TokenKind.Dot)
+        var body = PeekToken(1);
+        var named = body.Kind == TokenKind.Dot;
+        if (named)
         {
             last = PeekToken(2);
             if (!IsDocumentName(last)) return false;
-            open = PeekToken(3);
+            body = PeekToken(3);
         }
-        // A line break before the brace can terminate an ordinary expression statement.
-        return open.Kind == TokenKind.LeftBrace && !open.HasLineTerminatorBefore && open.Line == last.End.Line;
+        // A line break can terminate an ordinary expression statement.
+        var sameLine = !body.HasLineTerminatorBefore && body.Line == last.End.Line;
+        return body.Kind == TokenKind.LeftBrace && (sameLine || allowLineBreakBeforeBrace) ||
+            named && body.Kind == TokenKind.String && sameLine;
     }
+
+    private bool IsDocumentPropertyAhead() => IsDocumentName(Current) &&
+        PeekToken(1).Kind is TokenKind.Colon or TokenKind.String;
 
     private DocumentExpr DocumentLiteral(Token type)
     {
@@ -32,30 +38,43 @@ public sealed partial class Parser
         {
             var typeName = ReadDocumentName(type);
             var name = Match(TokenKind.Dot) ? ReadDocumentName(Take()) : null;
-            if (Current.Kind == TokenKind.Dot) throw Error("A document node allows only one name", Current);
+            if (name is not null && Current.Kind == TokenKind.String)
+                return new DocumentExpr(typeName, name, [new("value", ReadDocumentStringValue())]) { Span = SpanFrom(type.Start) };
             Need(TokenKind.LeftBrace);
 
             List<DocumentEntry> entries = [];
-            while (Current.Kind != TokenKind.RightBrace)
+            if (Current.Kind != TokenKind.RightBrace)
             {
-                var key = Take();
-                if (Current.Kind is TokenKind.LeftBrace or TokenKind.Dot && IsDocumentType(key))
+                var child = IsDocumentLiteralAhead(allowLineBreakBeforeBrace: true);
+                if (!child && !IsDocumentPropertyAhead())
                 {
-                    entries.Add(new DocumentEntry(null, DocumentLiteral(key)));
+                    // A bare expression is the entire body, with an optional trailing comma.
+                    entries.Add(new DocumentEntry("value", ExpressionWithIn(1)));
+                    Match(TokenKind.Comma);
                 }
                 else
                 {
-                    var property = ReadDocumentName(key);
-                    if (property == "children") throw Error("'children' is reserved for document child nodes", key);
-                    var value = Match(TokenKind.Colon) ? ExpressionWithIn(1) : ReadDocumentStringValue();
-                    entries.Add(new DocumentEntry(property, value));
+                    while (true)
+                    {
+                        entries.Add(child ? new DocumentEntry(null, DocumentLiteral(Take())) : ReadDocumentProperty());
+                        if (!Match(TokenKind.Comma) || Current.Kind == TokenKind.RightBrace) break;
+                        child = IsDocumentLiteralAhead(allowLineBreakBeforeBrace: true);
+                    }
                 }
-                if (!Match(TokenKind.Comma)) break;
             }
             Need(TokenKind.RightBrace);
             return new DocumentExpr(typeName, name, entries) { Span = SpanFrom(type.Start) };
         }
         finally { _parseDepth--; }
+    }
+
+    private DocumentEntry ReadDocumentProperty()
+    {
+        var key = Take();
+        var property = ReadDocumentName(key);
+        if (property == "children") throw Error("'children' is reserved for document child nodes", key);
+        var value = Match(TokenKind.Colon) ? ExpressionWithIn(1) : ReadDocumentStringValue();
+        return new DocumentEntry(property, value);
     }
 
     private string ReadDocumentName(Token token)

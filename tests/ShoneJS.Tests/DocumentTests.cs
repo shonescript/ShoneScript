@@ -14,6 +14,9 @@ public sealed class DocumentTests
     [InlineData("'item' {}", "{\"type\":\"item\"}")]
     [InlineData("'menu.item'.'save.as' { 'display text' \"Save\" }", "{\"type\":\"menu.item\",\"name\":\"save.as\",\"display text\":\"Save\"}")]
     [InlineData("\\u0070anel.保存 { 标题'概览', }", "{\"type\":\"panel\",\"name\":\"保存\",\"标题\":\"概览\"}")]
+    [InlineData("item { 1 }", "{\"type\":\"item\",\"value\":1}")]
+    [InlineData("item { '保存', }", "{\"type\":\"item\",\"value\":\"保存\"}")]
+    [InlineData("'menu.item'.'save.as'\"保存\"", "{\"type\":\"menu.item\",\"name\":\"save.as\",\"value\":\"保存\"}")]
     public void EvaluatesStandaloneNodes(string source, string expected)
     {
         var engine = new JsEngine();
@@ -49,6 +52,31 @@ public sealed class DocumentTests
     }
 
     [Fact]
+    public void CombinesStringFieldsCompactChildrenAndDefaultValueExpressions()
+    {
+        var result = new JsEngine().Evaluate("""
+            const input = { number: 2 };
+            const doc = panel {
+                title'概览',
+                button.save'保存',
+                button.cancel'取消',
+                group {
+                    item { input.number * 2 },
+                    item { input, },
+                    item { { x: 3 } },
+                },
+            };
+            doc.title === '概览' && doc.children.length === 3 &&
+                doc.children[0].type === 'button' && doc.children[0].name === 'save' &&
+                doc.children[0].value === '保存' && doc.children[1].value === '取消' &&
+                doc.children[2].children[0].value === 4 &&
+                doc.children[2].children[1].value === input &&
+                doc.children[2].children[2].value.x === 3;
+            """);
+        Assert.True(result.ToBoolean());
+    }
+
+    [Fact]
     public void WorksInNestedExpressionContextsAndDefinesOrdinaryProperties()
     {
         var result = new JsEngine().Evaluate("""
@@ -68,7 +96,7 @@ public sealed class DocumentTests
             let answer = 0;
             async function build() {
                 const existing = await { value: 2 };
-                return panel { item { value: await Promise.resolve(existing.value + 3) } };
+                return panel { item { await Promise.resolve(existing.value + 3) } };
             }
             build().then(doc => answer = doc.children[0].value);
             function* values() {
@@ -90,7 +118,12 @@ public sealed class DocumentTests
     [InlineData("panel { item { ch\\u0069ldren: [] } }")]
     [InlineData("panel.a.b {}")]
     [InlineData("panel { item.a.b {} }")]
-    [InlineData("panel { item, }")]
+    [InlineData("item { 1, 2 }")]
+    [InlineData("item { 1, title'x' }")]
+    [InlineData("item { title'x', 1 }")]
+    [InlineData("item { section {}, 1 }")]
+    [InlineData("panel { button.save\n'保存' }")]
+    [InlineData("panel { button.save.extra'保存' }")]
     [InlineData("panel { title 1 }")]
     [InlineData("panel { title'x' + 'y' }")]
     [InlineData("panel { title'x'\nitem {} }")]
@@ -111,6 +144,7 @@ public sealed class DocumentTests
         var engine = new JsEngine();
         Assert.Equal(9, engine.Evaluate("let x = 0; const obj = { read: 1 }; obj.read\n{ x = 9; } x").ToNumber());
         Assert.Equal(8, engine.Evaluate("'label' /*\n*/ { x = 8; } x").ToNumber());
+        Assert.Equal("string statement", engine.Evaluate("obj.read /*\n*/ 'string statement'").ToJsString());
         Assert.Throws<JsSyntaxException>(() => engine.ParseScript("'use strict'\n{ with ({}) {} }"));
     }
 
