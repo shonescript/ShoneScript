@@ -11,7 +11,8 @@
     <NoWarn>$(NoWarn);CS0169</NoWarn>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../src/ShoneHtml.AwAUI/ShoneHtml.AwAUI.csproj" />
+    <ProjectReference Include="..\..\src\ShoneHtml.AwAUI\ShoneHtml.AwAUI.csproj" />
+    <ProjectReference Include="..\..\src\ShoneJs\ShoneJs.csproj" />
     <PackageReference Include="AwAUI.Headless" Version="0.2.4" />
     <PackageReference Include="AwAUI.Desktop" Version="0.2.4" />
     <PackageReference Include="AwAUI.Desktop.Windows" Version="0.2.4" Condition="$([MSBuild]::IsOSPlatform('Windows'))" />

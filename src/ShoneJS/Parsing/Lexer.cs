@@ -15,6 +15,7 @@ public sealed class Lexer(string source, CancellationToken cancellationToken = d
     private readonly List<Token> _tokens = [];
     private int _firstTokenIndex;
     private bool DiscardConsumedTokens { get; init; }
+    private bool AllowHtmlComments { get; init; }
     private readonly Stack<int> _templateBraces = new();
     private readonly Stack<bool> _scanParens = new();
     private readonly Stack<bool> _scanBraces = new();
@@ -38,8 +39,8 @@ public sealed class Lexer(string source, CancellationToken cancellationToken = d
     };
 
     // The engine gives each lexer a single parser. Public lexers keep token history for Scan().
-    internal static Lexer CreateForParser(string source, CancellationToken cancellationToken = default) =>
-        new(source, cancellationToken) { DiscardConsumedTokens = true };
+    internal static Lexer CreateForParser(string source, CancellationToken cancellationToken = default, bool allowHtmlComments = false) =>
+        new(source, cancellationToken) { DiscardConsumedTokens = true, AllowHtmlComments = allowHtmlComments };
 
     // Tokenizes once and then reuses the same list; callers may safely invoke Scan repeatedly.
     public IReadOnlyList<Token> Scan()
@@ -255,6 +256,15 @@ public sealed class Lexer(string source, CancellationToken cancellationToken = d
         if (IsLineTerminator(Peek()) || IsWhiteSpace(Peek()))
         {
             _lineBefore |= IsLineTerminator(Advance());
+            return true;
+        }
+        if (AllowHtmlComments && Peek() == '<' && Peek(1) == '!' && Peek(2) == '-' && Peek(3) == '-')
+        {
+            Advance();
+            Advance();
+            Advance();
+            Advance();
+            SkipLine();
             return true;
         }
         if (Peek() != '/') return false;

@@ -33,7 +33,7 @@ public sealed partial class Interpreter
         List<Stmt> statements;
         try
         {
-            parser = new Parser(Lexer.CreateForParser(source, _operationCancellation), forceStrict: direct && caller.Strict,
+            parser = new Parser(Lexer.CreateForParser(source, _operationCancellation, allowHtmlComments: true), forceStrict: direct && caller.Strict,
                 cancellationToken: _operationCancellation);
             statements = parser.Parse();
         }

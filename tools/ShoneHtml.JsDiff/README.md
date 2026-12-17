@@ -40,11 +40,10 @@ dotnet run -c Release -- --corpus path/features.json --shim path/dom-shim.js
 
 HTML5 探针的差异来自引擎本身而非宿主绑定；真实 DOM 绑定一致性仍需通过 `ShoneHtml.AwAUI.Tests` 的页面级奇偶测试验证。
 
-## 当前结果摘要（104 个探针）
+## 当前结果摘要（104 个探针，使用更新后的 `src/ShoneJS` 构建）
 
-- 双引擎一致 70，双引擎均拒绝 6，引擎差异 28。
-- 解析差异 3：`static {}` 初始化块、`new.target`、`for await...of` 在 script 目标下的接受范围。
-- 结果差异 1：`typeof Symbol.iterator`（V8 `symbol` / ShoneJs `undefined`）。
-- 执行差异 24：集中在 ShoneJs 缺失或仅部分实现的能力，包括 `parseInt`、`arguments`、`Function.prototype.call/apply/bind`、大量 `String.prototype` 方法、`RegExp` 命名组与正则 split、`Number/Math/Date/Intl` 部分成员、`Array` 部分成员。
+- 双引擎一致 96，双引擎均拒绝 7，引擎差异 **1**，解析差异 **0**。
+- 唯一剩余差异：ES-R024 `typeof structuredClone` —— V8 7.5.1.1 返回 `undefined`，ShoneJs 返回 `function`（宿主暴露策略差异，非解析缺陷）。
+- 对照：冻结 DLL（SHA256 `f9f55fed…`）曾为 28 项差异（3 项解析、24 项执行、1 项结果）；刷新 `lib/ShoneJs.dll` 至 `6a3e95ff…` 后，原 28 项全部消除，新增上述 1 项。
 
-详细逐条证据见 `reports/unified-diff.md`；机器可读结果见 `reports/unified-diff.json`。
+详细逐条证据见 `reports/unified-diff.md`；机器可读结果见 `reports/unified-diff.json`。合并说明见 `docs/shonejs-site-script-report-2026-12-17.md` 第 8 节。

@@ -1,5 +1,5 @@
 {
-  "GeneratedAtUtc": "2026-12-17T05:42:08.7676427Z",
+  "GeneratedAtUtc": "2026-12-17T06:35:38.1971436Z",
   "V8Version": "7.5.1.1",
   "ShoneJsVersion": "1.0.0.0",
   "CorpusDescription": "ECMAScript \u002B HTML5 feature probe library for ClearScriptV8 / ShoneJs parity checks. mode=parse checks parser support only; mode=run compares the completion value. surface=dom prepends corpus/dom-shim.js.",
@@ -913,20 +913,20 @@
         "ExecDisplay": "n/a"
       },
       "ShoneJs": {
-        "ParseOk": false,
-        "ParseErrorClass": "SyntaxError",
-        "ParseError": "Static initialization blocks are not supported",
+        "ParseOk": true,
+        "ParseErrorClass": null,
+        "ParseError": null,
         "ExecAttempted": false,
         "ExecOk": false,
         "ExecErrorClass": null,
         "ExecError": null,
         "Result": null,
-        "ParseDisplay": "SyntaxError: Static initialization blocks are not supported",
+        "ParseDisplay": "OK",
         "ExecDisplay": "n/a"
       },
-      "Kind": "ParseDivergence",
-      "Summary": "V8 parses, ShoneJs rejects: Static initialization blocks are not supported",
-      "IsDivergence": true
+      "Kind": "Match",
+      "Summary": "both parse",
+      "IsDivergence": false
     },
     {
       "Case": {
@@ -957,13 +957,13 @@
       "ShoneJs": {
         "ParseOk": false,
         "ParseErrorClass": "SyntaxError",
-        "ParseError": "RegExp: invalid or unsupported flags (supported flags: gimsy)",
+        "ParseError": "RegExp: invalid or unsupported flags (supported flags: dgimsuvy)",
         "ExecAttempted": false,
         "ExecOk": false,
         "ExecErrorClass": null,
         "ExecError": null,
         "Result": null,
-        "ParseDisplay": "SyntaxError: RegExp: invalid or unsupported flags (supported flags: gimsy)",
+        "ParseDisplay": "SyntaxError: RegExp: invalid or unsupported flags (supported flags: dgimsuvy)",
         "ExecDisplay": "n/a"
       },
       "Kind": "BothReject",
@@ -1207,20 +1207,20 @@
         "ExecDisplay": "n/a"
       },
       "ShoneJs": {
-        "ParseOk": false,
-        "ParseErrorClass": "SyntaxError",
-        "ParseError": "Expected expression",
+        "ParseOk": true,
+        "ParseErrorClass": null,
+        "ParseError": null,
         "ExecAttempted": false,
         "ExecOk": false,
         "ExecErrorClass": null,
         "ExecError": null,
         "Result": null,
-        "ParseDisplay": "SyntaxError: Expected expression",
+        "ParseDisplay": "OK",
         "ExecDisplay": "n/a"
       },
-      "Kind": "ParseDivergence",
-      "Summary": "V8 parses, ShoneJs rejects: Expected expression",
-      "IsDivergence": true
+      "Kind": "Match",
+      "Summary": "both parse",
+      "IsDivergence": false
     },
     {
       "Case": {
@@ -1501,20 +1501,20 @@
         "ExecDisplay": "n/a"
       },
       "ShoneJs": {
-        "ParseOk": true,
-        "ParseErrorClass": null,
-        "ParseError": null,
+        "ParseOk": false,
+        "ParseErrorClass": "SyntaxError",
+        "ParseError": "for await...of is only valid in an async function or module",
         "ExecAttempted": false,
         "ExecOk": false,
         "ExecErrorClass": null,
         "ExecError": null,
         "Result": null,
-        "ParseDisplay": "OK",
+        "ParseDisplay": "SyntaxError: for await...of is only valid in an async function or module",
         "ExecDisplay": "n/a"
       },
-      "Kind": "ParseDivergence",
-      "Summary": "ShoneJs parses, V8 rejects: SyntaxError: Unexpected reserved word",
-      "IsDivergence": true
+      "Kind": "BothReject",
+      "Summary": "both reject \u2014 V8 SyntaxError, ShoneJs SyntaxError",
+      "IsDivergence": false
     },
     {
       "Case": {
@@ -1631,16 +1631,16 @@
         "ParseErrorClass": null,
         "ParseError": null,
         "ExecAttempted": true,
-        "ExecOk": false,
-        "ExecErrorClass": "TypeError",
-        "ExecError": "Value is not callable",
-        "Result": null,
+        "ExecOk": true,
+        "ExecErrorClass": null,
+        "ExecError": null,
+        "Result": "[[0,1,2],[1,2],true,[1,2]]",
         "ParseDisplay": "OK",
-        "ExecDisplay": "TypeError: Value is not callable"
+        "ExecDisplay": "[[0,1,2],[1,2],true,[1,2]]"
       },
-      "Kind": "RuntimeDivergence",
-      "Summary": "ShoneJs throws at runtime: Value is not callable",
-      "IsDivergence": true
+      "Kind": "Match",
+      "Summary": "same result \u0027[[0,1,2],[1,2],true,[1,2]]\u0027",
+      "IsDivergence": false
     },
     {
       "Case": {
@@ -1673,16 +1673,16 @@
         "ParseErrorClass": null,
         "ParseError": null,
         "ExecAttempted": true,
-        "ExecOk": false,
-        "ExecErrorClass": "TypeError",
-        "ExecError": "Value is not callable",
-        "Result": null,
+        "ExecOk": true,
+        "ExecErrorClass": null,
+        "ExecError": null,
+        "Result": "3:0:77",
         "ParseDisplay": "OK",
-        "ExecDisplay": "TypeError: Value is not callable"
+        "ExecDisplay": "3:0:77"
       },
-      "Kind": "RuntimeDivergence",
-      "Summary": "ShoneJs throws at runtime: Value is not callable",
-      "IsDivergence": true
+      "Kind": "Match",
+      "Summary": "same result \u00273:0:77\u0027",
+      "IsDivergence": false
     },
     {
       "Case": {
@@ -1757,16 +1757,16 @@
         "ParseErrorClass": null,
         "ParseError": null,
         "ExecAttempted": true,
-        "ExecOk": false,
-        "ExecErrorClass": "TypeError",
-        "ExecError": "Value is not callable",
-        "Result": null,
+        "ExecOk": true,
+        "ExecErrorClass": null,
+        "ExecError": null,
+        "Result": "00xababT",
         "ParseDisplay": "OK",
-        "ExecDisplay": "TypeError: Value is not callable"
+        "ExecDisplay": "00xababT"
       },
-      "Kind": "RuntimeDivergence",
-      "Summary": "ShoneJs throws at runtime: Value is not callable",
-      "IsDivergence": true
+      "Kind": "Match",
+      "Summary": "same result \u002700xababT\u0027",
+      "IsDivergence": false
     },
     {
       "Case": {
@@ -1799,16 +1799,16 @@
         "ParseErrorClass": null,
         "ParseError": null,
         "ExecAttempted": true,
-        "ExecOk": false,
-        "ExecErrorClass": "TypeError",
-        "ExecError": "Value is not callable",
-        "Result": null,
+        "ExecOk": true,
+        "ExecErrorClass": null,
+        "ExecError": null,
+        "Result": "true,true,9007199254740991",
         "ParseDisplay": "OK",
-        "ExecDisplay": "TypeError: Value is not callable"
+        "ExecDisplay": "true,true,9007199254740991"
       },
-      "Kind": "RuntimeDivergence",
-      "Summary": "ShoneJs throws at runtime: Value is not callable",
-      "IsDivergence": true
+      "Kind": "Match",
+      "Summary": "same result \u0027true,true,9007199254740991\u0027",
+      "IsDivergence": false
     },
     {
       "Case": {
@@ -1841,16 +1841,16 @@
         "ParseErrorClass": null,
         "ParseError": null,
         "ExecAttempted": true,
-        "ExecOk": false,
-        "ExecErrorClass": "TypeError",
-        "ExecError": "Value is not callable",
-        "Result": null,
+        "ExecOk": true,
+        "ExecErrorClass": null,
+        "ExecError": null,
+        "Result": "1,-1,2,5",
         "ParseDisplay": "OK",
-        "ExecDisplay": "TypeError: Value is not callable"
+        "ExecDisplay": "1,-1,2,5"
       },
-      "Kind": "RuntimeDivergence",
-      "Summary": "ShoneJs throws at runtime: Value is not callable",
-      "IsDivergence": true
+      "Kind": "Match",
+      "Summary": "same result \u00271,-1,2,5\u0027",
+      "IsDivergence": false
     },
     {
       "Case": {
@@ -2051,16 +2051,16 @@
         "ParseErrorClass": null,
         "ParseError": null,
         "ExecAttempted": true,
-        "ExecOk": false,
-        "ExecErrorClass": "TypeError",
-        "ExecError": "Value is not callable",
-        "Result": null,
+        "ExecOk": true,
+        "ExecErrorClass": null,
+        "ExecError": null,
+        "Result": "1970",
         "ParseDisplay": "OK",
-        "ExecDisplay": "TypeError: Value is not callable"
+        "ExecDisplay": "1970"
       },
-      "Kind": "RuntimeDivergence",
-      "Summary": "ShoneJs throws at runtime: Value is not callable",
-      "IsDivergence": true
+      "Kind": "Match",
+      "Summary": "same result \u00271970\u0027",
+      "IsDivergence": false
     },
     {
       "Case": {
@@ -2093,16 +2093,16 @@
         "ParseErrorClass": null,
         "ParseError": null,
         "ExecAttempted": true,
-        "ExecOk": false,
-        "ExecErrorClass": "TypeError",
-        "ExecError": "Cannot access property of null or undefined",
-        "Result": null,
+        "ExecOk": true,
+        "ExecErrorClass": null,
+        "ExecError": null,
+        "Result": "b",
         "ParseDisplay": "OK",
-        "ExecDisplay": "TypeError: Cannot access property of null or undefined"
+        "ExecDisplay": "b"
       },
-      "Kind": "RuntimeDivergence",
-      "Summary": "ShoneJs throws at runtime: Cannot access property of null or undefined",
-      "IsDivergence": true
+      "Kind": "Match",
+      "Summary": "same result \u0027b\u0027",
+      "IsDivergence": false
     },
     {
       "Case": {
@@ -2138,13 +2138,13 @@
         "ExecOk": true,
         "ExecErrorClass": null,
         "ExecError": null,
-        "Result": "undefined",
+        "Result": "symbol",
         "ParseDisplay": "OK",
-        "ExecDisplay": "undefined"
+        "ExecDisplay": "symbol"
       },
-      "Kind": "ResultDivergence",
-      "Summary": "result differs \u2014 V8 \u0027symbol\u0027, ShoneJs \u0027undefined\u0027",
-      "IsDivergence": true
+      "Kind": "Match",
+      "Summary": "same result \u0027symbol\u0027",
+      "IsDivergence": false
     },
     {
       "Case": {
@@ -2177,16 +2177,16 @@
         "ParseErrorClass": null,
         "ParseError": null,
         "ExecAttempted": true,
-        "ExecOk": false,
-        "ExecErrorClass": "TypeError",
-        "ExecError": "Value is not callable",
-        "Result": null,
+        "ExecOk": true,
+        "ExecErrorClass": null,
+        "ExecError": null,
+        "Result": "3",
         "ParseDisplay": "OK",
-        "ExecDisplay": "TypeError: Value is not callable"
+        "ExecDisplay": "3"
       },
-      "Kind": "RuntimeDivergence",
-      "Summary": "ShoneJs throws at runtime: Value is not callable",
-      "IsDivergence": true
+      "Kind": "Match",
+      "Summary": "same result \u00273\u0027",
+      "IsDivergence": false
     },
     {
       "Case": {
@@ -2303,16 +2303,16 @@
         "ParseErrorClass": null,
         "ParseError": null,
         "ExecAttempted": true,
-        "ExecOk": false,
-        "ExecErrorClass": "TypeError",
-        "ExecError": "Value is not callable",
-        "Result": null,
+        "ExecOk": true,
+        "ExecErrorClass": null,
+        "ExecError": null,
+        "Result": "2",
         "ParseDisplay": "OK",
-        "ExecDisplay": "TypeError: Value is not callable"
+        "ExecDisplay": "2"
       },
-      "Kind": "RuntimeDivergence",
-      "Summary": "ShoneJs throws at runtime: Value is not callable",
-      "IsDivergence": true
+      "Kind": "Match",
+      "Summary": "same result \u00272\u0027",
+      "IsDivergence": false
     },
     {
       "Case": {
@@ -2387,16 +2387,16 @@
         "ParseErrorClass": null,
         "ParseError": null,
         "ExecAttempted": true,
-        "ExecOk": false,
-        "ExecErrorClass": "TypeError",
-        "ExecError": "Value is not callable",
-        "Result": null,
+        "ExecOk": true,
+        "ExecErrorClass": null,
+        "ExecError": null,
+        "Result": "12",
         "ParseDisplay": "OK",
-        "ExecDisplay": "TypeError: Value is not callable"
+        "ExecDisplay": "12"
       },
-      "Kind": "RuntimeDivergence",
-      "Summary": "ShoneJs throws at runtime: Value is not callable",
-      "IsDivergence": true
+      "Kind": "Match",
+      "Summary": "same result \u002712\u0027",
+      "IsDivergence": false
     },
     {
       "Case": {
@@ -2513,16 +2513,16 @@
         "ParseErrorClass": null,
         "ParseError": null,
         "ExecAttempted": true,
-        "ExecOk": false,
-        "ExecErrorClass": "TypeError",
-        "ExecError": "Value is not callable",
-        "Result": null,
+        "ExecOk": true,
+        "ExecErrorClass": null,
+        "ExecError": null,
+        "Result": "123",
         "ParseDisplay": "OK",
-        "ExecDisplay": "TypeError: Value is not callable"
+        "ExecDisplay": "123"
       },
-      "Kind": "RuntimeDivergence",
-      "Summary": "ShoneJs throws at runtime: Value is not callable",
-      "IsDivergence": true
+      "Kind": "Match",
+      "Summary": "same result \u0027123\u0027",
+      "IsDivergence": false
     },
     {
       "Case": {
@@ -2555,16 +2555,16 @@
         "ParseErrorClass": null,
         "ParseError": null,
         "ExecAttempted": true,
-        "ExecOk": false,
-        "ExecErrorClass": "TypeError",
-        "ExecError": "Value is not callable",
-        "Result": null,
+        "ExecOk": true,
+        "ExecErrorClass": null,
+        "ExecError": null,
+        "Result": "1,234.5",
         "ParseDisplay": "OK",
-        "ExecDisplay": "TypeError: Value is not callable"
+        "ExecDisplay": "1,234.5"
       },
-      "Kind": "RuntimeDivergence",
-      "Summary": "ShoneJs throws at runtime: Value is not callable",
-      "IsDivergence": true
+      "Kind": "Match",
+      "Summary": "same result \u00271,234.5\u0027",
+      "IsDivergence": false
     },
     {
       "Case": {
@@ -2600,13 +2600,13 @@
         "ExecOk": true,
         "ExecErrorClass": null,
         "ExecError": null,
-        "Result": "undefined",
+        "Result": "function",
         "ParseDisplay": "OK",
-        "ExecDisplay": "undefined"
+        "ExecDisplay": "function"
       },
-      "Kind": "Match",
-      "Summary": "same result \u0027undefined\u0027",
-      "IsDivergence": false
+      "Kind": "ResultDivergence",
+      "Summary": "result differs \u2014 V8 \u0027undefined\u0027, ShoneJs \u0027function\u0027",
+      "IsDivergence": true
     },
     {
       "Case": {
@@ -2849,16 +2849,16 @@
         "ParseErrorClass": null,
         "ParseError": null,
         "ExecAttempted": true,
-        "ExecOk": false,
-        "ExecErrorClass": "ReferenceError",
-        "ExecError": "\u0027parseInt\u0027 is not defined",
-        "Result": null,
+        "ExecOk": true,
+        "ExecErrorClass": null,
+        "ExecError": null,
+        "Result": "16",
         "ParseDisplay": "OK",
-        "ExecDisplay": "ReferenceError: \u0027parseInt\u0027 is not defined"
+        "ExecDisplay": "16"
       },
-      "Kind": "RuntimeDivergence",
-      "Summary": "ShoneJs throws at runtime: \u0027parseInt\u0027 is not defined",
-      "IsDivergence": true
+      "Kind": "Match",
+      "Summary": "same result \u002716\u0027",
+      "IsDivergence": false
     },
     {
       "Case": {
@@ -2891,16 +2891,16 @@
         "ParseErrorClass": null,
         "ParseError": null,
         "ExecAttempted": true,
-        "ExecOk": false,
-        "ExecErrorClass": "TypeError",
-        "ExecError": "Value is not callable",
-        "Result": null,
+        "ExecOk": true,
+        "ExecErrorClass": null,
+        "ExecError": null,
+        "Result": "3",
         "ParseDisplay": "OK",
-        "ExecDisplay": "TypeError: Value is not callable"
+        "ExecDisplay": "3"
       },
-      "Kind": "RuntimeDivergence",
-      "Summary": "ShoneJs throws at runtime: Value is not callable",
-      "IsDivergence": true
+      "Kind": "Match",
+      "Summary": "same result \u00273\u0027",
+      "IsDivergence": false
     },
     {
       "Case": {
@@ -2933,16 +2933,16 @@
         "ParseErrorClass": null,
         "ParseError": null,
         "ExecAttempted": true,
-        "ExecOk": false,
-        "ExecErrorClass": "TypeError",
-        "ExecError": "Value is not callable",
-        "Result": null,
+        "ExecOk": true,
+        "ExecErrorClass": null,
+        "ExecError": null,
+        "Result": "3",
         "ParseDisplay": "OK",
-        "ExecDisplay": "TypeError: Value is not callable"
+        "ExecDisplay": "3"
       },
-      "Kind": "RuntimeDivergence",
-      "Summary": "ShoneJs throws at runtime: Value is not callable",
-      "IsDivergence": true
+      "Kind": "Match",
+      "Summary": "same result \u00273\u0027",
+      "IsDivergence": false
     },
     {
       "Case": {
@@ -2975,16 +2975,16 @@
         "ParseErrorClass": null,
         "ParseError": null,
         "ExecAttempted": true,
-        "ExecOk": false,
-        "ExecErrorClass": "TypeError",
-        "ExecError": "Value is not callable",
-        "Result": null,
+        "ExecOk": true,
+        "ExecErrorClass": null,
+        "ExecError": null,
+        "Result": "3",
         "ParseDisplay": "OK",
-        "ExecDisplay": "TypeError: Value is not callable"
+        "ExecDisplay": "3"
       },
-      "Kind": "RuntimeDivergence",
-      "Summary": "ShoneJs throws at runtime: Value is not callable",
-      "IsDivergence": true
+      "Kind": "Match",
+      "Summary": "same result \u00273\u0027",
+      "IsDivergence": false
     },
     {
       "Case": {
@@ -3017,16 +3017,16 @@
         "ParseErrorClass": null,
         "ParseError": null,
         "ExecAttempted": true,
-        "ExecOk": false,
-        "ExecErrorClass": "TypeError",
-        "ExecError": "Value is not callable",
-        "Result": null,
+        "ExecOk": true,
+        "ExecErrorClass": null,
+        "ExecError": null,
+        "Result": "AB",
         "ParseDisplay": "OK",
-        "ExecDisplay": "TypeError: Value is not callable"
+        "ExecDisplay": "AB"
       },
-      "Kind": "RuntimeDivergence",
-      "Summary": "ShoneJs throws at runtime: Value is not callable",
-      "IsDivergence": true
+      "Kind": "Match",
+      "Summary": "same result \u0027AB\u0027",
+      "IsDivergence": false
     },
     {
       "Case": {
@@ -3059,16 +3059,16 @@
         "ParseErrorClass": null,
         "ParseError": null,
         "ExecAttempted": true,
-        "ExecOk": false,
-        "ExecErrorClass": "TypeError",
-        "ExecError": "Value is not callable",
-        "Result": null,
+        "ExecOk": true,
+        "ExecErrorClass": null,
+        "ExecError": null,
+        "Result": "ab",
         "ParseDisplay": "OK",
-        "ExecDisplay": "TypeError: Value is not callable"
+        "ExecDisplay": "ab"
       },
-      "Kind": "RuntimeDivergence",
-      "Summary": "ShoneJs throws at runtime: Value is not callable",
-      "IsDivergence": true
+      "Kind": "Match",
+      "Summary": "same result \u0027ab\u0027",
+      "IsDivergence": false
     },
     {
       "Case": {
@@ -3101,16 +3101,16 @@
         "ParseErrorClass": null,
         "ParseError": null,
         "ExecAttempted": true,
-        "ExecOk": false,
-        "ExecErrorClass": "TypeError",
-        "ExecError": "Value is not callable",
-        "Result": null,
+        "ExecOk": true,
+        "ExecErrorClass": null,
+        "ExecError": null,
+        "Result": "x",
         "ParseDisplay": "OK",
-        "ExecDisplay": "TypeError: Value is not callable"
+        "ExecDisplay": "x"
       },
-      "Kind": "RuntimeDivergence",
-      "Summary": "ShoneJs throws at runtime: Value is not callable",
-      "IsDivergence": true
+      "Kind": "Match",
+      "Summary": "same result \u0027x\u0027",
+      "IsDivergence": false
     },
     {
       "Case": {
@@ -3143,16 +3143,16 @@
         "ParseErrorClass": null,
         "ParseError": null,
         "ExecAttempted": true,
-        "ExecOk": false,
-        "ExecErrorClass": "TypeError",
-        "ExecError": "Value is not callable",
-        "Result": null,
+        "ExecOk": true,
+        "ExecErrorClass": null,
+        "ExecError": null,
+        "Result": "true",
         "ParseDisplay": "OK",
-        "ExecDisplay": "TypeError: Value is not callable"
+        "ExecDisplay": "true"
       },
-      "Kind": "RuntimeDivergence",
-      "Summary": "ShoneJs throws at runtime: Value is not callable",
-      "IsDivergence": true
+      "Kind": "Match",
+      "Summary": "same result \u0027true\u0027",
+      "IsDivergence": false
     },
     {
       "Case": {
@@ -3185,16 +3185,16 @@
         "ParseErrorClass": null,
         "ParseError": null,
         "ExecAttempted": true,
-        "ExecOk": false,
-        "ExecErrorClass": "TypeError",
-        "ExecError": "Value is not callable",
-        "Result": null,
+        "ExecOk": true,
+        "ExecErrorClass": null,
+        "ExecError": null,
+        "Result": "bc",
         "ParseDisplay": "OK",
-        "ExecDisplay": "TypeError: Value is not callable"
+        "ExecDisplay": "bc"
       },
-      "Kind": "RuntimeDivergence",
-      "Summary": "ShoneJs throws at runtime: Value is not callable",
-      "IsDivergence": true
+      "Kind": "Match",
+      "Summary": "same result \u0027bc\u0027",
+      "IsDivergence": false
     },
     {
       "Case": {
@@ -3227,16 +3227,16 @@
         "ParseErrorClass": null,
         "ParseError": null,
         "ExecAttempted": true,
-        "ExecOk": false,
-        "ExecErrorClass": "TypeError",
-        "ExecError": "Splitting with RegExp is not supported",
-        "Result": null,
+        "ExecOk": true,
+        "ExecErrorClass": null,
+        "ExecError": null,
+        "Result": "a-b-",
         "ParseDisplay": "OK",
-        "ExecDisplay": "TypeError: Splitting with RegExp is not supported"
+        "ExecDisplay": "a-b-"
       },
-      "Kind": "RuntimeDivergence",
-      "Summary": "ShoneJs throws at runtime: Splitting with RegExp is not supported",
-      "IsDivergence": true
+      "Kind": "Match",
+      "Summary": "same result \u0027a-b-\u0027",
+      "IsDivergence": false
     },
     {
       "Case": {
@@ -3269,16 +3269,16 @@
         "ParseErrorClass": null,
         "ParseError": null,
         "ExecAttempted": true,
-        "ExecOk": false,
-        "ExecErrorClass": "TypeError",
-        "ExecError": "Value is not callable",
-        "Result": null,
+        "ExecOk": true,
+        "ExecErrorClass": null,
+        "ExecError": null,
+        "Result": "b",
         "ParseDisplay": "OK",
-        "ExecDisplay": "TypeError: Value is not callable"
+        "ExecDisplay": "b"
       },
-      "Kind": "RuntimeDivergence",
-      "Summary": "ShoneJs throws at runtime: Value is not callable",
-      "IsDivergence": true
+      "Kind": "Match",
+      "Summary": "same result \u0027b\u0027",
+      "IsDivergence": false
     },
     {
       "Case": {
@@ -3311,16 +3311,16 @@
         "ParseErrorClass": null,
         "ParseError": null,
         "ExecAttempted": true,
-        "ExecOk": false,
-        "ExecErrorClass": "ReferenceError",
-        "ExecError": "\u0027arguments\u0027 is not defined",
-        "Result": null,
+        "ExecOk": true,
+        "ExecErrorClass": null,
+        "ExecError": null,
+        "Result": "7",
         "ParseDisplay": "OK",
-        "ExecDisplay": "ReferenceError: \u0027arguments\u0027 is not defined"
+        "ExecDisplay": "7"
       },
-      "Kind": "RuntimeDivergence",
-      "Summary": "ShoneJs throws at runtime: \u0027arguments\u0027 is not defined",
-      "IsDivergence": true
+      "Kind": "Match",
+      "Summary": "same result \u00277\u0027",
+      "IsDivergence": false
     },
     {
       "Case": {
@@ -4374,15 +4374,13 @@
     }
   ],
   "Total": 104,
-  "Divergences": 28,
+  "Divergences": 1,
   "ExpectationMisses": 0,
-  "Matches": 70,
-  "BothRejects": 6,
+  "Matches": 96,
+  "BothRejects": 7,
   "Counts": {
-    "Match": 70,
-    "ParseDivergence": 3,
-    "BothReject": 6,
-    "RuntimeDivergence": 24,
+    "Match": 96,
+    "BothReject": 7,
     "ResultDivergence": 1
   }
 }

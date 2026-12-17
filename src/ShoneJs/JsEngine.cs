@@ -141,7 +141,7 @@ public sealed class JsEngine : IJavaScriptEngine
     {
         using var linked = LinkParsingCancellation(source, cancellationToken);
         var token = linked?.Token ?? (cancellationToken.CanBeCanceled ? cancellationToken : Options.CancellationToken);
-        var parser = new Parser(Lexer.CreateForParser(source, token), forceStrict: forceStrict, cancellationToken: token);
+        var parser = new Parser(Lexer.CreateForParser(source, token, allowHtmlComments: true), forceStrict: forceStrict, cancellationToken: token);
         var statements = parser.Parse();
         return new JsParsedScript(statements, parser.IsStrict);
     }
