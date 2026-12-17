@@ -1,8 +1,8 @@
 # ShoneScript
 
-ShoneScript 是基于 .NET 11 和 C# 编写的脚本解释器，支持 ShoneJS（扩展 JavaScript，默认接受支持范围内的 TypeScript 语法）、Python (3.15)、Scheme 风格 Lisp、Lua 5.4 风格脚本和 Prolog 核心子集。可通过命令行运行，也可以嵌入 .NET 应用。TypeScript 类型语法只参与解析，不做静态类型检查，运行时按 JavaScript 语义执行。
+ShoneScript 是基于 .NET 11 和 C# 编写的脚本解释器，支持 ShoneJs（面向AI、数据、文档节点的JavaScript/JSON/JSON5超集扩展语言，同时默认接受支持范围内的 TypeScript 语法）、Python (3.15)、Scheme 风格 Lisp、Lua 5.4 风格脚本和 Prolog 核心子集。可通过命令行运行，也可以嵌入 .NET 应用。TypeScript 类型语法只参与解析，不做静态类型检查，运行时按 JavaScript 语义执行。
 
-仓库还提供 [ShoneHtml](src/ShoneHtml)，可在 .NET 应用中解析 HTML、执行页面脚本并读写 DOM。需要显示网页时，可使用共享布局引擎和 AwAUI 控件。参见 [桌面示例](#运行-shonehtml-桌面示例) 和 [宿主 API](#shonehtml-宿主-api)。
+仓库还提供 [ShoneHtml](src/ShoneHtml)，可在 .NET 应用中解析 HTML/MD/ShoneJs文档、执行页面脚本并读写 DOM。需要显示网页时，可使用共享布局引擎和 AwAUI 控件。参见 [桌面示例](#运行-shonehtml-桌面示例) 和 [宿主 API](#shonehtml-宿主-api)。
 
 ## 快速开始 JavaScript
 
@@ -22,9 +22,9 @@ dotnet run --project samples/ShoneScript.Cli < script.js
 
 单次执行成功时退出码为 `0`，脚本出错时为 `1`，命令用法错误时为 `2`。错误诊断写入标准错误流。运行 `dotnet run --project samples/ShoneScript.Cli -- --help` 可查看参数。
 
-## ShoneJS 语言
-
-ShoneJS 保持为 JavaScript、JSON 和 JSON5 的严格超集：这些格式的输入都可以直接解析运行；ShoneJS 的扩展语法不保证能被它们反向解析。JavaScript 的对象字段使用 `:`，对象简写和解构默认值遵循 JavaScript 规则，语句分号遵循 JavaScript 的自动插入规则。
+## ShoneJs 语言
+ShoneJs 是面向AI和数据的动态可计算语言，也是面向声明式文档节点的JavaScript/JSON/JSON5超集扩展。
+ShoneJs 保持为 JavaScript、JSON 和 JSON5 的严格超集：这些格式的输入都可以直接解析运行；ShoneJS 的扩展语法不保证能被它们反向解析。JavaScript 的对象字段使用 `:`，对象简写和解构默认值遵循 JavaScript 规则，语句分号遵循 JavaScript 的自动插入规则。
 
 ### JSON 对象与数组
 
@@ -69,11 +69,11 @@ JSON5 风格的对象和数组可直接传给 `Evaluate`。`JSON.parse` 仍严�
 
 ### 声明式文档节点
 
-节点是可求值的 ShoneJS 表达式。`panel {}` 生成 `{ type: 'panel' }`，`button.save {}` 生成 `{ type: 'button', name: 'save' }`。类型名、实例名和字段名都可以用标识符或引号字符串，节点最多有一个用点号引入的实例名。
+节点是可求值的 ShoneJs 表达式。`panel {}` 生成 `{ type: 'panel' }`，`button.save {}` 生成 `{ type: 'button', name: 'save' }`。类型名、实例名和字段名都可以用标识符或引号字符串，节点最多有一个用点号引入的实例名。
 
 | 写法 | 含义 |
 |---|---|
-| `panel { width: base * 2 }` | 字段值可以是 ShoneJS 表达式 |
+| `panel { width: base * 2 }` | 字段值可以是 ShoneJs 表达式 |
 | `panel { title'概览' }` | 字符串属性，等价于 `title: '概览'` |
 | `h1.'标题'` | 无名节点，等价于 `h1 { value: '标题' }` |
 | `item { 1 }` | 单个表达式简写为 `item { value: 1 }` |
