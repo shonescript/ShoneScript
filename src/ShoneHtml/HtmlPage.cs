@@ -331,15 +331,25 @@ public sealed partial class HtmlPage : IDisposable
 
     internal IElement? FindRendererElement(int id) => _rendererElements?.GetValueOrDefault(id);
 
-    /// <summary>Parses trusted HTML and runs inline classic and language scripts in document order.
-    /// Restricted C# formulas are not a security sandbox. Disable scripts for untrusted input.</summary>
-    public static HtmlPage Parse(string html, HtmlPageOptions? options = null)
+    /// <summary>Parses HTML, a ShoneJs document, or Markdown. Enabled scripts require trusted input.</summary>
+    public static HtmlPage Parse(string html, HtmlPageOptions? options = null) => ParseSource(html, options, default);
+
+    /// <summary>Reads a local HTML, ShoneJs, or Markdown document using the same format detection as <see cref="Parse"/>.</summary>
+    public static async Task<HtmlPage> LoadFileAsync(string path, HtmlPageOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        var source = await File.ReadAllTextAsync(path, cancellationToken);
+        return ParseSource(source, options, cancellationToken);
+    }
+
+    private static HtmlPage ParseSource(string html, HtmlPageOptions? options, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(html);
         options ??= new HtmlPageOptions();
         if (!Enum.IsDefined(options.ScriptEngine)) throw new ArgumentOutOfRangeException(nameof(options.ScriptEngine));
         options.ValidateLimits();
-        var document = ParseMarkup(html);
+        var document = ParseMarkup(HtmlDocumentSource.ToHtml(html, options, options.EnableScripts, token));
+        token.ThrowIfCancellationRequested();
         HtmlShadowDom.ApplyDeclarativeRoots(document);
         var page = new HtmlPage(document, pageOptions: options);
         if (!options.EnableScripts) return page;
@@ -362,14 +372,16 @@ public sealed partial class HtmlPage : IDisposable
     }
 
     internal static Task<HtmlPage> LoadDocumentAsync(HtmlBrowser browser, HtmlResource resource, CancellationToken token,
-        HtmlPublicNetwork.Scope? publicScope = null) => LoadDocumentCoreAsync(browser.Options, resource, token, browser, publicScope);
+        HtmlPublicNetwork.Scope? publicScope = null, bool detectSourceFormat = false, bool allowEvaluation = false) =>
+        LoadDocumentCoreAsync(browser.Options, resource, token, browser, publicScope,
+            detectSourceFormat: detectSourceFormat, allowEvaluation: allowEvaluation);
 
     internal static Task<HtmlPage> LoadRendererDocumentAsync(HtmlRendererDocument renderer, SynchronizationContext context,
         HtmlResource resource, CancellationToken token) => LoadDocumentCoreAsync(renderer.Options, resource, token, renderer: renderer, context: context);
 
     private static async Task<HtmlPage> LoadDocumentCoreAsync(HtmlBrowserOptions options, HtmlResource resource, CancellationToken token,
         HtmlBrowser? browser = null, HtmlPublicNetwork.Scope? publicScope = null, HtmlRendererDocument? renderer = null,
-        SynchronizationContext? context = null)
+        SynchronizationContext? context = null, bool detectSourceFormat = false, bool allowEvaluation = false)
     {
         var mediaType = resource.ContentType?.Split(';', 2)[0].Trim().ToLowerInvariant();
         var imageResponse = mediaType?.StartsWith("image/", StringComparison.Ordinal) == true;
@@ -384,6 +396,8 @@ public sealed partial class HtmlPage : IDisposable
                     : "<!doctype html><title>Image unavailable</title><p>Unsupported or invalid image.</p>");
             var html = mediaType is null or "text/html" or "application/xhtml+xml";
             var text = resource.DecodeText(html);
+            if (detectSourceFormat)
+                return ParseMarkup(HtmlDocumentSource.ToHtml(text, options.ScriptOptions, allowEvaluation, token));
             return html ? ParseMarkup(text) : parser.ParseDocument("<!doctype html><pre>" + WebUtility.HtmlEncode(text) + "</pre>");
         }, token);
         token.ThrowIfCancellationRequested();

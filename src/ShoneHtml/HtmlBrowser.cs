@@ -150,7 +150,7 @@ public sealed class HtmlBrowser : IDisposable
         return RunAsync(() => NavigateCoreAsync(new(address, HttpMethod.Get)));
     }
 
-    /// <summary>Loads application-supplied HTML as a browser page using the current resource and script policy.</summary>
+    /// <summary>Loads application-supplied HTML, a ShoneJs document, or Markdown using the current resource and script policy.</summary>
     public Task LoadHtmlAsync(string html)
     {
         ArgumentNullException.ThrowIfNull(html);
@@ -342,7 +342,8 @@ public sealed class HtmlBrowser : IDisposable
                     operation.Token.ThrowIfCancellationRequested();
                 }
             }
-            pending ??= await HtmlPage.LoadDocumentAsync(this, resource, operation.Token, scope);
+            pending ??= await HtmlPage.LoadDocumentAsync(this, resource, operation.Token, scope,
+                detectSourceFormat: request.Html is not null, allowEvaluation: RunsScripts);
             operation.Token.ThrowIfCancellationRequested();
 
             var previous = Page;

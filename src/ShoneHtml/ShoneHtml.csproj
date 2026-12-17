@@ -14,6 +14,7 @@
     <ProjectReference Include="../ShoneSharp/ShoneCs.csproj" />
     <PackageReference Include="AngleSharp" Version="1.10.5" />
     <PackageReference Include="Jaunt" Version="1.0.5" />
+    <PackageReference Include="Markdig" Version="1.6.0" />
     <PackageReference Include="Microsoft.ClearScript.V8" Version="7.5.1.1" />
     <PackageReference Include="AwAUI.Css" Version="0.2.4" />
     <PackageReference Include="AwAUI.Graphics" Version="0.2.4" />
