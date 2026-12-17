@@ -7,12 +7,12 @@ namespace ShoneHtml.AwAUI.Tests;
 
 public sealed class BrowserEngineSwitchTests
 {
-    // Probe the active realm. Jaunt also implements captureStackTrace, but lacks V8's stackTraceLimit.
+    // ShoneJs exposes its print intrinsic; captureStackTrace is shared by all three engines.
     private const string Probe = """
         <p id="result">initial</p>
         <script>
           var result = document.getElementById('result');
-          result.textContent += typeof Error.captureStackTrace !== 'function' ? ':shone' :
+          result.textContent += typeof print === 'function' ? ':shone' :
             typeof Error.stackTraceLimit === 'number' ? ':v8' : ':jaunt';
         </script>
         """;

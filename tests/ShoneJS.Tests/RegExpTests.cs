@@ -57,7 +57,6 @@ public class RegExpTests
     [InlineData("/[a/")]
     [InlineData("/a\\\nb/")]
     [InlineData("/a/gg")]
-    [InlineData("/a/u")]
     [InlineData("/(?i:a)/")]
     [InlineData("/(a)\\1**/")]
     [InlineData("/(/")]
@@ -142,6 +141,32 @@ public class RegExpTests
     }
 
     [Fact]
+    public void BackreferencesUnicodeAndIndicesFlagsWorkWithBoundedPatterns()
+    {
+        Assert.Equal("true", new JsEngine().Evaluate("""
+            let named = /(?<year>\d{4})-\k<year>/du.exec('2026-2026');
+            let nested = /(?:(a)|(b))+\1/.exec('bb');
+            named[0] === '2026-2026' && named.groups.year === '2026' && named.indices[0][0] === 0 &&
+                named.indices[0][1] === 9 && named.indices.groups.year[0] === 0 && /x/du.flags === 'du' && /x/u.test('x') && nested !== null;
+            """).ToString());
+        Assert.Equal("SyntaxError", new JsEngine().Evaluate("try { RegExp('x', 'uv'); } catch (e) { e.name; }").ToString());
+    }
+
+    [Fact]
+    public void StringSplitAndSearchAcceptRegularExpressions()
+    {
+        Assert.Equal("true", new JsEngine().Evaluate("""
+            let r = /([,;])|(x)/g; r.lastIndex = 4;
+            let parts = 'a,b;x'.split(r, 20);
+            let search = /b/g; search.lastIndex = 2;
+            parts.join('|') === 'a|,||b|;||||x|' && r.lastIndex === 4 && 'ab'.split(/(?:)/).join('|') === 'a|b' &&
+                'a,b'.split(/,/y).join('|') === 'a|b' && ''.split(/(?:)/).length === 0 && 'a1b22c'.split(/\d+/).join('|') === 'a|b|c' &&
+                'a1b'.split(/(\d)/, 2).join('|') === 'a|1' && 'abc'.search(/b/) === 1 &&
+                'abc'.search(search) === 1 && search.lastIndex === 2;
+            """).ToString());
+    }
+
+    [Fact]
     public void BackendTimeoutAndReplacementAmplificationBecomeJavaScriptRangeErrors()
     {
         var engine = new JsEngine();
@@ -157,7 +182,7 @@ public class RegExpTests
         var engine = new JsEngine();
         engine.SetGlobal("longInput", JsValue.From(new string('a', 262_145)));
         engine.SetGlobal("manyMatches", JsValue.From(new string('a', 32_768)));
-        engine.SetGlobal("longPattern", JsValue.From(new string('a', 4_097)));
+        engine.SetGlobal("longPattern", JsValue.From(new string('a', 131_073)));
         Assert.Equal("RangeError", engine.Evaluate("try { /x/.test(longInput); } catch (e) { e.name; }").ToString());
         Assert.Equal("RangeError", engine.Evaluate("try { manyMatches.match(/(?:)/g); } catch (e) { e.name; }").ToString());
         Assert.Equal("SyntaxError", engine.Evaluate("try { RegExp(longPattern); } catch (e) { e.name; }").ToString());

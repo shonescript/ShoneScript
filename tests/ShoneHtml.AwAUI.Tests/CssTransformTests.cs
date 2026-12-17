@@ -62,6 +62,8 @@ public sealed class CssTransformTests
             root.RunFrame();
             Assert.Same(child.Element, surface.HitTest(90, 50));
             Assert.NotSame(child.Element, surface.HitTest(65, 25));
+            Assert.Same(child.Element, page.ElementsFromPoint(90, 50).First());
+            Assert.DoesNotContain(child.Element, page.ElementsFromPoint(65, 25));
         }
         finally { root.Unmount(); }
     }

@@ -23,6 +23,23 @@ public class FunctionBuiltinTests
     [InlineData("function f() { 'use strict'; return this; } f.apply(undefined) === undefined && f.call(null) === null")]
     [InlineData("let desc = Object.getOwnPropertyDescriptor(Function.prototype, 'call'); desc.writable && desc.configurable && !desc.enumerable && desc.value.length === 1 && Function.prototype.apply.length === 2")]
     [InlineData("let f = Math.random; f.call = () => 42; f.call() === 42 && delete f.call && f.call === Function.prototype.call")]
+    [InlineData("function f( x ){ /* note */ return x; } f.toString() === 'function f( x ){ /* note */ return x; }'")]
+    [InlineData("(function(){return 1;}).toString() === 'function(){return 1;}'")]
+    [InlineData("(x => x * 2).toString() === 'x => x * 2'")]
+    [InlineData("class C { m() { return 0; } } C.prototype.m.toString() === 'm() { return 0; }'")]
+    [InlineData("String.prototype[Symbol.iterator].call(new String('a')).next().value === 'a'")]
+    [InlineData("new Boolean(false).valueOf() === false && (true).toString() === 'true'")]
+    [InlineData("BigInt.prototype.valueOf.call(Object(12n)) === 12n && (255n).toString(16) === 'ff'")]
+    [InlineData("Math.imul(0xffffffff, 5) === -5 && Math.clz32(1) === 31")]
+    [InlineData("ArrayBuffer.isView(Uint8Array.of(1, 2)) && Uint8Array.from('23', x=>+x).join() === '2,3'")]
+    [InlineData("' (x)/-'.replace(/[\\s-()/.]/g, '') === 'x'")]
+    [InlineData("Object.prototype.toString.call(/x/) === '[object RegExp]'")]
+    [InlineData("(255).toString(16) === 'ff' && (-35).toString(36) === '-z' && (0.5).toString(2) === '0.1'")]
+    [InlineData("Number.isSafeInteger(9007199254740991) && !Number.isSafeInteger(9007199254740992) && !Number.isSafeInteger('1')")]
+    [InlineData("String.fromCharCode(-1, 65537) === '\\uffff\\u0001' && String.fromCodePoint(0xd800).codePointAt(0) === 0xd800")]
+    [InlineData("[...new Set('aab')].join('') === 'ab' && [...new Uint8Array([1, 2])].join() === '1,2'")]
+    [InlineData("let m = new Map([['a', 2]]); [...m][0].join() === 'a,2' && new Map(m).get('a') === 2")]
+    [InlineData("new Array(4).fill(7, -3, -1).join() === ',7,7,'")]
     public void BuiltinsAreFirstClassFunctions(string script) =>
         Assert.True(new JsEngine().Evaluate(script).ToBoolean());
 

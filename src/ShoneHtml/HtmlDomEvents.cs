@@ -185,6 +185,8 @@ internal sealed partial class HtmlScriptHost
         return result;
     }
 
+    private JsValue _currentEvent = JsValue.Undefined;
+
     private bool Dispatch(JsObject target, DomEvent evt)
     {
         if (evt.Dispatching || evt.Type.Length == 0) throw TypeError("Event is not dispatchable");
@@ -200,6 +202,8 @@ internal sealed partial class HtmlScriptHost
         }
         evt.Target = JsValue.From(target);
         evt.Dispatching = true;
+        var previousEvent = _currentEvent;
+        _currentEvent = JsValue.From(evt);
         _dispatchDepth++;
         if (evt.TrustedUserActivation) _trustedUserActivationDepth++;
         try
@@ -219,6 +223,7 @@ internal sealed partial class HtmlScriptHost
         }
         finally
         {
+            _currentEvent = previousEvent;
             _dispatchDepth--;
             if (evt.TrustedUserActivation) _trustedUserActivationDepth--;
             evt.Current = JsValue.Null;

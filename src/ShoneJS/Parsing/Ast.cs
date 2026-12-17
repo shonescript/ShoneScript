@@ -17,6 +17,7 @@ public sealed record BlockStmt(List<Stmt> Body) : Stmt
 
 internal sealed record AwaitExpr(Expr Operand) : Expr;
 internal sealed record ImportMetaExpr : Expr;
+internal sealed record DynamicImportExpr(Expr Specifier, Expr? Options) : Expr;
 
 public abstract record BindingPattern
 {
@@ -61,6 +62,7 @@ public sealed record SyntaxOnlyStmt(string Kind, string? Name = null) : Stmt;
 public sealed record ClassStmt(string Name, ClassExpr Definition) : Stmt;
 public sealed record FunctionStmt(string Name, List<string> Parameters, BlockStmt Body) : Stmt
 {
+    internal ReadOnlyMemory<char> SourceText { get; init; }
     public bool IsAsync { get; init; }
     public bool IsGenerator { get; init; }
     public int? RestParameterIndex { get; init; }
@@ -145,17 +147,22 @@ public sealed record ArrowParameter(string Name, TypeNode? Type = null, Expr? De
 }
 public sealed record ArrowFunctionExpr(IReadOnlyList<ArrowParameter> Parameters, Expr? ExpressionBody, BlockStmt? BlockBody) : Expr
 {
+    internal ReadOnlyMemory<char> SourceText { get; init; }
     public bool IsAsync { get; init; }
     public int? RestParameterIndex { get; init; }
     public int? FirstDefaultParameterIndex { get; init; }
     public IReadOnlyList<TypeParameter> TypeParameters { get; init; } = [];
     public TypeNode? ReturnType { get; init; }
 }
-public sealed record ClassExpr(string? Name, Expr? SuperClass, IReadOnlyList<ClassElement> Elements) : Expr;
+public sealed record ClassExpr(string? Name, Expr? SuperClass, IReadOnlyList<ClassElement> Elements) : Expr
+{
+    internal ReadOnlyMemory<char> SourceText { get; init; }
+}
 public sealed record ClassElement(Expr Key, FunctionExpr? Method, Expr? Initializer, bool IsStatic, bool IsConstructor,
     ObjectPropertyKind AccessorKind = ObjectPropertyKind.Data, bool IsPrivate = false);
 public sealed record FunctionExpr(List<string> Parameters, BlockStmt Body) : Expr
 {
+    internal ReadOnlyMemory<char> SourceText { get; init; }
     public bool IsAsync { get; init; }
     public bool IsGenerator { get; init; }
     public int? RestParameterIndex { get; init; }

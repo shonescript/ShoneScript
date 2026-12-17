@@ -27,12 +27,32 @@ public sealed partial class Interpreter
     private static Interpreter? _executingInterpreter;
     private int _remainingIterations, _remainingSteps;
     private int _callDepth, _executionDepth;
+    private readonly List<string> _callStack = [];
     private CancellationToken _operationCancellation;
     internal CancellationToken CancellationToken { get; set; }
     internal int MaximumExecutionSteps { get; set; } = 10_000_000;
     internal int MaximumPendingJobs { get => _promises.MaximumPendingJobs; set => _promises.MaximumPendingJobs = value; }
     /// <summary>Maximum loop and queued-job steps permitted by one script execution.</summary>
     public int MaximumLoopIterations { get; set; } = 1_000_000;
+
+    internal static string CaptureCurrentStack(JsFunction? constructorOpt = null)
+    {
+        var engine = _executingInterpreter;
+        if (engine is null || engine._callStack.Count == 0) return "Error";
+        var skipName = constructorOpt?.Get("name").Data as string;
+        var lines = new List<string>(engine._callStack.Count + 1) { "Error" };
+        var skip = skipName is null;
+        for (var i = engine._callStack.Count - 1; i >= 0; i--)
+        {
+            if (!skip)
+            {
+                if (string.Equals(engine._callStack[i], skipName, StringComparison.Ordinal)) skip = true;
+                continue;
+            }
+            lines.Add($"    at {engine._callStack[i]}");
+        }
+        return string.Join("\n", lines);
+    }
 
     private enum CompletionKind { Normal, Return, Break, Continue }
 
@@ -67,7 +87,8 @@ public sealed partial class Interpreter
     internal Interpreter(bool enableBigFloat, bool isolateSymbolRegistry = false)
     {
         _env = _varEnv = _global;
-        _objectPrototype = Builtins.ObjectBuiltins.Install(SetGlobal, () => _arrayPrototype, out var symbolPrototype, out _functionPrototype);
+        _objectPrototype = Builtins.ObjectBuiltins.Install(SetGlobal, () => _arrayPrototype, out var symbolPrototype, out _functionPrototype,
+            (value, prototype) => _primitives!.ToObject(value, prototype));
         _globalObject.Prototype = _objectPrototype;
         _arrayPrototype = Builtins.ArrayBuiltins.Install(SetGlobal, _objectPrototype);
         Builtins.JsonBuiltins.Install(SetGlobal, _objectPrototype, _arrayPrototype);
@@ -88,9 +109,10 @@ public sealed partial class Interpreter
             return JsValue.Undefined;
         })));
         _primitives = new Builtins.PrimitiveBuiltins(SetGlobal, _objectPrototype, _arrayPrototype, _regularExpressions, symbolPrototype);
-        SetGlobal("Boolean", JsValue.From(new JsFunction(args => JsValue.From(args.Length > 0 && args[0].ToBoolean()), 1)));
         var bigInt = new JsFunction(args => ToBigInt(args.Length == 0 ? JsValue.Undefined : args[0]), 1);
         bigInt.DefineOwnProperty("name", PropertyDescriptor.Data(JsValue.From("BigInt"), configurable: true));
+        bigInt.DefineOwnProperty("prototype", PropertyDescriptor.Data(JsValue.From(_primitives.BigIntPrototype)));
+        _primitives.BigIntPrototype.DefineOwnProperty("constructor", PropertyDescriptor.Data(JsValue.From(bigInt), writable: true, configurable: true));
         foreach (var (name, signed) in new[] { ("asIntN", true), ("asUintN", false) })
         {
             var method = new JsFunction(args => NarrowBigInt(args, signed), 2);
@@ -101,21 +123,27 @@ public sealed partial class Interpreter
         if (enableBigFloat) Builtins.BigFloatBuiltins.Install(SetGlobal, _objectPrototype);
         InstallSymbol(isolateSymbolRegistry ? new(StringComparer.Ordinal) : SymbolRegistry, symbolPrototype);
         Builtins.WeakBuiltins.Install(SetGlobal, _objectPrototype, static symbol => symbol.RegistryKey is not null);
-        Builtins.MapSetBuiltins.Install(SetGlobal, _objectPrototype);
-        Builtins.CompatibilityBuiltins.Install(SetGlobal, _objectPrototype);
+        Builtins.MapSetBuiltins.Install(SetGlobal, _objectPrototype, _arrayPrototype,
+            (source, consume) => ConsumeIterable(source, consume), NativeIterator);
+        Builtins.CompatibilityBuiltins.Install(SetGlobal, _objectPrototype, _functionPrototype, _arrayPrototype);
         InstallIterators();
-        Builtins.TypedArrayBuiltins.Install(SetGlobal, _objectPrototype);
+        var typedArrayPrototype = Builtins.TypedArrayBuiltins.Install(SetGlobal, _objectPrototype, ArrayFrom);
+        typedArrayPrototype.DefineOwnProperty(JsSymbol.Iterator, _arrayPrototype.GetOwnProperty("values")!);
+        foreach (var name in new[] { "values", "entries", "keys" })
+            typedArrayPrototype.DefineOwnProperty(name, _arrayPrototype.GetOwnProperty(name)!);
         Builtins.TextCodecBuiltins.Install(SetGlobal, _objectPrototype,
             GetGlobal("Uint8Array").ObjectValue!.Get("prototype").ObjectValue!);
         foreach (var name in new[] { "Error", "TypeError", "ReferenceError", "RangeError", "SyntaxError", "EvalError", "URIError" })
         {
             var prototype = new JsObject { Prototype = _errorPrototypes.GetValueOrDefault("Error") ?? _objectPrototype };
             _errorPrototypes.Add(name, prototype);
-            var constructor = new JsFunction(args => JsValue.From(new JsError(name, args.Length == 0 || args[0].Type == JsType.Undefined ? "" : args[0].ToJsString()) { Prototype = prototype }), 1) { DefaultConstructionPrototype = _objectPrototype };
+            JsValue ConstructError(JsValue[] args) => JsValue.From(new JsError(name, args.Length == 0 || args[0].Type == JsType.Undefined ? "" : args[0].ToJsString()) { Prototype = prototype });
+            var constructor = new JsFunction((_, args) => ConstructError(args), 1, ConstructError) { Prototype = _functionPrototype };
             constructor.Set("prototype", JsValue.From(prototype));
             prototype.Set("constructor", JsValue.From(constructor));
             SetGlobal(name, JsValue.From(constructor));
         }
+        Builtins.StructuredCloneBuiltins.Install(SetGlobal, (JsFunction)GetGlobal("Error").ObjectValue!, _objectPrototype, _arrayPrototype);
         _promises = new Builtins.PromiseBuiltins(_objectPrototype, _arrayPrototype, AttachErrorPrototype, ConsumeStep);
         _promises.Install(SetGlobal);
         LinkIntrinsicFunctions();
@@ -136,7 +164,7 @@ public sealed partial class Interpreter
             if (obj is JsFunction && obj != _functionPrototype && (prototype is null || prototype == _objectPrototype))
                 obj.Prototype = _functionPrototype;
             Visit(prototype);
-            foreach (var key in obj.OwnPropertyKeys())
+            foreach (var key in obj.OwnPropertyKeysIncludingSymbols())
             {
                 var descriptor = obj.GetOwnProperty(key)!;
                 Visit(descriptor.Value?.ObjectValue);
@@ -166,7 +194,14 @@ public sealed partial class Interpreter
                 throw JsException.TypeError("Symbol.keyFor requires a symbol");
             return input.RegistryKey is { } key ? JsValue.From(key) : JsValue.Undefined;
         });
-        symbol.DefineOwnProperty("iterator", PropertyDescriptor.Data(JsValue.From(JsSymbol.Iterator)));
+        foreach (var (name, wellKnown) in new (string Name, JsSymbol Value)[]
+        {
+            ("iterator", JsSymbol.Iterator), ("asyncIterator", JsSymbol.AsyncIterator), ("toStringTag", JsSymbol.ToStringTag), ("species", JsSymbol.Species),
+            ("isConcatSpreadable", JsSymbol.IsConcatSpreadable), ("match", JsSymbol.Match), ("replace", JsSymbol.Replace),
+            ("search", JsSymbol.Search), ("split", JsSymbol.Split), ("hasInstance", JsSymbol.HasInstance),
+            ("toPrimitive", JsSymbol.ToPrimitive), ("unscopables", JsSymbol.Unscopables)
+        })
+            symbol.DefineOwnProperty(name, PropertyDescriptor.Data(JsValue.From(wellKnown)));
         SetGlobal("Symbol", JsValue.From(symbol));
 
         void AddMethod(string name, Func<JsValue[], JsValue> call)
@@ -308,16 +343,17 @@ public sealed partial class Interpreter
     /// <summary>Executes parsed statements as a non-strict script and returns its completion value.</summary>
     public JsValue Execute(List<Stmt> statements) => Execute(statements, false);
 
-    internal JsValue Execute(List<Stmt> statements, bool strict, CancellationToken cancellationToken = default) =>
-        RunGuarded(() => ExecuteScript(statements, strict), cancellationToken);
+    internal JsValue Execute(List<Stmt> statements, bool strict, CancellationToken cancellationToken = default, Uri? scriptUrl = null) =>
+        RunGuarded(() => ExecuteScript(statements, strict, scriptUrl), cancellationToken);
 
-    private JsValue ExecuteScript(List<Stmt> statements, bool strict)
+    private JsValue ExecuteScript(List<Stmt> statements, bool strict, Uri? scriptUrl)
     {
         var previous = CaptureContext();
         _env = _varEnv = _global;
         _strict = strict;
         _this = JsValue.From(_globalObject);
         _activeModule = null;
+        _scriptUrl = scriptUrl;
         try
         {
             PrepareScope(statements, _env, functionScope: true);
@@ -428,7 +464,8 @@ public sealed partial class Interpreter
         {
             var value = MakeFunction(function.Parameters, function.Body, scope, isAsync: function.IsAsync,
                 restParameterIndex: function.RestParameterIndex, firstDefaultParameterIndex: function.FirstDefaultParameterIndex,
-                parameterDefaults: function.ParameterDefaults, parameterPatterns: function.ParameterPatterns, isGenerator: function.IsGenerator);
+                parameterDefaults: function.ParameterDefaults, parameterPatterns: function.ParameterPatterns, isGenerator: function.IsGenerator,
+                sourceText: function.SourceText);
             value.ObjectValue!.DefineOwnProperty("name", PropertyDescriptor.Data(JsValue.From(function.Name), configurable: true));
             var target = functionScope && parameterScope?.HasOwn(function.Name) == true ? parameterScope
                 : functionScope ? _varEnv : scope;
@@ -736,7 +773,8 @@ public sealed partial class Interpreter
         bool isMethod = false, JsValue? lexicalThis = null, Expr? expressionBody = null, bool isAsync = false,
         int? restParameterIndex = null, int? firstDefaultParameterIndex = null, IReadOnlyList<Expr?>? parameterDefaults = null,
         bool hasArgumentsBinding = true, IReadOnlyList<BindingPattern?>? parameterPatterns = null, bool isGenerator = false,
-        bool isClassMethod = false)
+        bool isClassMethod = false, DerivedConstructorContext? lexicalDerivedThis = null, bool isDerivedConstructor = false,
+        ReadOnlyMemory<char> sourceText = default)
     {
         if (name is not null) closure = new EnvironmentRecord(closure);
         var strict = isClassMethod || _strict || body?.IsStrict == true;
@@ -744,39 +782,47 @@ public sealed partial class Interpreter
         var hasParameterExpressions = restParameterIndex.HasValue || parameterDefaults?.Any(initializer => initializer is not null) == true ||
             parameterPatterns?.Any(pattern => pattern is ArrayBindingPattern or ObjectBindingPattern) == true;
         var module = _activeModule;
+        var scriptUrl = _scriptUrl;
         JsFunction? function = null;
         function = new JsFunction((receiver, arguments) => RunGuarded(() =>
         {
-            if (isGenerator && isAsync) throw JsException.TypeError("Async generators are not supported");
             ConsumeStep();
             if (_callDepth >= 512) throw new InvalidOperationException("Call depth limit exceeded");
             _callDepth++;
+            _callStack.Add(name ?? function?.GetOwnProperty("name")?.Value?.Data as string ?? "<anonymous>");
             var previous = CaptureContext();
+            var previousDerivedThis = _derivedConstructor;
+            _derivedConstructor = isDerivedConstructor ? previousDerivedThis : lexicalDerivedThis;
             var parameterEnvironment = new EnvironmentRecord(closure);
             _varEnv = hasParameterExpressions ? new EnvironmentRecord(parameterEnvironment) : parameterEnvironment;
             _env = parameterEnvironment;
             _strict = strict;
             _activeModule = module;
+            _scriptUrl = scriptUrl;
             _this = lexicalThis ?? (!strict && AbstractOperations.IsNullish(receiver) ? JsValue.From(_globalObject) : receiver);
             try
             {
                 var callee = hasArgumentsBinding ? function : null;
-                if (isAsync) return StartAsync(() => InvokeAsyncFunction(parameters, arguments, body, expressionBody, restParameterIndex, parameterDefaults,
+                if (isAsync && !isGenerator) return StartAsync(() => InvokeAsyncFunction(parameters, arguments, body, expressionBody, restParameterIndex, parameterDefaults,
                     callee, parameterPatterns));
                 var parameterScope = _env;
                 BindParameters(parameters, arguments, restParameterIndex, parameterDefaults, callee, parameterPatterns);
                 if (expressionBody is not null) return Eval(expressionBody);
                 PrepareScope(body!.Body, _env, functionScope: true, parameterScope: parameterScope);
+                if (isAsync && isGenerator) return CreateAsyncGenerator(body, function!);
                 if (isGenerator) return CreateGenerator(body, function!);
                 return FunctionCompletionValue(ExecuteList(body.Body));
             }
             finally
             {
                 RestoreContext(previous);
+                _derivedConstructor = previousDerivedThis;
+                _callStack.RemoveAt(_callStack.Count - 1);
                 _callDepth--;
             }
         }), Math.Min(firstDefaultParameterIndex ?? parameters.Count, restParameterIndex ?? parameters.Count))
         {
+            SourceText = sourceText,
             DefaultConstructionPrototype = constructible ? _objectPrototype : null
         };
         function.Prototype = _functionPrototype;
@@ -784,7 +830,7 @@ public sealed partial class Interpreter
             function.DefineOwnProperty("name", PropertyDescriptor.Data(JsValue.From(name), configurable: true));
         if (isGenerator)
         {
-            var prototype = new JsObject { Prototype = _generatorPrototype };
+            var prototype = new JsObject { Prototype = isAsync ? _asyncGeneratorPrototype : _generatorPrototype };
             function.DefineOwnProperty("prototype", PropertyDescriptor.Data(JsValue.From(prototype), writable: true));
         }
         if (constructible)

@@ -216,7 +216,7 @@ internal sealed partial class HtmlScriptHost
     private void ReflectUrl(JsObject prototype, string attribute) =>
         Accessor(prototype, attribute, e => Element(e).GetAttribute(attribute) is { } text
             ? JsValue.From(ResolveElementAddress(Element(e), text)?.AbsoluteUri ?? text) : JsValue.From(""),
-            (e, v) => SetReflectedString(Element(e), attribute, v.ToJsString()));
+            (e, v) => SetReflectedString(Element(e), attribute, v.ToJsString()), configurable: true);
 
     private void ReflectString(JsObject prototype, string property, string attribute) =>
         Accessor(prototype, property, e => JsValue.From(Element(e).GetAttribute(attribute) ?? ""), (e, v) => SetReflectedString(Element(e), attribute, v.ToJsString()));

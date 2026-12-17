@@ -194,6 +194,11 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             case TokenKind.Class:
                 statement = ClassDeclaration();
                 break;
+            case TokenKind.Identifier when start.Text == "debugger":
+                Take();
+                Semicolon();
+                statement = new SyntaxOnlyStmt("debugger");
+                break;
             case TokenKind.Identifier when (start.Text is "using" or "await") && PeekToken(1).Kind == TokenKind.Identifier && PeekToken(2).Kind == TokenKind.Equal:
                 statement = UsingDeclaration();
                 break;
@@ -559,6 +564,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
                 if (isStatic) Take();
                 if (Current.Kind == TokenKind.Identifier && Current.Text == "static" && PeekToken(1).Kind == TokenKind.LeftBrace)
                     throw Error("Static initialization blocks are not supported", Current);
+                var methodStart = Current.Start;
                 var accessorKind = ObjectPropertyKind.Data;
                 if (Current.Kind == TokenKind.Identifier && Current.Text is "get" or "set" &&
                     (IsIdentifierName(PeekToken(1)) || PeekToken(1).Kind is TokenKind.String or TokenKind.Number or TokenKind.LeftBracket or TokenKind.Hash))
@@ -567,7 +573,8 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
                     Take();
                 }
                 var isAsync = Current.Kind == TokenKind.Identifier && Current.Text == "async" &&
-                    (IsIdentifierName(PeekToken(1)) || PeekToken(1).Kind == TokenKind.Hash) && !PeekToken(1).HasLineTerminatorBefore;
+                    (IsIdentifierName(PeekToken(1)) || PeekToken(1).Kind is TokenKind.Hash or TokenKind.LeftBracket or
+                        TokenKind.Star or TokenKind.String or TokenKind.Number) && !PeekToken(1).HasLineTerminatorBefore;
                 if (isAsync) Take();
                 var isGenerator = Match(TokenKind.Star);
                 var isPrivate = Match(TokenKind.Hash);
@@ -610,7 +617,8 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
                     var method = new FunctionExpr(parameters.Select(parameter => parameter.Text).ToList(), body)
                     {
                         IsMethod = true, IsAsync = isAsync, IsGenerator = isGenerator, RestParameterIndex = rest, FirstDefaultParameterIndex = firstDefault,
-                        ParameterDefaults = defaults, ParameterPatterns = _lastParameterPatterns.ToArray(), Name = methodName
+                        ParameterDefaults = defaults, ParameterPatterns = _lastParameterPatterns.ToArray(), Name = methodName,
+                        SourceText = SourceFrom(methodStart)
                     };
                     if (isPrivate && accessorKind != ObjectPropertyKind.Data)
                         throw Error("Private accessors are not supported", Current);
@@ -628,7 +636,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             }
             Need(TokenKind.RightBrace);
             _privateNameScopes.Add(privateScope);
-            return new ClassExpr(name, superClass, elements) { Span = SpanFrom(start.Start) };
+            return new ClassExpr(name, superClass, elements) { Span = SpanFrom(start.Start), SourceText = SourceFrom(start.Start) };
         }
         finally { _strict = outerStrict; _privateNameScope = outerPrivateScope; }
     }
@@ -678,6 +686,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             ParameterTypes = parameterTypes,
             TypeParameters = typeParameters,
             ReturnType = returnType,
+            SourceText = SourceFrom(start),
             Span = SpanFrom(start)
         };
     }
@@ -1061,6 +1070,8 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             TokenKind.New => NewExpression(),
             _ => throw Error("Expected expression", token)
         };
+        if (expression is FunctionExpr function && token.Kind != TokenKind.LeftParen)
+            return function with { Span = SpanFrom(token.Start), SourceText = SourceFrom(token.Start) };
         return expression with { Span = SpanFrom(token.Start) };
     }
 
@@ -1079,7 +1090,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         var arguments = Arguments();
         if (arguments.Count is < 1 or > 2 || arguments.Any(argument => argument is SpreadExpr))
             throw Error("Invalid dynamic import arguments", start);
-        return new SyntaxOnlyExpr("dynamic-import");
+        return new DynamicImportExpr(arguments[0], arguments.Count == 2 ? arguments[1] : null);
     }
 
     private Expr PrivateNameExpression(Token hash)
@@ -1282,6 +1293,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
                     ParameterTypes = parameterTypes,
                     TypeParameters = typeParameters,
                     ReturnType = returnType,
+                    SourceText = SourceFrom(start.Start),
                     Span = SpanFrom(key.Span.Start)
                 };
             }
@@ -1306,7 +1318,6 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
     private FunctionExpr AsyncFunctionExpression()
     {
         Need(TokenKind.Function);
-        Match(TokenKind.Star);
         return FunctionExpression(isAsync: true);
     }
 
@@ -1530,6 +1541,11 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             _strict && target is IdentifierExpr { Name: "eval" or "arguments" })
             throw Error("Invalid assignment or update target", op);
     }
+
+    // Keep a slice, not a copy per nested function. Function.prototype.toString must
+    // preserve comments, escapes and whitespace from the original source.
+    private ReadOnlyMemory<char> SourceFrom(SourcePosition start) =>
+        _lexer is null ? default : _lexer.SourceText[start.Offset..Previous.End.Offset];
 
     private SourceSpan SpanFrom(SourcePosition start) => new(start, Previous.End);
 

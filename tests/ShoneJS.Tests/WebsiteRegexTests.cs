@@ -124,16 +124,17 @@ public class WebsiteRegexTests
     }
 
     [Theory]
-    [InlineData(@"(a|(b))+\2")]
-    [InlineData(@"(?:(a)?b)+\1")]
-    [InlineData(@"(a\1)+")]
-    [InlineData(@"(?<name>a)(b)\1")]
-    public void NumericReferencesRejectUnsupportedCaptureCombinations(string pattern)
+    [InlineData(@"(a|(b))+\2", "bb")]
+    [InlineData(@"(?:(a)?b)+\1", "abb")]
+    [InlineData(@"(a\1)+", "a")]
+    [InlineData(@"(?<name>a)(b)\1", "aba")]
+    public void NumericReferencesWorkWithNamedAndRepeatedCaptures(string pattern, string input)
     {
         var engine = new JsEngine();
-        Assert.Throws<JsSyntaxException>(() => engine.ParseScript("var regex = /" + pattern + "/;"));
+        Assert.NotNull(engine.ParseScript("var regex = /" + pattern + "/;"));
         engine.SetGlobal("pattern", JsValue.From(pattern));
-        Assert.Equal("SyntaxError", engine.Evaluate("try { RegExp(pattern); 'accepted'; } catch (error) { error.name; }").ToJsString());
+        engine.SetGlobal("input", JsValue.From(input));
+        Assert.Equal("accepted", engine.Evaluate("try { RegExp(pattern).test(input) ? 'accepted' : 'miss'; } catch (error) { error.name; }").ToJsString());
     }
 
     [Theory]

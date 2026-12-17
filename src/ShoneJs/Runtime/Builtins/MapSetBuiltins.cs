@@ -7,17 +7,25 @@ public static class MapSetBuiltins
 {
     public static void Install(Action<string, JsValue> setGlobal, JsObject objectPrototype)
     {
-        InstallMap(setGlobal, objectPrototype);
-        InstallSet(setGlobal, objectPrototype);
+        Install(setGlobal, objectPrototype, null, null, null);
     }
 
-    private static void InstallMap(Action<string, JsValue> setGlobal, JsObject objectPrototype)
+    internal static void Install(Action<string, JsValue> setGlobal, JsObject objectPrototype, JsArray? arrayPrototype,
+        Action<JsValue, Action<JsValue>>? consume, Func<Func<JsValue?>, JsValue>? iterator)
+    {
+        InstallMap(setGlobal, objectPrototype, arrayPrototype, consume, iterator);
+        InstallSet(setGlobal, objectPrototype, arrayPrototype, consume, iterator);
+    }
+
+    private static void InstallMap(Action<string, JsValue> setGlobal, JsObject objectPrototype, JsArray? arrayPrototype,
+        Action<JsValue, Action<JsValue>>? consume, Func<Func<JsValue?>, JsValue>? iterator)
     {
         var prototype = new JsObject { Prototype = objectPrototype };
         var constructor = CreateConstructor("Map", prototype, args =>
         {
             var map = new MapObject { Prototype = prototype };
-            if (args.Length > 0 && args[0].Data is JsArray array)
+            if (consume is not null && !AbstractOperations.IsNullish(Arg(args, 0))) consume(args[0], item => AddPair(map, item));
+            else if (args.Length > 0 && args[0].Data is JsArray array)
                 for (var i = 0; i < array.Length; i++) AddPair(map, array.Get(i.ToString(CultureInfo.InvariantCulture)));
             return JsValue.From(map);
         });
@@ -32,9 +40,10 @@ public static class MapSetBuiltins
             map.Set(Arg(args, 0), Arg(args, 1));
             return receiver;
         });
-        DefineMethod(prototype, "keys", 0, (receiver, _) => Values(Require<MapObject>(receiver).Entries.Select(entry => entry.Key)));
-        DefineMethod(prototype, "values", 0, (receiver, _) => Values(Require<MapObject>(receiver).Entries.Select(entry => entry.Value)));
-        DefineMethod(prototype, "entries", 0, (receiver, _) => Values(Require<MapObject>(receiver).Entries.Select(entry => JsValue.From(Pair(entry.Key, entry.Value)))));
+        foreach (var kind in new[] { "keys", "values", "entries" })
+            DefineMethod(prototype, kind, 0, (receiver, _) => Values(Require<MapObject>(receiver).Entries, iterator,
+                entry => kind switch { "keys" => entry.Key, "values" => entry.Value, _ => Pair(entry.Key, entry.Value, arrayPrototype) }));
+        prototype.DefineOwnProperty(JsSymbol.Iterator, prototype.GetOwnProperty("entries")!);
         DefineMethod(prototype, "forEach", 1, (receiver, args) =>
         {
             if (Arg(args, 0).Data is not JsFunction callback) throw JsException.TypeError("Map.prototype.forEach requires a function");
@@ -47,13 +56,15 @@ public static class MapSetBuiltins
         setGlobal("Map", JsValue.From(constructor));
     }
 
-    private static void InstallSet(Action<string, JsValue> setGlobal, JsObject objectPrototype)
+    private static void InstallSet(Action<string, JsValue> setGlobal, JsObject objectPrototype, JsArray? arrayPrototype,
+        Action<JsValue, Action<JsValue>>? consume, Func<Func<JsValue?>, JsValue>? iterator)
     {
         var prototype = new JsObject { Prototype = objectPrototype };
         var constructor = CreateConstructor("Set", prototype, args =>
         {
             var set = new SetObject { Prototype = prototype };
-            if (args.Length > 0 && args[0].Data is JsArray array)
+            if (consume is not null && !AbstractOperations.IsNullish(Arg(args, 0))) consume(args[0], set.Add);
+            else if (args.Length > 0 && args[0].Data is JsArray array)
                 for (var i = 0; i < array.Length; i++) set.Add(array.Get(i.ToString(CultureInfo.InvariantCulture)));
             return JsValue.From(set);
         });
@@ -63,9 +74,10 @@ public static class MapSetBuiltins
         DefineMethod(prototype, "delete", 1, (receiver, args) => JsValue.From(Require<SetObject>(receiver).Delete(Arg(args, 0))));
         DefineMethod(prototype, "has", 1, (receiver, args) => JsValue.From(Require<SetObject>(receiver).Values.Any(value => SameValueZero(value, Arg(args, 0)))));
         DefineMethod(prototype, "union", 1, (receiver, _) => JsValue.From(Require<SetObject>(receiver)));
-        DefineMethod(prototype, "keys", 0, (receiver, _) => Values(Require<SetObject>(receiver).Values));
-        DefineMethod(prototype, "values", 0, (receiver, _) => Values(Require<SetObject>(receiver).Values));
-        DefineMethod(prototype, "entries", 0, (receiver, _) => Values(Require<SetObject>(receiver).Values.Select(value => JsValue.From(Pair(value, value)))));
+        DefineMethod(prototype, "values", 0, (receiver, _) => Values(Require<SetObject>(receiver).Values, iterator, value => value));
+        DefineMethod(prototype, "entries", 0, (receiver, _) => Values(Require<SetObject>(receiver).Values, iterator, value => Pair(value, value, arrayPrototype)));
+        prototype.DefineOwnProperty("keys", prototype.GetOwnProperty("values")!);
+        prototype.DefineOwnProperty(JsSymbol.Iterator, prototype.GetOwnProperty("values")!);
         DefineMethod(prototype, "forEach", 1, (receiver, args) =>
         {
             if (Arg(args, 0).Data is not JsFunction callback) throw JsException.TypeError("Set.prototype.forEach requires a function");
@@ -79,24 +91,26 @@ public static class MapSetBuiltins
 
     private static void AddPair(MapObject map, JsValue value)
     {
-        if (value.Data is not JsArray pair || pair.Length < 2)
+        if (value.Data is not JsObject pair)
             throw JsException.TypeError("Iterator value is not an entry object");
         map.Set(pair.Get("0"), pair.Get("1"));
     }
 
-    private static JsValue Values(IEnumerable<JsValue> values)
+    private static JsValue Values<T>(List<T> values, Func<Func<JsValue?>, JsValue>? iterator, Func<T, JsValue> select)
     {
+        var index = 0;
+        if (iterator is not null) return iterator(() => index < values.Count ? select(values[index++]) : null);
         var array = new JsArray();
-        foreach (var value in values) array.Add(value);
+        foreach (var value in values) array.Add(select(value));
         return JsValue.From(array);
     }
 
-    private static JsArray Pair(JsValue key, JsValue value)
+    private static JsValue Pair(JsValue key, JsValue value, JsArray? prototype)
     {
-        var pair = new JsArray();
+        var pair = new JsArray { Prototype = prototype };
         pair.Add(key);
         pair.Add(value);
-        return pair;
+        return JsValue.From(pair);
     }
 
     private static JsFunction CreateConstructor(string name, JsObject prototype, Func<JsValue[], JsValue> construct)
@@ -146,7 +160,7 @@ public static class MapSetBuiltins
         };
     }
 
-    private sealed class MapObject : JsObject
+    internal sealed class MapObject : JsObject
     {
         public List<(JsValue Key, JsValue Value)> Entries { get; } = [];
         public int Find(JsValue key) => Entries.FindIndex(entry => SameValueZero(entry.Key, key));
@@ -161,7 +175,7 @@ public static class MapSetBuiltins
         public override string? HostObjectTag => "Map";
     }
 
-    private sealed class SetObject : JsObject
+    internal sealed class SetObject : JsObject
     {
         public List<JsValue> Values { get; } = [];
         public void Add(JsValue value) { if (!Values.Any(item => SameValueZero(item, value))) Values.Add(value); }

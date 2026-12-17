@@ -60,10 +60,10 @@ internal struct JsOperationBuilder<T>
 
 public sealed partial class Interpreter
 {
-    private readonly record struct ExecutionContext(EnvironmentRecord Env, EnvironmentRecord VarEnv, bool Strict, JsValue This, ModuleRecord? Module);
-    private ExecutionContext CaptureContext() => new(_env, _varEnv, _strict, _this, _activeModule);
-    private void RestoreContext(ExecutionContext context) => (_env, _varEnv, _strict, _this, _activeModule) =
-        (context.Env, context.VarEnv, context.Strict, context.This, context.Module);
+    private readonly record struct ExecutionContext(EnvironmentRecord Env, EnvironmentRecord VarEnv, bool Strict, JsValue This, ModuleRecord? Module, Uri? ScriptUrl, Generator? RunningGenerator);
+    private ExecutionContext CaptureContext() => new(_env, _varEnv, _strict, _this, _activeModule, _scriptUrl, _runningGenerator);
+    private void RestoreContext(ExecutionContext context) => (_env, _varEnv, _strict, _this, _activeModule, _scriptUrl, _runningGenerator) =
+        (context.Env, context.VarEnv, context.Strict, context.This, context.Module, context.ScriptUrl, context.RunningGenerator);
 
     private JsValue StartAsync(Func<JsOperation<JsValue>> start)
     {
@@ -319,9 +319,12 @@ public sealed partial class Interpreter
             case YieldExpr yielded:
             {
                 var value = yielded.Value is null ? JsValue.Undefined : await EvalAsync(yielded.Value);
-                return yielded.IsDelegating ? await DelegateYield(value) : await SuspendYield(IteratorResult(value, false));
+                return yielded.IsDelegating ? await DelegateYield(value)
+                    : await SuspendYield(_runningGenerator?.IsAsync == true ? value : IteratorResult(value, false));
             }
             case AwaitExpr awaitExpr: return await Suspend(await EvalAsync(awaitExpr.Operand));
+            case DynamicImportExpr import:
+                return ImportModule(await EvalAsync(import.Specifier), import.Options is null ? JsValue.Undefined : await EvalAsync(import.Options));
             case MemberExpr or OptionalChainExpr: return (await ResolveAsync(expression)).Read();
             case DestructuringAssignExpr assignment:
                 return await BindPattern(AssignmentBinding(assignment.Pattern), await EvalAsync(assignment.Value), async: true);
@@ -370,7 +373,7 @@ public sealed partial class Interpreter
             {
                 var target = await EvalAsync(construct.Target);
                 var arguments = await ArgumentsAsync(construct.Arguments);
-                if (target.Data is not JsFunction function) throw JsException.TypeError("Value is not a constructor");
+                if (target.Data is not JsFunction { IsConstructor: true } function) throw NotCallable(construct.Target, target, construct: true);
                 return function.Construct(arguments);
             }
             case ConditionalExpr conditional:
@@ -398,6 +401,11 @@ public sealed partial class Interpreter
                 var result = new JsObject { Prototype = _objectPrototype };
                 foreach (var property in obj.Properties)
                 {
+                    if (property.Kind == ObjectPropertyKind.Spread)
+                    {
+                        SpreadProperties(result, await EvalAsync(property.Value));
+                        continue;
+                    }
                     var key = Builtins.ObjectBuiltins.ToPropertyKey(await EvalAsync(property.Key));
                     DefineLiteralProperty(result, key, await EvalAsync(property.Value), property.Kind);
                 }
@@ -425,7 +433,7 @@ public sealed partial class Interpreter
     {
         ConsumeStep();
         expression = UnwrapTypeExpression(expression);
-        if (expression is MemberExpr member) return MemberReference(await EvalAsync(member.Target), await EvalAsync(member.Key));
+        if (expression is MemberExpr member) return MemberReference(await EvalAsync(member.Target), await EvalAsync(member.Key), member.Span.Start);
         if (expression is not OptionalChainExpr chain) return Resolve(expression);
         var current = IsReference(chain.Target) ? await ResolveAsync(chain.Target) : ValueReference(await EvalAsync(chain.Target));
         foreach (var segment in chain.Segments)
@@ -458,6 +466,8 @@ public sealed partial class Interpreter
     {
         var arguments = await ArgumentsAsync(args);
         if (value.Data is not JsFunction function) throw NotCallable(target, value);
+        if (target is IdentifierExpr { Name: "eval" } && ReferenceEquals(function, _evalFunction))
+            return EvaluateEval(arguments.Length == 0 ? JsValue.Undefined : arguments[0], direct: true);
         return function.Call(receiver, arguments);
     }
 }

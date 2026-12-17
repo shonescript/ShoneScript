@@ -110,6 +110,7 @@ public sealed class JsEngine : IJavaScriptEngine
     {
         Options = options ?? new JsEngineOptions();
         _interpreter = new Interpreter(Options.EnableBigFloat, Options.IsolateSymbolRegistry);
+        _interpreter.InitializeEval();
     }
 
     /// <summary>Parses JavaScript without executing it.</summary>
@@ -147,6 +148,22 @@ public sealed class JsEngine : IJavaScriptEngine
     public JsValue Evaluate(string source, CancellationToken cancellationToken) =>
         Execute(ParseScript(source, cancellationToken), cancellationToken);
 
+    /// <summary>Executes a classic script with a base URL for relative imports, including in later callbacks.</summary>
+    public JsValue EvaluateScript(string source, Uri? scriptUrl, CancellationToken cancellationToken = default)
+    {
+        if (scriptUrl is { IsAbsoluteUri: false }) throw new ArgumentException("Script URL must be absolute", nameof(scriptUrl));
+        var script = ParseScript(source, cancellationToken);
+        ConfigureExecution();
+        return _interpreter.Execute(script.Statements, script.IsStrict, cancellationToken, scriptUrl);
+    }
+
+    /// <summary>Optional owner-thread hook returning a Promise for a module namespace. Without a hook only registered modules are available.</summary>
+    public Func<Uri?, string, JsValue>? DynamicImport
+    {
+        get => _interpreter.DynamicImport;
+        set => _interpreter.DynamicImport = value;
+    }
+
     /// <summary>Parses a strict module without linking or executing it.</summary>
     public JsParsedModule ParseModule(string source, CancellationToken cancellationToken = default)
     {
@@ -180,6 +197,7 @@ public sealed class JsEngine : IJavaScriptEngine
     private void ConfigureExecution()
     {
         var revision = Options.ExecutionRevision;
+        _interpreter.MaximumSourceLength = Options.MaximumSourceLength;
         if (_appliedExecutionRevision == revision) return;
 
         ArgumentOutOfRangeException.ThrowIfNegative(Options.MaximumLoopIterations);

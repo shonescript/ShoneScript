@@ -72,8 +72,41 @@ public class ArrayBuiltinTests
     [InlineData("[].findLast(1)")]
     [InlineData("[].findLastIndex(null)")]
     [InlineData("[].toSorted(1)")]
+    [InlineData("[].sort(1)")]
+    [InlineData("[].flatMap(1)")]
     public void RejectsInvalidNewArrayMethodArguments(string script) =>
         Assert.Equal("TypeError", Assert.Throws<JsException>(() => new JsEngine().Evaluate(script)).ErrorName);
+
+    [Theory]
+    [InlineData("typeof [].sort === 'function' && [3, 1, 2].sort().join() === '1,2,3'")]
+    [InlineData("let a = [10, 2, 1, 2]; a.sort(); a.join() === '1,10,2,2'")]
+    [InlineData("let a = [3, 1, 2]; a.sort(function(x, y) { return x - y; }) === a && a.join() === '1,2,3'")]
+    [InlineData("let a = [{k: 1, n: 'a'}, {k: 1, n: 'b'}, {k: 0, n: 'c'}]; a.sort(function(x, y) { return x.k - y.k; }); a.map(function(x) { return x.n; }).join() === 'c,a,b'")]
+    [InlineData("let a = [3, , undefined, 1, , 2]; a.sort(function(x, y) { return x - y; }); a.length === 6 && a.join() === '1,2,3,,,' && a.hasOwnProperty(3) && !a.hasOwnProperty(4)")]
+    [InlineData("let proto = {1: 0}; let a = Object.create(proto); a[0] = 2; a[2] = 1; a.length = 4; Array.prototype.sort.call(a); a[0] === 0 && a[1] === 1 && a[2] === 2 && !a.hasOwnProperty(3)")]
+    [InlineData("let a = {0: 3, 2: 1, length: 3, sort: Array.prototype.sort}; a.sort(function(x, y) { return x - y; }) === a && a[0] === 1 && a[1] === 3 && !a.hasOwnProperty(2)")]
+    [InlineData("[[1], [2, [3]], , 4].flat().join() === '1,2,3,4'")]
+    [InlineData("[[1], [2, [3]]].flat(2).join() === '1,2,3'")]
+    [InlineData("let a = [, [1, , 2], undefined]; let b = a.flat(); b.length === 3 && b[0] === 1 && b[1] === 2 && b[2] === undefined")]
+    [InlineData("let a = {0: [1, 2], 2: 3, length: 3, flat: Array.prototype.flat}; a.flat().join() === '1,2,3'")]
+    [InlineData("[1, 2, 3].flatMap(function(x, i, source) { if (source.length !== 3) throw 'bad'; return [x, i]; }).join() === '1,0,2,1,3,2'")]
+    [InlineData("let a = [, 2, 3]; a.flatMap(function(x) { return [x, x * 2]; }).join() === '2,4,3,6'")]
+    [InlineData("Array.isArray([1].flatMap(x => [[x]])[0])")]
+    [InlineData("class Sub extends Array {} let a = Sub.of(1, 2); a instanceof Sub && a.flat() instanceof Sub && a.map(x => x) instanceof Sub")]
+    [InlineData("let a = {0: 1, length: 1, [Symbol.isConcatSpreadable]: true}; [].concat(a)[0] === 1")]
+    [InlineData("let a = [1]; a.constructor = {[Symbol.species]: null}; Array.isArray(a.flat())")]
+    [InlineData("let a = [Symbol()]; a.sort()[0] === a[0]")]
+    [InlineData("let b = [, 'z', null].toSorted(); b[0] === null && b[1] === 'z' && b.hasOwnProperty(2)")]
+    [InlineData("let e; try { [1,2].sort(() => { throw 123; }); } catch (x) { e = x; } e === 123")]
+    [InlineData("Array.of.length === 0 && Array.of(1, 2).join() === '1,2' && Array.of(3).constructor === Array")]
+    [InlineData("function C(n) { this.length = n; } let a = Array.of.call(C, 4, 5); a instanceof C && a.length === 2 && a[0] === 4 && a[1] === 5")]
+    public void SupportsSortingFlatteningAndArrayOf(string script) =>
+        Assert.True(new JsEngine().Evaluate(script).ToBoolean());
+
+    [Theory]
+    [InlineData("let a = {length: 1000001, sort: Array.prototype.sort}; a.sort()")]
+    public void GuardsArrayOperationsAgainstExcessiveMaterialization(string script) =>
+        Assert.Equal("RangeError", Assert.Throws<JsException>(() => new JsEngine().Evaluate(script)).ErrorName);
 
     [Fact]
     public void WithOutOfRangeIndexThrowsRangeError() =>

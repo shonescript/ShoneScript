@@ -11,19 +11,19 @@ public static class ObjectBuiltins
         Install(setGlobal, arrayPrototype, out _, out _);
 
     internal static JsObject Install(Action<string, JsValue> setGlobal, Func<JsObject?>? arrayPrototype,
-        out JsObject symbolPrototype, out JsFunction functionPrototype)
+        out JsObject symbolPrototype, out JsFunction functionPrototype, Func<JsValue, JsObject, JsObject>? box = null)
     {
-        var realm = new ObjectBuiltinsRealm(arrayPrototype);
+        var realm = new ObjectBuiltinsRealm(arrayPrototype, box);
         symbolPrototype = realm.SymbolPrototype;
         functionPrototype = realm.FunctionPrototype;
         realm.Install(setGlobal);
         return realm.ObjectPrototype;
     }
 
-    internal static string ToPropertyKey(JsValue value)
+    internal static JsPropertyKey ToPropertyKey(JsValue value)
     {
         var key = AbstractOperations.ToPrimitive(value, preferString: true);
-        return ReferenceEquals(key.Data, JsSymbol.Iterator) ? JsSymbol.IteratorKey : key.ToJsString();
+        return key.Data is JsSymbol symbol ? new JsPropertyKey(symbol) : new JsPropertyKey(key.ToJsString());
     }
 
     private sealed class ObjectPrototypeObject : JsObject
@@ -31,7 +31,7 @@ public static class ObjectBuiltins
         public override bool SetPrototypeOf(JsObject? prototype) => prototype is null;
     }
 
-    private sealed class ObjectBuiltinsRealm(Func<JsObject?>? arrayPrototype)
+    private sealed class ObjectBuiltinsRealm(Func<JsObject?>? arrayPrototype, Func<JsValue, JsObject, JsObject>? box)
     {
         public JsObject ObjectPrototype { get; } = new ObjectPrototypeObject();
         public JsObject SymbolPrototype { get; } = new();
@@ -50,6 +50,17 @@ public static class ObjectBuiltins
             function.DefineOwnProperty("name", PropertyDescriptor.Data(JsValue.From("Function"), configurable: true));
             function.DefineOwnProperty("prototype", PropertyDescriptor.Data(JsValue.From(FunctionPrototype)));
             FunctionPrototype.DefineOwnProperty("constructor", PropertyDescriptor.Data(JsValue.From(function), writable: true, configurable: true));
+            DefineMethod(FunctionPrototype, "toString", 0, (receiver, _) =>
+            {
+                var target = RequireCallable(receiver);
+                if (!target.SourceText.IsEmpty)
+                {
+                    Interpreter.ChargeNativeWork(target.SourceText.Length);
+                    return JsValue.From(target.SourceText.ToString());
+                }
+                var name = target.GetOwnProperty("name")?.Value?.Data as string;
+                return JsValue.From($"function {name}() {{ [native code] }}");
+            });
             DefineMethod(FunctionPrototype, "call", 1, (receiver, args) =>
             {
                 var target = RequireCallable(receiver);
@@ -74,6 +85,16 @@ public static class ObjectBuiltins
             constructor.DefineOwnProperty("prototype", PropertyDescriptor.Data(JsValue.From(ObjectPrototype)));
             ObjectPrototype.DefineOwnProperty("constructor", PropertyDescriptor.Data(JsValue.From(constructor), writable: true, configurable: true));
 
+            ObjectPrototype.DefineOwnProperty("__proto__", PropertyDescriptor.Accessor(
+                JsValue.From(new JsFunction((receiver, _) => PrototypeValue(ToObject(receiver)))),
+                JsValue.From(new JsFunction((receiver, args) =>
+                {
+                    if (AbstractOperations.IsNullish(receiver)) throw JsException.TypeError("Expected an object receiver");
+                    var value = Argument(args, 0);
+                    if (receiver.ObjectValue is { } target && (value.Type == JsType.Null || value.ObjectValue is not null) &&
+                        !target.SetPrototypeOf(value.ObjectValue)) throw JsException.TypeError("Cannot set prototype");
+                    return JsValue.Undefined;
+                }, 1)), configurable: true));
             DefineMethod(ObjectPrototype, "hasOwnProperty", 1, (receiver, args) =>
             {
                 var key = ToPropertyKey(Argument(args, 0));
@@ -136,8 +157,8 @@ public static class ObjectBuiltins
             DefineMethod(constructor, "getOwnPropertyNames", 1, args => OwnKeys(ToObject(Argument(args, 0))));
             DefineMethod(constructor, "getOwnPropertySymbols", 1, args =>
             {
-                var keys = ToObject(Argument(args, 0)).OwnPropertyKeys();
-                return MakeArray(keys.Where(key => key == JsSymbol.IteratorKey).Select(_ => JsValue.From(JsSymbol.Iterator)));
+                var keys = ToObject(Argument(args, 0)).OwnPropertyKeysIncludingSymbols();
+                return MakeArray(keys.Where(key => key.IsSymbol).Select(key => JsValue.From(key.Symbol!)));
             });
             DefineMethod(constructor, "getPrototypeOf", 1, args => PrototypeValue(ToObject(Argument(args, 0))));
             DefineMethod(constructor, "is", 2, args => JsValue.From(AbstractOperations.SameValue(Argument(args, 0), Argument(args, 1))));
@@ -246,6 +267,7 @@ public static class ObjectBuiltins
             if (AbstractOperations.IsNullish(value))
                 throw JsException.TypeError("Cannot convert a nullish value to an object");
 
+            if (box is not null) return box(value, ObjectPrototype);
             if (value.Data is JsSymbol symbol) return new SymbolObject(symbol) { Prototype = SymbolPrototype };
             var wrapper = new PrimitiveWrapper(value) { Prototype = ObjectPrototype };
             if (value.Data is string text)
@@ -272,6 +294,8 @@ public static class ObjectBuiltins
                 JsObject { HostObjectTag: { } hostTag } => hostTag,
                 _ => type.ToString()
             };
+            if (value.Data is JsObject obj && obj.Get(new JsPropertyKey(JsSymbol.ToStringTag)) is { Type: JsType.String, Data: string customTag })
+                tag = customTag;
             return JsValue.From($"[object {tag}]");
         }
 
@@ -284,7 +308,7 @@ public static class ObjectBuiltins
                 if (AbstractOperations.IsNullish(args[i]))
                     continue;
                 var source = ToObject(args[i]);
-                foreach (var key in source.OwnPropertyKeys())
+                foreach (var key in source.OwnPropertyKeysIncludingSymbols())
                 {
                     if (source.GetOwnProperty(key)?.Enumerable == true && !target.Set(key, source.Get(key), receiver))
                         throw JsException.TypeError($"Cannot assign property '{key}'");
@@ -314,7 +338,7 @@ public static class ObjectBuiltins
             var result = new JsArray { Prototype = arrayPrototype?.Invoke() ?? ObjectPrototype };
             foreach (var key in source.OwnPropertyKeys())
             {
-                if (key != JsSymbol.IteratorKey && source.GetOwnProperty(key)?.Enumerable == true)
+                if (source.GetOwnProperty(key)?.Enumerable == true)
                     result.Add(select(source, key));
             }
             return JsValue.From(result);
@@ -328,15 +352,15 @@ public static class ObjectBuiltins
             return JsValue.From(result);
         }
 
-        private JsValue OwnKeys(JsObject obj, bool includeSymbols = false) => MakeArray(obj.OwnPropertyKeys()
-            .Where(key => includeSymbols || key != JsSymbol.IteratorKey)
-            .Select(key => key == JsSymbol.IteratorKey ? JsValue.From(JsSymbol.Iterator) : JsValue.From(key)));
+        private JsValue OwnKeys(JsObject obj, bool includeSymbols = false) => MakeArray(obj.OwnPropertyKeysIncludingSymbols()
+            .Where(key => includeSymbols || !key.IsSymbol)
+            .Select(key => key.IsSymbol ? JsValue.From(key.Symbol!) : JsValue.From(key.String!)));
 
         private JsValue DefineProperties(JsObject target, JsValue propertiesValue)
         {
             var properties = ToObject(propertiesValue);
-            var descriptors = new List<(string Key, PropertyDescriptor Descriptor)>();
-            foreach (var key in properties.OwnPropertyKeys())
+            var descriptors = new List<(JsPropertyKey Key, PropertyDescriptor Descriptor)>();
+            foreach (var key in properties.OwnPropertyKeysIncludingSymbols())
             {
                 if (properties.GetOwnProperty(key)?.Enumerable == true)
                     descriptors.Add((key, ToDescriptor(properties.Get(key))));
@@ -352,7 +376,7 @@ public static class ObjectBuiltins
         private JsValue GetOwnPropertyDescriptors(JsObject obj)
         {
             var result = NewObject();
-            foreach (var key in obj.OwnPropertyKeys())
+            foreach (var key in obj.OwnPropertyKeysIncludingSymbols())
             {
                 if (obj.GetOwnProperty(key) is { } descriptor)
                     CreateDataProperty(result, key, FromDescriptor(descriptor));
@@ -387,13 +411,13 @@ public static class ObjectBuiltins
 
     private static JsValue PrototypeValue(JsObject obj) => obj.GetPrototypeOf() is { } prototype ? JsValue.From(prototype) : JsValue.Null;
 
-    private static void DefineOrThrow(JsObject target, string key, PropertyDescriptor descriptor)
+    private static void DefineOrThrow(JsObject target, JsPropertyKey key, PropertyDescriptor descriptor)
     {
         if (!target.DefineOwnProperty(key, descriptor))
             throw JsException.TypeError($"Cannot define property '{key}'");
     }
 
-    private static void CreateDataProperty(JsObject obj, string key, JsValue value) =>
+    private static void CreateDataProperty(JsObject obj, JsPropertyKey key, JsValue value) =>
         DefineOrThrow(obj, key, PropertyDescriptor.Data(value, writable: true, enumerable: true, configurable: true));
 
     internal static PropertyDescriptor ToDescriptor(JsValue value)
@@ -427,7 +451,7 @@ public static class ObjectBuiltins
             return value;
         if (!obj.PreventExtensions())
             throw JsException.TypeError("Cannot prevent extensions");
-        foreach (var key in obj.OwnPropertyKeys())
+        foreach (var key in obj.OwnPropertyKeysIncludingSymbols())
         {
             if (obj.GetOwnProperty(key) is { } descriptor)
                 DefineOrThrow(obj, key, new PropertyDescriptor { Configurable = false, Writable = freeze && descriptor.IsDataDescriptor ? false : null });
@@ -441,7 +465,7 @@ public static class ObjectBuiltins
             return true;
         if (obj.IsExtensible)
             return false;
-        foreach (var key in obj.OwnPropertyKeys())
+        foreach (var key in obj.OwnPropertyKeysIncludingSymbols())
         {
             if (obj.GetOwnProperty(key) is { } descriptor && (descriptor.Configurable == true || frozen && descriptor.Writable == true))
                 return false;

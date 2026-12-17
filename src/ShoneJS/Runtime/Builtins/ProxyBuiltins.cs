@@ -107,6 +107,90 @@ public static class ProxyBuiltins
             return (target, JsValue.From(handler), function);
         }
 
+        private static JsValue KeyValue(JsPropertyKey key) => key.IsSymbol ? JsValue.From(key.Symbol!) : JsValue.From(key.String!);
+
+        internal override PropertyDescriptor? GetOwnProperty(JsPropertyKey key)
+        {
+            if (!key.IsSymbol) return GetOwnProperty(key.String!);
+            var (target, handler, trap) = GetTrap("getOwnPropertyDescriptor");
+            if (trap is null) return target.GetOwnProperty(key);
+            var result = trap.Call(handler, [JsValue.From(target), KeyValue(key)]);
+            if (result.Type != JsType.Undefined && result.Data is not JsObject)
+                throw JsException.TypeError("Proxy trap 'getOwnPropertyDescriptor' must return an object or undefined");
+            var current = target.GetOwnProperty(key);
+            if (result.Type == JsType.Undefined)
+            {
+                if (current is not null && (current.Configurable == false || !target.IsExtensible))
+                    throw JsException.TypeError("Proxy trap 'getOwnPropertyDescriptor' cannot hide the target property");
+                return null;
+            }
+            var descriptor = ObjectBuiltins.ToDescriptor(result).Complete();
+            if (current is null ? !target.IsExtensible : !descriptor.IsCompatibleWith(current))
+                throw JsException.TypeError("Proxy trap 'getOwnPropertyDescriptor' returned an incompatible descriptor");
+            if (descriptor.Configurable == false && current?.Configurable != false)
+                throw JsException.TypeError("Proxy trap 'getOwnPropertyDescriptor' cannot report a new non-configurable property");
+            return descriptor;
+        }
+
+        internal override bool DefineOwnProperty(JsPropertyKey key, PropertyDescriptor descriptor)
+        {
+            if (!key.IsSymbol) return DefineOwnProperty(key.String!, descriptor);
+            var (target, handler, trap) = GetTrap("defineProperty");
+            if (trap is null) return target.DefineOwnProperty(key, descriptor);
+            descriptor.Validate();
+            if (!trap.Call(handler, [JsValue.From(target), KeyValue(key), FromDescriptor(descriptor, objectPrototype)]).ToBoolean()) return false;
+            var current = target.GetOwnProperty(key);
+            if (current is null ? !target.IsExtensible : !descriptor.IsCompatibleWith(current))
+                throw JsException.TypeError("Proxy trap 'defineProperty' reported success for an incompatible descriptor");
+            if (descriptor.Configurable == false && current?.Configurable != false)
+                throw JsException.TypeError("Proxy trap 'defineProperty' cannot report success creating a new non-configurable property");
+            return true;
+        }
+
+        internal override bool HasProperty(JsPropertyKey key)
+        {
+            if (!key.IsSymbol) return HasProperty(key.String!);
+            var (target, handler, trap) = GetTrap("has");
+            if (trap is null) return target.HasProperty(key);
+            if (trap.Call(handler, [JsValue.From(target), KeyValue(key)]).ToBoolean()) return true;
+            if (target.GetOwnProperty(key) is { } current && (current.Configurable == false || !target.IsExtensible))
+                throw JsException.TypeError("Proxy trap 'has' cannot hide the target property");
+            return false;
+        }
+
+        internal override JsValue Get(JsPropertyKey key, JsValue receiver)
+        {
+            if (!key.IsSymbol) return Get(key.String!, receiver);
+            var (target, handler, trap) = GetTrap("get");
+            if (trap is null) return target.Get(key, receiver);
+            var result = trap.Call(handler, [JsValue.From(target), KeyValue(key), receiver]);
+            if (target.GetOwnProperty(key) is { Configurable: false, Writable: false } current && !AbstractOperations.SameValue(result, current.Value!.Value))
+                throw JsException.TypeError("Proxy trap 'get' must return the value of a frozen data property");
+            return result;
+        }
+
+        internal override bool Set(JsPropertyKey key, JsValue value, JsValue receiver)
+        {
+            if (!key.IsSymbol) return Set(key.String!, value, receiver);
+            var (target, handler, trap) = GetTrap("set");
+            if (trap is null) return target.Set(key, value, receiver);
+            if (!trap.Call(handler, [JsValue.From(target), KeyValue(key), value, receiver]).ToBoolean()) return false;
+            if (target.GetOwnProperty(key) is { Configurable: false, Writable: false } current && !AbstractOperations.SameValue(value, current.Value!.Value))
+                throw JsException.TypeError("Proxy trap 'set' cannot change the value of a frozen data property");
+            return true;
+        }
+
+        internal override bool Delete(JsPropertyKey key)
+        {
+            if (!key.IsSymbol) return Delete(key.String!);
+            var (target, handler, trap) = GetTrap("deleteProperty");
+            if (trap is null) return target.Delete(key);
+            if (!trap.Call(handler, [JsValue.From(target), KeyValue(key)]).ToBoolean()) return false;
+            if (target.GetOwnProperty(key) is { } current && (current.Configurable == false || !target.IsExtensible))
+                throw JsException.TypeError("Proxy trap 'deleteProperty' cannot report deleting the target property");
+            return true;
+        }
+
         public override JsObject? GetPrototypeOf()
         {
             var (target, handler, trap) = GetTrap("getPrototypeOf");
@@ -265,33 +349,38 @@ public static class ProxyBuiltins
             return true;
         }
 
-        public override IEnumerable<string> OwnPropertyKeys()
+        internal override IEnumerable<JsPropertyKey> OwnPropertyKeysIncludingSymbols() => GetOwnKeys();
+
+        public override IEnumerable<string> OwnPropertyKeys() => GetOwnKeys().Where(key => !key.IsSymbol).Select(key => key.String!);
+
+        private List<JsPropertyKey> GetOwnKeys()
         {
             var (target, handler, trap) = GetTrap("ownKeys");
             if (trap is null)
-                return target.OwnPropertyKeys();
+                return target.OwnPropertyKeysIncludingSymbols().ToList();
 
             if (trap.Call(handler, [JsValue.From(target)]).Data is not JsObject result)
                 throw JsException.TypeError("Proxy trap 'ownKeys' must return an array-like object");
             var length = AbstractOperations.ToPrimitive(result.Get("length")).ToNumber();
             length = double.IsNaN(length) ? 0 : Math.Clamp(Math.Truncate(length), 0, 9_007_199_254_740_991d);
-            var keys = new List<string>();
+            var keys = new List<JsPropertyKey>();
             for (long i = 0; i < length; i++)
             {
-                if (result.Get(i.ToString(CultureInfo.InvariantCulture)).Data is not string key)
-                    throw JsException.TypeError("Proxy trap 'ownKeys' may only return string keys in this runtime");
-                keys.Add(key);
+                var value = result.Get(i.ToString(CultureInfo.InvariantCulture));
+                if (value.Data is string name) keys.Add(new JsPropertyKey(name));
+                else if (value.Data is JsSymbol symbol) keys.Add(new JsPropertyKey(symbol));
+                else throw JsException.TypeError("Proxy trap 'ownKeys' may only return string or Symbol keys");
             }
 
             // Check for duplicates after converting the entire array-like result, since index getters can have side effects.
-            var uncheckedKeys = new HashSet<string>(keys, StringComparer.Ordinal);
+            var uncheckedKeys = new HashSet<JsPropertyKey>(keys);
             if (uncheckedKeys.Count != keys.Count)
                 throw JsException.TypeError("Proxy trap 'ownKeys' returned duplicate keys");
 
             var extensible = target.IsExtensible;
-            var targetKeys = target.OwnPropertyKeys().ToArray();
-            var nonConfigurableKeys = new List<string>();
-            var otherKeys = new List<string>();
+            var targetKeys = target.OwnPropertyKeysIncludingSymbols().ToArray();
+            var nonConfigurableKeys = new List<JsPropertyKey>();
+            var otherKeys = new List<JsPropertyKey>();
             foreach (var key in targetKeys)
             {
                 if (target.GetOwnProperty(key)?.Configurable == false)

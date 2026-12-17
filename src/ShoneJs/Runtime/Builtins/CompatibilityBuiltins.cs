@@ -3,7 +3,10 @@ namespace ShoneJs.Runtime.Builtins;
 /// <summary>Safe capability declarations for newer standard-library namespaces.</summary>
 public static class CompatibilityBuiltins
 {
-    public static void Install(Action<string, JsValue> setGlobal, JsObject objectPrototype)
+    public static void Install(Action<string, JsValue> setGlobal, JsObject objectPrototype) =>
+        Install(setGlobal, objectPrototype, objectPrototype, objectPrototype);
+
+    internal static void Install(Action<string, JsValue> setGlobal, JsObject objectPrototype, JsObject functionPrototype, JsObject arrayPrototype)
     {
         foreach (var name in new[] { "FinalizationRegistry", "SharedArrayBuffer", "Float16Array", "WebAssemblyTag" })
             InstallConstructor(setGlobal, objectPrototype, name);
@@ -19,7 +22,8 @@ public static class CompatibilityBuiltins
 
         var intl = new JsObject { Prototype = objectPrototype };
         DefineOwn(intl, "NumberFormat", JsValue.From(NumberFormatObject.CreateConstructor(objectPrototype)));
-        foreach (var name in new[] { "DateTimeFormat", "PluralRules", "RelativeTimeFormat", "ListFormat", "DisplayNames", "Locale", "Segmenter", "DurationFormat" })
+        DefineOwn(intl, "DateTimeFormat", JsValue.From(DateTimeFormatObject.CreateConstructor(objectPrototype, functionPrototype, arrayPrototype)));
+        foreach (var name in new[] { "PluralRules", "RelativeTimeFormat", "ListFormat", "DisplayNames", "Locale", "Segmenter", "DurationFormat" })
             DefineOwn(intl, name, JsValue.From(CreateConstructor(name, objectPrototype)));
         setGlobal("Intl", JsValue.From(intl));
 

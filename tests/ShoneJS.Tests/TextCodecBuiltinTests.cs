@@ -17,11 +17,14 @@ public sealed class TextCodecBuiltinTests
     [InlineData("new TextDecoder('utf8',{ignoreBOM:true}).decode(new Uint8Array([239,187,191,65]))", "\uFEFFA")]
     [InlineData("new TextDecoder().decode(new Uint8Array([255]))", "�")]
     [InlineData("new TextDecoder().decode(new ArrayBuffer(0))", "")]
-    public void SupportsUtf8EncodingAndDecoding(string script, string expected) =>
+    [InlineData("new TextDecoder('utf-16le').decode(new Uint8Array([65,0,96,79]))", "A你")]
+    [InlineData("new TextDecoder('utf-16be').decode(new DataView(new Uint8Array([1,0,65]).buffer,1))", "A")]
+    [InlineData("let d=new TextDecoder('utf-16'); d.encoding+':'+d.decode(new Uint8Array([65]),{stream:true})+d.decode(new Uint8Array([0]))", "utf-16le:A")]
+    public void SupportsEncodingAndDecoding(string script, string expected) =>
         Assert.Equal(expected, new JsEngine().Evaluate(script).ToJsString());
 
     [Theory]
-    [InlineData("let ok=false; try { new TextDecoder('utf-16') } catch(e) { ok=e.name==='RangeError' } ok")]
+    [InlineData("let ok=false; try { new TextDecoder('not-an-encoding') } catch(e) { ok=e.name==='RangeError' } ok")]
     [InlineData("let ok=false; try { new TextDecoder('utf-8',{fatal:true}).decode(new Uint8Array([255])) } catch(e) { ok=e.name==='TypeError' } ok")]
     public void RejectsUnsupportedEncodingAndFatalMalformedUtf8(string script) =>
         Assert.True(new JsEngine().Evaluate(script).ToBoolean());

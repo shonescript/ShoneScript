@@ -5,7 +5,7 @@ using System.Text;
 
 namespace ShoneJs.Runtime.Builtins;
 
-/// <summary>UTF-8 TextEncoder and TextDecoder implementations.</summary>
+/// <summary>UTF-8 TextEncoder and streaming UTF-8/UTF-16 TextDecoder.</summary>
 public static class TextCodecBuiltins
 {
     private static readonly Encoding ReplacementUtf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
@@ -81,11 +81,18 @@ public static class TextCodecBuiltins
             NativeConstruct = args =>
             {
                 var label = args.Length == 0 || args[0].Type == JsType.Undefined ? "utf-8" : AbstractOperations.ToPrimitive(args[0]).ToJsString();
-                if (!IsUtf8Label(label)) throw JsException.RangeError($"The encoding label '{label}' is not supported");
                 var fatal = Option(args, "fatal");
                 var ignoreBom = Option(args, "ignoreBOM");
-                var instance = new DecoderObject(prototype, fatal, ignoreBom);
-                Define(instance, "encoding", JsValue.From("utf-8"), writable: false, configurable: false);
+                Encoding encoding = label.Trim().ToLowerInvariant() switch
+                {
+                    "utf-8" or "utf8" or "unicode-1-1-utf-8" => new UTF8Encoding(false, fatal),
+                    "utf-16" or "utf-16le" or "unicode" or "ucs-2" => new UnicodeEncoding(false, false, fatal),
+                    "utf-16be" or "unicodefffe" => new UnicodeEncoding(true, false, fatal),
+                    _ => throw JsException.RangeError($"The encoding label '{label}' is not supported")
+                };
+                var instance = new DecoderObject(prototype, encoding, ignoreBom);
+                var canonical = encoding.CodePage == 1200 ? "utf-16le" : encoding.WebName;
+                Define(instance, "encoding", JsValue.From(canonical), writable: false, configurable: false);
                 Define(instance, "fatal", JsValue.From(fatal), writable: false, configurable: false);
                 Define(instance, "ignoreBOM", JsValue.From(ignoreBom), writable: false, configurable: false);
                 return JsValue.From(instance);
@@ -113,11 +120,11 @@ public static class TextCodecBuiltins
         private bool _bomHandled;
         private readonly Encoding _encoding;
 
-        internal DecoderObject(JsObject prototype, bool fatal, bool ignoreBom)
+        internal DecoderObject(JsObject prototype, Encoding encoding, bool ignoreBom)
         {
             Prototype = prototype;
             _ignoreBom = ignoreBom;
-            _encoding = new UTF8Encoding(false, fatal);
+            _encoding = encoding;
             _decoder = _encoding.GetDecoder();
         }
 
@@ -125,6 +132,7 @@ public static class TextCodecBuiltins
         {
             try
             {
+                Interpreter.ChargeNativeWork(bytes.Length);
                 var chars = new char[_encoding.GetMaxCharCount(bytes.Length + 4)];
                 var count = _decoder.GetChars(bytes, 0, bytes.Length, chars, 0, flush: !stream);
                 var output = new string(chars, 0, count);
@@ -134,13 +142,14 @@ public static class TextCodecBuiltins
                     _bomHandled = true;
                     if (!_ignoreBom && output.StartsWith('\uFEFF')) output = output[1..];
                 }
+                if (!stream) _bomHandled = false;
                 return output;
             }
             catch (DecoderFallbackException)
             {
                 _decoder.Reset();
                 _bomHandled = false;
-                throw JsException.TypeError("The encoded data was not valid UTF-8");
+                throw JsException.TypeError($"The encoded data was not valid {_encoding.WebName.ToUpperInvariant()}");
             }
         }
     }
@@ -150,16 +159,13 @@ public static class TextCodecBuiltins
         if (value.Data is TypedArrayBuiltins.BufferObject buffer)
             return (byte[])buffer.Bytes.Clone();
         if (value.Data is TypedArrayBuiltins.ViewObject view)
-        {
-            if (view.ElementKind is not (TypedArrayBuiltins.Kind.Uint8 or TypedArrayBuiltins.Kind.Uint8Clamped))
-                throw JsException.TypeError("The input must be a byte view");
-            return view.Buffer.Bytes.AsSpan(view.ByteOffset, view.Length).ToArray();
-        }
+            return view.Buffer.Bytes.AsSpan(view.ByteOffset, view.Length * view.BytesPerElement).ToArray();
+        if (value.Data is TypedArrayBuiltins.DataViewObject data)
+            return data.Buffer.Bytes.AsSpan(data.ByteOffset, data.ByteLength).ToArray();
         throw JsException.TypeError("The input must be an ArrayBuffer or byte view");
     }
 
     private static bool Option(JsValue[] args, string name) => args.Length > 1 && args[1].Data is JsObject options && options.Get(name).ToBoolean();
-    private static bool IsUtf8Label(string label) => label.Trim().ToLowerInvariant() is "utf-8" or "utf8" or "unicode-1-1-utf-8";
     private static void Method(JsObject target, string name, int arity, Func<JsValue, JsValue[], JsValue> call) => Define(target, name, JsValue.From(new JsFunction(call, arity)));
     private static void Define(JsObject target, string name, JsValue value, bool writable = true, bool enumerable = false, bool configurable = true) =>
         target.DefineOwnProperty(name, PropertyDescriptor.Data(value, writable, enumerable, configurable));

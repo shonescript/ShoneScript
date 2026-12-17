@@ -35,11 +35,16 @@ internal sealed partial class HtmlScriptHost
 
     private void BindEnvironment()
     {
+        // This host has no modal dialog UI. Use the browser's suppressed-dialog results.
+        Global("alert", 0, (_, _) => JsValue.Undefined);
+        Global("confirm", 0, (_, _) => JsValue.From(false));
+        Global("prompt", 0, (_, _) => JsValue.Null);
         // Each script host represents a single top-level browsing context.
         foreach (var name in new[] { "self", "top", "parent", "frames" })
             Accessor(_window, name, _ => JsValue.From(_window));
         Accessor(_window, "length", _ => JsValue.From(0d));
         Accessor(_window, "frameElement", _ => JsValue.Null);
+        Accessor(_window, "event", _ => _currentEvent, configurable: true);
         Accessor(_window, "opener", _ => JsValue.Null);
         Accessor(_window, "closed", _ => JsValue.From(_page.Lifetime.IsCancellationRequested));
 
@@ -62,6 +67,7 @@ internal sealed partial class HtmlScriptHost
         Accessor(navigator, "language", _ => languages.Get("0"));
         Accessor(navigator, "languages", _ => JsValue.From(languages));
         Accessor(navigator, "cookieEnabled", _ => JsValue.From(false));
+        Method(navigator, "javaEnabled", 0, (_, _) => JsValue.From(false));
         Accessor(navigator, "maxTouchPoints", _ => JsValue.From(0d));
         Accessor(_window, "navigator", _ => JsValue.From(navigator));
 
@@ -183,7 +189,9 @@ internal sealed partial class HtmlScriptHost
 
     private JsValue ScheduleTimer(JsValue[] args, bool repeat)
     {
-        if (Arg(args, 0).Data is not JsFunction callback) throw TypeError("Timer callbacks must be functions");
+        var callback = Arg(args, 0).Data as JsFunction;
+        var source = callback is null && IsTrustedInProcess ? Arg(args, 0).Data as string : null;
+        if (callback is null && source is null) throw TypeError("Timer callbacks must be functions");
         var number = Arg(args, 1).ToNumber();
         var milliseconds = double.IsFinite(number) ? (int)Math.Clamp(number, 1, int.MaxValue) : 1;
         var arguments = args.Length > 2 ? args[2..] : [];
@@ -198,7 +206,11 @@ internal sealed partial class HtmlScriptHost
                 {
                     lock (_timers) if (!_timers.ContainsKey(id)) return;
                     if (!repeat) ClearTimer(id);
-                    try { _engine.Invoke(callback, JsValue.From(_window), arguments); }
+                    try
+                    {
+                        if (callback is not null) _engine.Invoke(callback, JsValue.From(_window), arguments);
+                        else _engine.Execute(repeat ? "setInterval" : "setTimeout", source!);
+                    }
                     finally
                     {
                         if (repeat) lock (_timers)

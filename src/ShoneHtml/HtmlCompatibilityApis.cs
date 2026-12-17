@@ -15,6 +15,7 @@ internal sealed partial class HtmlScriptHost
         BindObserverConstructors();
         BindDataConstructors();
         BindMediaConstructors();
+        BindDomExceptionAndPlugins();
         BindMessagingConstructors();
         BindPerformanceAndEnvironment();
         BindStorageAndCrypto();
@@ -280,6 +281,47 @@ internal sealed partial class HtmlScriptHost
         _window.DefineOwnProperty("originAgentCluster", PropertyDescriptor.Data(JsValue.From(false), configurable: true));
     }
 
+    private void BindDomExceptionAndPlugins()
+    {
+        var domExceptionPrototype = NewObject();
+        domExceptionPrototype.Prototype = _engine.Prototype("Error");
+        Constructor("DOMException", 2, args =>
+        {
+            var message = args.Length > 0 && args[0].Type != JsType.Undefined ? args[0].ToJsString() : "";
+            var name = args.Length > 1 && args[1].Type != JsType.Undefined ? args[1].ToJsString() : "Error";
+            var exception = new JsError(name, message) { Prototype = domExceptionPrototype };
+            var code = name switch
+            {
+                "IndexSizeError" => 1, "DOMStringSizeError" => 2, "HierarchyRequestError" => 3,
+                "WrongDocumentError" => 4, "InvalidCharacterError" => 5, "NoDataAllowedError" => 6,
+                "NoModificationAllowedError" => 7, "NotFoundError" => 8, "NotSupportedError" => 9,
+                "InUseAttributeError" => 10, "InvalidStateError" => 11, "SyntaxError" => 12,
+                "InvalidModificationError" => 13, "NamespaceError" => 14, "InvalidAccessError" => 15,
+                "ValidationError" => 16, "TypeMismatchError" => 17, "SecurityError" => 18,
+                "NetworkError" => 19, "AbortError" => 20, "URLMismatchError" => 21,
+                "QuotaExceededError" => 22, "TimeoutError" => 23, "InvalidNodeTypeError" => 24,
+                "DataCloneError" => 25, _ => 0
+            };
+            exception.DefineOwnProperty("code", PropertyDescriptor.Data(JsValue.From((double)code), configurable: true));
+            return JsValue.From(exception);
+        }, domExceptionPrototype);
+        var pluginPrototype = NewObject();
+        Constructor("PluginArray", 0, _ => throw TypeError("Illegal constructor"), pluginPrototype);
+        var plugins = new JsObject { Prototype = pluginPrototype };
+        Accessor(plugins, "length", _ => JsValue.From(0d));
+        Method(plugins, "item", 1, (_, _) => JsValue.Null);
+        Method(plugins, "namedItem", 1, (_, _) => JsValue.Null);
+        Method(plugins, "refresh", 0, (_, _) => JsValue.Undefined);
+        if (_window.Get("navigator").Data is JsObject navigator)
+            navigator.DefineOwnProperty("plugins", PropertyDescriptor.Data(JsValue.From(plugins), writable: false, configurable: true));
+        Constructor("Audio", 1, args =>
+        {
+            var audio = AccountNode(_page.Document.CreateElement("audio"));
+            if (args.Length > 0 && args[0].Type != JsType.Undefined) audio.SetAttribute("src", args[0].ToJsString());
+            return WrapCreatedElement(audio);
+        }, _htmlPrototypes["audio"], callable: true);
+    }
+
     private void BindMediaConstructors()
     {
         BindSvgGeometry();
@@ -364,15 +406,11 @@ internal sealed partial class HtmlScriptHost
         if (navigator is not null)
         {
             // No browser plug-ins or built-in PDF viewer are installed in this host.
-            foreach (var name in new[] { "mimeTypes", "plugins" })
-            {
-                var collection = NewObject();
-                collection.DefineOwnProperty("length", PropertyDescriptor.Data(JsValue.From(0d), writable: false));
-                Method(collection, "item", 1, (_, _) => JsValue.Null);
-                Method(collection, "namedItem", 1, (_, _) => JsValue.Null);
-                if (name == "plugins") Method(collection, "refresh", 0, (_, _) => JsValue.Undefined);
-                navigator.DefineOwnProperty(name, PropertyDescriptor.Data(JsValue.From(collection), writable: false, configurable: true));
-            }
+            var mimeTypes = NewObject();
+            mimeTypes.DefineOwnProperty("length", PropertyDescriptor.Data(JsValue.From(0d)));
+            Method(mimeTypes, "item", 1, (_, _) => JsValue.Null);
+            Method(mimeTypes, "namedItem", 1, (_, _) => JsValue.Null);
+            navigator.DefineOwnProperty("mimeTypes", PropertyDescriptor.Data(JsValue.From(mimeTypes), configurable: true));
             if (_page.Address?.Scheme == "https" && IsTrustedInProcess)
             {
                 // This host has no persistent worker registrations or controlling worker.

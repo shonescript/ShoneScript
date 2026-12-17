@@ -8,6 +8,7 @@ namespace ShoneJs.Parsing;
 
 public sealed class Lexer(string source, CancellationToken cancellationToken = default)
 {
+    internal ReadOnlyMemory<char> SourceText => source.AsMemory();
     private const int CompactionBatch = 64;
     private int _offset, _line = 1, _column = 1, _charactersRead;
     private bool _lineBefore;

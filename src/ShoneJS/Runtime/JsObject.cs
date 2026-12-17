@@ -9,7 +9,7 @@ namespace ShoneJs.Runtime;
 /// <summary>Ordinary JavaScript object storage and internal property operations.</summary>
 public class JsObject
 {
-    private readonly OrderedDictionary<string, PropertyDescriptor> _properties = new(StringComparer.Ordinal);
+    private readonly OrderedDictionary<JsPropertyKey, PropertyDescriptor> _properties = new();
     private Dictionary<PrivateNameSlot, JsValue>? _privateElements;
     private HashSet<PrivateNameSlot>? _immutablePrivateElements;
     private JsObject? _prototype;
@@ -57,10 +57,18 @@ public class JsObject
         return true;
     }
 
-    public virtual PropertyDescriptor? GetOwnProperty(string key) => _properties.GetValueOrDefault(key);
+    public virtual PropertyDescriptor? GetOwnProperty(string key) => _properties.GetValueOrDefault(new JsPropertyKey(key));
+    internal virtual PropertyDescriptor? GetOwnProperty(JsPropertyKey key) => key.String is { } name ? GetOwnProperty(name) : _properties.GetValueOrDefault(key);
 
     /// <summary>Defines or updates an own property, returning false when its descriptor is incompatible.</summary>
-    public virtual bool DefineOwnProperty(string key, PropertyDescriptor descriptor)
+    public virtual bool DefineOwnProperty(string key, PropertyDescriptor descriptor) => DefineOwnPropertyCore(new JsPropertyKey(key), descriptor);
+
+    public bool DefineOwnProperty(JsSymbol symbol, PropertyDescriptor descriptor) =>
+        DefineOwnProperty(new JsPropertyKey(symbol ?? throw new ArgumentNullException(nameof(symbol))), descriptor);
+
+    internal virtual bool DefineOwnProperty(JsPropertyKey key, PropertyDescriptor descriptor) => key.String is { } name ? DefineOwnProperty(name, descriptor) : DefineOwnPropertyCore(key, descriptor);
+
+    private bool DefineOwnPropertyCore(JsPropertyKey key, PropertyDescriptor descriptor)
     {
         descriptor.Validate();
         if (_properties.TryGetValue(key, out var current))
@@ -78,7 +86,11 @@ public class JsObject
         return true;
     }
 
-    public virtual bool Delete(string key)
+    public virtual bool Delete(string key) => DeleteCore(new JsPropertyKey(key));
+
+    internal virtual bool Delete(JsPropertyKey key) => key.String is { } name ? Delete(name) : DeleteCore(key);
+
+    private bool DeleteCore(JsPropertyKey key)
     {
         if (!_properties.TryGetValue(key, out var descriptor))
             return true;
@@ -88,14 +100,24 @@ public class JsObject
     /// <summary>Returns own string keys with array indices first in ascending numeric order.</summary>
     public virtual IEnumerable<string> OwnPropertyKeys()
     {
-        var count = _properties.Count;
-        if (count == 0) return Array.Empty<string>();
-        var keys = new string[count];
-        _properties.Keys.CopyTo(keys, 0);
-        if (count == 1) return keys;
+        var strings = _properties.Keys.Where(key => !key.IsSymbol).Select(key => key.String!).ToArray();
+        return OrderStringKeys(strings);
+    }
+
+    internal virtual IEnumerable<JsPropertyKey> OwnPropertyKeysIncludingSymbols()
+    {
+        var stringKeys = OwnPropertyKeys().Select(key => new JsPropertyKey(key));
+        var symbolKeys = _properties.Keys.Where(key => key.IsSymbol);
+        return stringKeys.Concat(symbolKeys).ToArray();
+    }
+
+    private static IEnumerable<string> OrderStringKeys(string[] keys)
+    {
+        if (keys.Length < 2) return keys;
+        var seenName = false;
+        if (keys.Length == 1) return keys;
 
         // Keep the copied insertion order when it already matches JavaScript key order.
-        var seenName = false;
         uint previousIndex = 0;
         foreach (var key in keys)
         {
@@ -134,6 +156,7 @@ public class JsObject
     }
 
     public bool HasOwn(string key) => GetOwnProperty(key) is not null;
+    internal bool HasOwn(JsPropertyKey key) => GetOwnProperty(key) is not null;
 
     internal bool HasPrivate(PrivateNameSlot name) => _privateElements?.ContainsKey(name) == true;
 
@@ -155,11 +178,17 @@ public class JsObject
     }
 
     public virtual bool HasProperty(string key) => HasOwn(key) || GetPrototypeOf()?.HasProperty(key) == true;
+    internal virtual bool HasProperty(JsPropertyKey key) => key.String is { } name ? HasProperty(name) : HasOwn(key) || GetPrototypeOf()?.HasProperty(key) == true;
 
     public virtual JsValue Get(string key) => Get(key, JsValue.From(this));
+    internal virtual JsValue Get(JsPropertyKey key) => Get(key, JsValue.From(this));
 
     /// <summary>Reads through the prototype chain while preserving the original receiver for accessors.</summary>
-    public virtual JsValue Get(string key, JsValue receiver)
+    public virtual JsValue Get(string key, JsValue receiver) => GetCore(new JsPropertyKey(key), receiver);
+
+    internal virtual JsValue Get(JsPropertyKey key, JsValue receiver) => key.String is { } name ? Get(name, receiver) : GetCore(key, receiver);
+
+    private JsValue GetCore(JsPropertyKey key, JsValue receiver)
     {
         var descriptor = GetOwnProperty(key);
         if (descriptor is null)
@@ -170,9 +199,14 @@ public class JsObject
     }
 
     public virtual void Set(string key, JsValue value) => Set(key, value, JsValue.From(this));
+    internal void Set(JsPropertyKey key, JsValue value) => Set(key, value, JsValue.From(this));
 
     /// <summary>Writes using the supplied receiver, which may differ from the object holding the property.</summary>
-    public virtual bool Set(string key, JsValue value, JsValue receiver)
+    public virtual bool Set(string key, JsValue value, JsValue receiver) => SetCore(new JsPropertyKey(key), value, receiver);
+
+    internal virtual bool Set(JsPropertyKey key, JsValue value, JsValue receiver) => key.String is { } name ? Set(name, value, receiver) : SetCore(key, value, receiver);
+
+    private bool SetCore(JsPropertyKey key, JsValue value, JsValue receiver)
     {
         var descriptor = GetOwnProperty(key);
         if (descriptor is null && GetPrototypeOf() is { } prototype)
@@ -347,9 +381,10 @@ public sealed class JsFunction : JsObject
     }
 
     public int Arity { get; }
+    internal ReadOnlyMemory<char> SourceText { get; init; }
     internal Func<JsValue[], JsValue>? NativeConstruct { get; init; }
     internal Func<JsValue[], JsFunction, JsValue>? ScriptConstruct { get; init; }
-    internal Func<JsValue, JsValue[], JsValue>? ScriptInitialize { get; init; }
+    internal Func<JsValue, JsValue[], JsFunction, JsValue>? ScriptInitialize { get; init; }
     internal JsObject? DefaultConstructionPrototype { get; init; }
     internal bool IsConstructor => NativeConstruct is not null || ScriptConstruct is not null || DefaultConstructionPrototype is not null;
 
@@ -410,13 +445,17 @@ public sealed class JsFunction : JsObject
             throw JsException.TypeError("Value is not a constructor");
         if (NativeConstruct is { } construct)
         {
-            if (ReferenceEquals(newTarget, this)) return construct(args);
-            throw new NotSupportedException("Alternate newTarget for native constructors is not implemented");
+            var nativeResult = construct(args);
+            if (!ReferenceEquals(newTarget, this) && nativeResult.ObjectValue is { } nativeObject && newTarget.Get("prototype").Data is JsObject alternatePrototype)
+                nativeObject.SetPrototypeOf(alternatePrototype);
+            return nativeResult;
         }
         if (ScriptConstruct is { } scriptConstruct) return scriptConstruct(args, newTarget);
         var prototype = newTarget.Get("prototype").Data as JsObject ?? newTarget.DefaultConstructionPrototype ?? DefaultConstructionPrototype;
         var receiver = JsValue.From(new JsObject { Prototype = prototype });
         var result = Call(receiver, args);
-        return result.Data is JsObject ? result : receiver;
+        if (result.Data is JsObject)
+            return result;
+        return receiver;
     }
 }

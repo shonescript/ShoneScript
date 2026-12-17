@@ -44,7 +44,7 @@ internal static class Program
         {
             // Single site+engine in a throwaway process; used by --isolate so a hung page
             // script cannot stall the rest of the matrix.
-            var only = SiteCatalog.Sites.FirstOrDefault(site => string.Equals(site.Key, options.Sites?[0], StringComparison.OrdinalIgnoreCase))
+            var only = SiteCatalog.AllSites.FirstOrDefault(site => string.Equals(site.Key, options.Sites?[0], StringComparison.OrdinalIgnoreCase))
                        ?? throw new ArgumentException($"Unknown site key '{options.Sites?[0]}'.");
             var onlyEngine = options.Engine == "shone" ? JsEngineEnum.ShoneJs : JsEngineEnum.ClearScriptV8;
             var single = await RunSiteAsync(only, onlyEngine, options);
@@ -55,7 +55,7 @@ internal static class Program
         }
 
         var sites = options.Sites is { Count: > 0 } keys
-            ? SiteCatalog.Sites.Where(site => keys.Contains(site.Key, StringComparer.OrdinalIgnoreCase)).ToArray()
+            ? SiteCatalog.AllSites.Where(site => keys.Contains(site.Key, StringComparer.OrdinalIgnoreCase)).ToArray()
             : SiteCatalog.Sites;
         if (sites.Length == 0)
         {
@@ -79,15 +79,16 @@ internal static class Program
             try
             {
                 metrics = options.Isolate
-                    ? await RunIsolatedAsync(site, engine, options)
+                    ? await RunIsolatedWithBudgetRetryAsync(site, engine, options)
                     : await RunSiteAsync(site, engine, options);
             }
             catch (Exception error) { metrics = Failure(site, engine, error, Stopwatch.StartNew()); }
             results.Add(metrics);
             Console.WriteLine($"{metrics.Verdict} | http={metrics.HttpStatus} | dom={metrics.DomNodes} | " +
                               $"items={metrics.LayoutItems} | text={metrics.TextChars} | canvas={metrics.CanvasPainted}/{metrics.CanvasCount} | " +
-                              $"svg={metrics.SvgInline}/{metrics.SvgImageDecoded} | jsErr={metrics.ScriptErrors} | " +
-                              $"resFail={metrics.ResourceFailures} | {metrics.ElapsedMs.ToString("F0", CultureInfo.InvariantCulture)}ms");
+                              $"svg={metrics.SvgInline}/{metrics.SvgImageDecoded} | jsErr={metrics.ScriptErrors} " +
+                              $"(nonBudget={metrics.ScriptNonBudgetErrors}, budget={metrics.ScriptBudgetExceeded}) | " +
+                              $"attempts={metrics.BudgetAttempts} | resFail={metrics.ResourceFailures} | {metrics.ElapsedMs.ToString("F0", CultureInfo.InvariantCulture)}ms");
             // Persist after every row so an abandoned navigation cannot lose finished measurements.
             if (options.Output is { Length: > 0 } partial)
                 File.WriteAllText(partial, JsonSerializer.Serialize(results, JsonContext.Default.ListSiteMetrics));
@@ -133,6 +134,10 @@ internal static class Program
                     ScriptOptions = new HtmlPageOptions
                     {
                         ScriptEngine = engine,
+                        ScriptTimeout = options.ScriptTimeout,
+                        PageScriptTimeout = options.PageScriptTimeout,
+                        MaximumExecutionSteps = options.MaximumExecutionSteps,
+                        MaximumLoopIterations = options.MaximumLoopIterations,
                         OnDomContentLoaded = () => domContentLoadedMs = stopwatch.Elapsed.TotalMilliseconds,
                         OnScriptError = error => { lock (errors) errors.Add(error); }
                     },
@@ -199,6 +204,19 @@ internal static class Program
         }
     }
 
+    private static async Task<SiteMetrics> RunIsolatedWithBudgetRetryAsync(Site site, JsEngineEnum engine, Options options)
+    {
+        var first = await RunIsolatedAsync(site, engine, options);
+        first.BudgetAttempts = 1;
+        if (!options.RetryOnBudget || engine != JsEngineEnum.ShoneJs || first.ScriptBudgetExceeded == 0) return first;
+
+        var retry = await RunIsolatedAsync(site, engine, options.WithEscalatedBudgets());
+        retry.BudgetAttempts = 2;
+        retry.InitialScriptBudgetExceeded = first.ScriptBudgetExceeded;
+        retry.BudgetEscalated = true;
+        return retry;
+    }
+
     // Runs one site+engine in a child process so a runaway page script can be killed
     // instead of blocking (or starving the CPU of) every later measurement.
     private static async Task<SiteMetrics> RunIsolatedAsync(Site site, JsEngineEnum engine, Options options)
@@ -217,6 +235,10 @@ internal static class Program
                      "once", "--site", site.Key, "--engine", engine == JsEngineEnum.ShoneJs ? "shone" : "v8",
                      "--timeout-seconds", ((int)options.Timeout.TotalSeconds).ToString(CultureInfo.InvariantCulture),
                      "--settle-ms", options.SettleMilliseconds.ToString(CultureInfo.InvariantCulture),
+                     "--script-timeout-seconds", ((int)options.ScriptTimeout.TotalSeconds).ToString(CultureInfo.InvariantCulture),
+                     "--page-script-timeout-seconds", ((int)options.PageScriptTimeout.TotalSeconds).ToString(CultureInfo.InvariantCulture),
+                     "--max-execution-steps", options.MaximumExecutionSteps.ToString(CultureInfo.InvariantCulture),
+                     "--max-loop-iterations", options.MaximumLoopIterations.ToString(CultureInfo.InvariantCulture),
                      "--out", resultFile
                  })
             start.ArgumentList.Add(argument);
@@ -224,7 +246,8 @@ internal static class Program
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Failed to start the child process.");
         _ = process.StandardOutput.ReadToEndAsync();
         _ = process.StandardError.ReadToEndAsync();
-        using var budget = new CancellationTokenSource(options.Timeout + TimeSpan.FromSeconds(options.SettleMilliseconds / 1000.0 + 15));
+        var watchdog = options.Timeout + TimeSpan.FromSeconds(options.SettleMilliseconds / 1000.0 + 15);
+        using var budget = new CancellationTokenSource(watchdog);
         try { await process.WaitForExitAsync(budget.Token); }
         catch (OperationCanceledException)
         {
@@ -234,7 +257,7 @@ internal static class Program
             {
                 Key = site.Key, Name = site.Name, Category = site.Category, Url = site.Url, Engine = engine.ToString(),
                 Verdict = "HANG", Status = "page script never yielded; child process killed",
-                ElapsedMs = (options.Timeout + TimeSpan.FromSeconds(options.SettleMilliseconds / 1000.0 + 15)).TotalMilliseconds
+                ElapsedMs = watchdog.TotalMilliseconds
             };
         }
         try
@@ -271,18 +294,17 @@ internal static class Program
             ElapsedMs = stopwatch.Elapsed.TotalMilliseconds,
             ScriptErrors = errors.Length,
             ScriptBudgetExceeded = errors.Count(error => error.IsBudgetExceeded),
+            ScriptNonBudgetErrors = errors.Count(error => !error.IsBudgetExceeded),
             ScriptErrorSamples = errors.OrderByDescending(error => error.IsBudgetExceeded).Take(24).Select(error =>
                 $"{error.Source}: {error.Exception.GetType().Name}: {OneLine(error.Exception.Message)}").ToArray(),
             ScriptErrorDistinct = errors.Select(ErrorSignature).Distinct(StringComparer.Ordinal).Count(),
             ScriptErrorGroups = errors
-                .GroupBy(ErrorSignature, StringComparer.Ordinal)
+                .GroupBy(error => Truncate(ErrorSignature(error), 180), StringComparer.Ordinal)
                 .OrderByDescending(group => group.Count())
-                .Take(12)
-                .ToDictionary(group => Truncate(group.Key, 180), group => group.Count(), StringComparer.Ordinal),
+                .ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal),
             ScriptErrorSources = errors
                 .GroupBy(error => Truncate(error.Source, 120), StringComparer.Ordinal)
                 .OrderByDescending(group => group.Count())
-                .Take(8)
                 .ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal)
         };
         if (page is null)
@@ -501,6 +523,9 @@ internal static class SiteCatalog
 {
     // Common mainland-China sites, spanning search, portal, e-commerce, social, video, tech,
     // government, map and travel — the mix a desktop browser must actually survive.
+    public static readonly Site Fishbowl = new("fishbowl", "Toolshu Fishbowl", "示例", "https://toolshu.com/fishbowl");
+    public static Site[] AllSites => [.. Sites, Fishbowl];
+
     public static readonly Site[] Sites =
     [
         new("baidu", "百度", "搜索", "https://www.baidu.com/"),
@@ -541,7 +566,7 @@ internal static class SiteCatalog
 internal sealed class Options
 {
     public const string Usage =
-        "Usage: ShoneHtml.SiteCompare [sites|probe] [--engine v8|shone|both] [--isolate] [--site key]... [--timeout-seconds N] [--settle-ms N] [--out file.json]";
+        "Usage: ShoneHtml.SiteCompare [sites|probe] [--engine v8|shone|both] [--isolate] [--site key]... [--timeout-seconds N] [--settle-ms N] [--script-timeout-seconds N] [--page-script-timeout-seconds N] [--max-execution-steps N] [--max-loop-iterations N] [--retry-on-budget] [--out file.json]";
 
     public string Mode { get; private set; } = "sites";
     public string Engine { get; private set; } = "both";
@@ -549,7 +574,30 @@ internal sealed class Options
     public List<string>? Sites { get; private set; }
     public TimeSpan Timeout { get; private set; } = TimeSpan.FromSeconds(12);
     public int SettleMilliseconds { get; private set; } = 3000;
+    public TimeSpan ScriptTimeout { get; private set; } = TimeSpan.FromSeconds(3);
+    public TimeSpan PageScriptTimeout { get; private set; } = TimeSpan.FromSeconds(60);
+    public int MaximumExecutionSteps { get; private set; } = 30_000_000;
+    public int MaximumLoopIterations { get; private set; } = 5_000_000;
+    public bool RetryOnBudget { get; private set; }
     public string? Output { get; private set; }
+
+    public Options WithEscalatedBudgets() => new()
+    {
+        Mode = Mode, Engine = Engine, Isolate = Isolate, Sites = Sites,
+        Timeout = Timeout, SettleMilliseconds = SettleMilliseconds, Output = Output,
+        ScriptTimeout = TimeSpan.FromSeconds(Math.Min(120, ScriptTimeout.TotalSeconds * 2)),
+        PageScriptTimeout = TimeSpan.FromSeconds(Math.Min(300, PageScriptTimeout.TotalSeconds * 2)),
+        MaximumExecutionSteps = (int)Math.Min(100_000_000L, (long)MaximumExecutionSteps * 2),
+        MaximumLoopIterations = (int)Math.Min(50_000_000L, (long)MaximumLoopIterations * 2),
+        RetryOnBudget = false
+    };
+
+    private static int ParseBounded(string value, int minimum, int maximum, string option)
+    {
+        if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) || parsed < minimum || parsed > maximum)
+            throw new ArgumentException($"{option} must be {minimum}..{maximum}.");
+        return parsed;
+    }
 
     public static Options Parse(string[] args)
     {
@@ -588,6 +636,21 @@ internal sealed class Options
                         throw new ArgumentException("--settle-ms must be 0..30000.");
                     options.SettleMilliseconds = settle;
                     break;
+                case "--script-timeout-seconds" when index + 1 < args.Length:
+                    options.ScriptTimeout = TimeSpan.FromSeconds(ParseBounded(args[++index], 1, 120, "--script-timeout-seconds"));
+                    break;
+                case "--page-script-timeout-seconds" when index + 1 < args.Length:
+                    options.PageScriptTimeout = TimeSpan.FromSeconds(ParseBounded(args[++index], 1, 300, "--page-script-timeout-seconds"));
+                    break;
+                case "--max-execution-steps" when index + 1 < args.Length:
+                    options.MaximumExecutionSteps = ParseBounded(args[++index], 1, 100_000_000, "--max-execution-steps");
+                    break;
+                case "--max-loop-iterations" when index + 1 < args.Length:
+                    options.MaximumLoopIterations = ParseBounded(args[++index], 1, 50_000_000, "--max-loop-iterations");
+                    break;
+                case "--retry-on-budget":
+                    options.RetryOnBudget = true;
+                    break;
                 case "--out" when index + 1 < args.Length:
                     options.Output = args[++index];
                     break;
@@ -607,12 +670,14 @@ internal sealed class PumpContext : SynchronizationContext, IDisposable
 
     public PumpContext()
     {
+        // Bundled JS often nests module factories deeply. Reserve stack just for the
+        // isolated measurement thread; the interpreter's call and stack guards still apply.
         _thread = new Thread(() =>
         {
             SetSynchronizationContext(this);
             foreach (var (callback, state) in _queue.GetConsumingEnumerable())
                 callback(state);
-        }) { IsBackground = true, Name = "ShoneHtml site compare context" };
+        }, 8 * 1024 * 1024) { IsBackground = true, Name = "ShoneHtml site compare context" };
         _thread.Start();
     }
 
@@ -649,6 +714,10 @@ internal sealed class SiteMetrics
     public double? NavigationMs { get; set; }
     public double? SettleMs { get; set; }
     public int ScriptBudgetExceeded { get; set; }
+    public int ScriptNonBudgetErrors { get; set; }
+    public int BudgetAttempts { get; set; } = 1;
+    public int InitialScriptBudgetExceeded { get; set; }
+    public bool BudgetEscalated { get; set; }
     public int HttpStatus { get; set; }
 
     public int DomNodes { get; set; }
@@ -717,6 +786,12 @@ internal static class ProbePage
         ("es.let-const", "let a = 1; const b = 2; return a + b === 3;"),
         ("es.arrow", "var f = (x) => x * 2; return f(2) === 4;"),
         ("es.class-getter", "class A { constructor() { this.v = 1; } get x() { return this.v; } } return new A().x === 1;"),
+        ("es.class-super", "class A { constructor() { this.v = 1; } } class B extends A { constructor() { super(); this.w = 2; } } var b = new B(); return b.v === 1 && b.w === 2;"),
+        ("dom.symbol-key", "var s = Symbol('probe'); var o = {}; o[s] = 7; return o[s] === 7;"),
+        ("es.split-regexp", "return 'a1b22c'.split(/\\d+/).join(',') === 'a,b,c';"),
+        ("es.array-sort", "var a = [3, 1, 2]; a.sort(function(x, y) { return x - y; }); return a.join(',') === '1,2,3';"),
+        ("es.fromCharCode", "return String.fromCharCode(65) === 'A';"),
+        ("es.date-getters", "var d = new Date(2020, 0, 2); return d.getFullYear() === 2020 && d.getMonth() === 0 && d.getDate() === 2;"),
         ("es.template-literal", "var n = 2; return `v=` + n === 'v=2';"),
         ("es.template-interpolation", "var n = 2; return `v=${n}` === 'v=2';"),
         ("es.array-destructuring", "var arr = [1, 2]; var [a, b] = arr; return a + b === 3;"),
@@ -752,6 +827,7 @@ internal static class ProbePage
         ("dom.mutation-observer", "return typeof MutationObserver === 'function';"),
         ("dom.domparser", "return new DOMParser().parseFromString('<p>x</p>', 'text/html').querySelector('p').textContent === 'x';"),
         ("dom.getBoundingClientRect", "return typeof document.body.getBoundingClientRect().width === 'number';"),
+        ("dom.elementFromPoint", "return typeof document.elementFromPoint === 'function' && document.elementFromPoint(0, 0) !== undefined;"),
         ("dom.getComputedStyle", "return typeof getComputedStyle(document.body).display === 'string';"),
         ("dom.history-api", "history.replaceState({ a: 1 }, ''); return true;"),
         ("dom.event-dispatch", "var d = document.createElement('div'); var got = 0; d.addEventListener('x', function () { got = 1; }); d.dispatchEvent(new Event('x')); return got === 1;"),

@@ -80,7 +80,7 @@ internal sealed partial class HtmlScriptHost
         {
             var value = Image(e).GetAttribute("src");
             return JsValue.From(value is null ? "" : ResolveElementAddress(Image(e), value)?.AbsoluteUri ?? value);
-        }, (e, v) => SetImageSource(Image(e), v.ToJsString()));
+        }, (e, v) => SetImageSource(Image(e), v.ToJsString()), configurable: true);
         Accessor(_imagePrototype, "currentSrc", e => JsValue.From(_page.ImageState(Image(e)).CurrentSrc));
         Accessor(_imagePrototype, "complete", e => JsValue.From(!_page.ImageState(Image(e)).Pending));
         Accessor(_imagePrototype, "naturalWidth", e => JsValue.From((double)_page.ImageState(Image(e)).NaturalWidth));

@@ -46,6 +46,28 @@ internal sealed partial class HtmlScriptHost
             Method(prototype, "append", 0, (e, a) => InsertChildren(Node(e), a, prepend: false));
         }
         Method(_elementPrototype, "getHTML", 0, (e, _) => JsValue.From(Element(e).InnerHtml));
+        Method(_elementPrototype, "insertAdjacentElement", 2, (e, args) =>
+        {
+            var target = Element(e);
+            var child = Element(Arg(args, 1));
+            (INode? parent, INode? before) = Arg(args, 0).ToJsString().ToLowerInvariant() switch
+            {
+                "beforebegin" => (target.Parent, target),
+                "afterbegin" => (target, target.FirstChild),
+                "beforeend" => (target, null),
+                "afterend" => (target.Parent, target.NextSibling),
+                _ => throw new JsException(Error("SyntaxError", "Invalid insertion position"))
+            };
+            if (parent is null) return JsValue.Null;
+            CheckInsert(parent, child);
+            var previous = child.Parent;
+            var changes = CustomCandidates(child);
+            parent.InsertBefore(child, before);
+            ReactToTreeChange(changes);
+            MarkDomDirty(previous);
+            MarkDomDirty(parent);
+            return Wrap(child);
+        });
         Method(_elementPrototype, "toggleAttribute", 1, (e, a) =>
         {
             var element = Element(e);

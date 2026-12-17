@@ -65,6 +65,56 @@ public sealed class HtmlLightweightTests
     }
 
     [Fact]
+    public async Task TrustedShoneImportsGraphsRelativeToScriptAndRejectsInvalidResources()
+    {
+        await using var server = new BrowserHttpFixture(req => req.Target switch
+        {
+            "/scripts/entry.js" => Response.Text("globalThis.loadChunk = () => import('./chunk.js');", "text/javascript"),
+            "/scripts/chunk.js" => Response.Text("globalThis.runs++; export {message} from './dep.js';", "text/javascript"),
+            "/scripts/dep.js" => Response.Text("export const message = 'imported'", "text/javascript"),
+            "/bad.js" => Response.Text("not javascript", "text/plain"),
+            _ => Response.Text("""
+                <body><script src="/scripts/entry.js"></script>
+                <script type="module">
+                    globalThis.runs = 0;
+                    const a = await loadChunk();
+                    const b = await import('./scripts/chunk.js');
+                    try { await import('./bad.js'); }
+                    catch (e) { document.title = [a.message, a === b, runs, e instanceof TypeError].join(':'); }
+                </script>
+                """)
+        });
+        List<HtmlScriptError> errors = [];
+        using var browser = new HtmlBrowser(new() { ScriptMode = HtmlBrowserScriptMode.TrustedInProcess,
+            ScriptOptions = new() { ScriptEngine = JsEngineEnum.ShoneJs, OnScriptError = errors.Add } });
+        await browser.NavigateAsync(server.Root).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Empty(errors);
+        Assert.Equal("imported:true:1:true", browser.Page!.Title);
+    }
+
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
+    public void DomCollectionsAreIterableAndLegacyEventIsScoped(JsEngineEnum engine)
+    {
+        List<HtmlScriptError> errors = [];
+        using var page = HtmlPage.Parse("""
+            <body><div id="x" class="a b"></div><script>
+            const x = document.getElementById('x');
+            const y = document.createElement('div');
+            x.insertAdjacentElement('afterend', y);
+            let during;
+            x.addEventListener('click', e => { during = window.event === e; });
+            x.dispatchEvent(new Event('click'));
+            document.title = [[...x.classList].join(''), [...document.querySelectorAll('div')][1] === y,
+                [...document.body.children][0] === x, during, window.event === undefined, navigator.javaEnabled()].join(':');
+            </script>
+            """, new() { ScriptEngine = engine, OnScriptError = errors.Add });
+        Assert.Empty(errors);
+        Assert.Equal("ab:true:true:true:true:false", page.Title);
+    }
+
+    [Fact]
     public async Task RmsUsesClassicScriptOrderAndLoadErrorEvents()
     {
         await using var server = new BrowserHttpFixture(req => req.Target switch

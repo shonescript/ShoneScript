@@ -50,6 +50,7 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         // CSSOM 读取（getComputedStyle/getBoundingClientRect）需要实测盒模型：按需排版，等价于浏览器的同步重排。
         _page.LayoutBoxesProvider = EnsureLayoutBoxes;
         _page.PlaceBox = PlaceBox;
+        _page.HitTestElements = ElementsFromPoint;
         _page.ScrollPort = ScrollPort;
         _page.NestedMetrics = NestedMetrics;
         _page.ScrollNested = ScrollNested;
@@ -127,6 +128,7 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         {
             _page.LayoutBoxesProvider = null;
             _page.PlaceBox = null;
+            _page.HitTestElements = null;
             _page.ScrollPort = null;
             _page.NestedMetrics = null;
             _page.ScrollNested = null;
@@ -460,6 +462,22 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
     {
         if (_result is null || _frame is null) return null;
         return _frame.HitTest(new LayoutPoint(x, y))?.Element;
+    }
+
+    private IReadOnlyList<IElement>? ElementsFromPoint(double x, double y)
+    {
+        EnsureLayoutBoxes();
+        if (_result is null || _width <= 0 || _height <= 0) return null;
+        var frame = _frame ?? new HtmlScrollFrame(_result, new LayoutRect(0, 0, _width, _height), _scrollOffset, NestedOffset);
+        var point = new LayoutPoint(x, y);
+        var hits = new List<IElement>();
+        var seen = new HashSet<IElement>(ReferenceEqualityComparer.Instance);
+        for (var i = _result.Items.Count - 1; i >= 0; i--)
+        {
+            var item = _result.Items[i];
+            if (frame.Contains(item, point) && seen.Add(item.Element)) hits.Add(item.Element);
+        }
+        return hits;
     }
 
     /// <summary>Dispatches a trusted click through the page's DOM default-action path.</summary>

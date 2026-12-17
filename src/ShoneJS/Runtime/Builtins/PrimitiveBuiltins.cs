@@ -18,10 +18,35 @@ internal sealed class PrimitiveBuiltins
     private readonly JsObject _symbolPrototype;
     private readonly JsObject _numberPrototype;
     private readonly JsObject _stringPrototype;
+    private readonly JsObject _booleanPrototype;
+    internal JsObject BigIntPrototype { get; } = new();
+
+    private sealed class BoxedPrimitive(JsValue value) : JsObject
+    {
+        internal JsValue Value { get; } = value;
+        public override string HostObjectTag => Value.Type.ToString();
+    }
+
+    private static JsValue Unbox(JsValue receiver, JsType type)
+    {
+        var value = receiver.Data is BoxedPrimitive box ? box.Value : receiver;
+        return value.Type == type ? value : throw JsException.TypeError($"Expected {type} receiver");
+    }
 
     internal PrimitiveBuiltins(Action<string, JsValue> setGlobal, JsObject objectPrototype, JsArray arrayPrototype, RegExpBuiltins regex,
         JsObject symbolPrototype)
     {
+        BigIntPrototype.Prototype = objectPrototype;
+        BigIntPrototype.DefineOwnProperty(JsSymbol.ToStringTag, PropertyDescriptor.Data(JsValue.From("BigInt"), configurable: true));
+        InstallMethod(BigIntPrototype, "valueOf", 0, (receiver, _) => Unbox(receiver, JsType.BigInt));
+        InstallMethod(BigIntPrototype, "toString", 1, (receiver, args) =>
+        {
+            var integer = (Sdcb.Arithmetic.BigInt)Unbox(receiver, JsType.BigInt).Data!;
+            var radix = At(args, 0).Type == JsType.Undefined ? 10 : (int)ToInteger(args[0]);
+            if (radix is < 2 or > 36) throw JsException.RangeError("Radix must be between 2 and 36");
+            Interpreter.ChargeNativeWork(integer.GetBitLength());
+            return JsValue.From(integer.ToString(radix));
+        });
         _symbolPrototype = symbolPrototype;
         InstallMethod(symbolPrototype, "toString", 0, (receiver, _) => JsValue.From(RequireSymbol(receiver).ToString()));
         InstallMethod(symbolPrototype, "valueOf", 0, (receiver, _) => JsValue.From(RequireSymbol(receiver)));
@@ -34,9 +59,11 @@ internal sealed class PrimitiveBuiltins
             args => JsValue.From(new NumberObject(ConvertNumber(args), _numberPrototype)));
         InstallMethod(_numberPrototype, "toFixed", 1, ToFixed);
         InstallMethod(_numberPrototype, "valueOf", 0, (receiver, _) => JsValue.From(RequireNumber(receiver)));
-        InstallMethod(_numberPrototype, "toString", 0, (receiver, _) => JsValue.From(AbstractOperations.NumberToString(RequireNumber(receiver))));
+        InstallMethod(_numberPrototype, "toString", 1, (receiver, args) => NumberToString(RequireNumber(receiver), At(args, 0)));
         InstallMethod(numberConstructor, "isNaN", 1, (_, args) => JsValue.From(At(args, 0).Type == JsType.Number && double.IsNaN(At(args, 0).ToNumber())));
         InstallMethod(numberConstructor, "isFinite", 1, (_, args) => JsValue.From(At(args, 0).Type == JsType.Number && double.IsFinite(At(args, 0).ToNumber())));
+        InstallMethod(numberConstructor, "isSafeInteger", 1, (_, args) => JsValue.From(
+            At(args, 0).Data is double value && double.IsInteger(value) && Math.Abs(value) <= 9_007_199_254_740_991d));
         InstallMethod(numberConstructor, "isInteger", 1, (_, args) =>
         {
             var value = At(args, 0);
@@ -52,17 +79,81 @@ internal sealed class PrimitiveBuiltins
         })
             numberConstructor.DefineOwnProperty(name, PropertyDescriptor.Data(JsValue.From(value)));
 
-        _stringPrototype = new JsObject { Prototype = objectPrototype };
-        InstallConstructor("String", 1, _stringPrototype, (_, args) =>
+        _booleanPrototype = new BoxedPrimitive(JsValue.From(false)) { Prototype = objectPrototype };
+        InstallConstructor("Boolean", 1, _booleanPrototype, (_, args) => JsValue.From(At(args, 0).ToBoolean()),
+            args => JsValue.From(new BoxedPrimitive(JsValue.From(At(args, 0).ToBoolean())) { Prototype = _booleanPrototype }));
+        InstallMethod(_booleanPrototype, "valueOf", 0, (receiver, _) => Unbox(receiver, JsType.Boolean));
+        InstallMethod(_booleanPrototype, "toString", 0, (receiver, _) => JsValue.From(Unbox(receiver, JsType.Boolean).ToJsString()));
+
+        _stringPrototype = new BoxedPrimitive(JsValue.From("")) { Prototype = objectPrototype };
+        _stringPrototype.DefineOwnProperty("length", PropertyDescriptor.Data(JsValue.From(0d)));
+        InstallMethod(_stringPrototype, "valueOf", 0, (receiver, _) => Unbox(receiver, JsType.String));
+        InstallMethod(_stringPrototype, "toString", 0, (receiver, _) => Unbox(receiver, JsType.String));
+        var stringConstructor = InstallConstructor("String", 1, _stringPrototype, (_, args) =>
         {
             if (args.Length == 0) return JsValue.From("");
             var input = args[0];
             return JsValue.From(input.Type == JsType.Symbol ? input.ToString()
                 : AbstractOperations.ToPrimitive(input, preferString: true).ToJsString());
+        }, args => JsValue.From(ToObject(JsValue.From(args.Length == 0 ? "" :
+            AbstractOperations.ToPrimitive(args[0], preferString: true).ToJsString()), objectPrototype)));
+        InstallMethod(stringConstructor, "fromCharCode", 1, (_, args) =>
+        {
+            var chars = new char[args.Length];
+            Interpreter.ChargeNativeWork(args.Length);
+            for (var i = 0; i < args.Length; i++) chars[i] = (char)(int)(ToInteger(args[i]) % 65536);
+            return JsValue.From(new string(chars));
+        });
+        InstallMethod(stringConstructor, "fromCodePoint", 1, (_, args) =>
+        {
+            var builder = new StringBuilder();
+            foreach (var arg in args)
+            {
+                var number = ToNumber(arg);
+                if (!double.IsFinite(number) || number != Math.Truncate(number) || number is < 0 or > 0x10FFFF)
+                    throw JsException.RangeError("Invalid code point");
+                if (number <= char.MaxValue) builder.Append((char)number);
+                else builder.Append(char.ConvertFromUtf32((int)number));
+            }
+            return JsValue.From(builder.ToString());
+        });
+        InstallMethod(stringConstructor, "raw", 1, (_, args) =>
+        {
+            var template = At(args, 0);
+            var raw = template.Data is JsObject obj ? obj.Get("raw", template).Data as JsObject : null;
+            if (raw is null) throw JsException.TypeError("String.raw requires a template object");
+            var length = Math.Clamp((int)ToInteger(raw.Get("length", JsValue.From(raw))), 0, 1_048_576);
+            var builder = new StringBuilder();
+            for (var i = 0; i < length; i++)
+            {
+                builder.Append(AbstractOperations.ToPrimitive(raw.Get(i.ToString(CultureInfo.InvariantCulture), JsValue.From(raw)), true).ToJsString());
+                if (i + 1 < length && i + 1 < args.Length) builder.Append(AbstractOperations.ToPrimitive(args[i + 1], true).ToJsString());
+            }
+            return JsValue.From(builder.ToString());
         });
         InstallMethod(_stringPrototype, "at", 1, StringAt);
+        InstallMethod(_stringPrototype, "substr", 2, (receiver, args) =>
+        {
+            var text = RequireStringReceiver(receiver, "substr");
+            var start = ToInteger(At(args, 0));
+            var index = start < 0 ? (int)Math.Max(text.Length + start, 0) : (int)Math.Min(start, text.Length);
+            var count = At(args, 1).Type == JsType.Undefined ? text.Length - index : (int)Math.Clamp(ToInteger(At(args, 1)), 0, text.Length - index);
+            return JsValue.From(text.Substring(index, count));
+        });
+        InstallMethod(_stringPrototype, "toLocaleLowerCase", 0, (receiver, _) => JsValue.From(RequireStringReceiver(receiver, "toLocaleLowerCase").ToLowerInvariant()));
+        InstallMethod(_stringPrototype, "localeCompare", 1, (receiver, args) => JsValue.From((double)Math.Sign(string.Compare(
+            RequireStringReceiver(receiver, "localeCompare"), AbstractOperations.ToPrimitive(At(args, 0), true).ToJsString(), StringComparison.CurrentCulture))));
+        InstallMethod(_stringPrototype, "codePointAt", 1, (receiver, args) =>
+        {
+            var text = RequireStringReceiver(receiver, "codePointAt");
+            var index = ToInteger(At(args, 0));
+            if (index < 0 || index >= text.Length) return JsValue.Undefined;
+            var position = (int)index;
+            return JsValue.From(char.IsSurrogatePair(text, position) ? (double)char.ConvertToUtf32(text, position) : text[position]);
+        });
         InstallMethod(_stringPrototype, "indexOf", 1, (receiver, args) => StringSearch(receiver, args, includes: false));
         InstallMethod(_stringPrototype, "includes", 1, (receiver, args) => StringSearch(receiver, args, includes: true));
+        InstallMethod(_stringPrototype, "search", 1, regex.StringSearch);
         InstallMethod(_stringPrototype, "toLowerCase", 0, (receiver, _) =>
         {
             var text = RequireStringReceiver(receiver, "toLowerCase");
@@ -78,7 +169,8 @@ internal sealed class PrimitiveBuiltins
         InstallMethod(_stringPrototype, "replaceAll", 2, RegExpBuiltins.StringReplaceAll);
         InstallMethod(_stringPrototype, "match", 1, regex.StringMatch);
         InstallMethod(_stringPrototype, "matchAll", 1, (receiver, _) => JsValue.From(new JsArray()));
-        InstallMethod(_stringPrototype, "split", 2, (receiver, args) => StringSplit(receiver, args, arrayPrototype));
+        InstallMethod(_stringPrototype, "split", 2, (receiver, args) =>
+            RegExpBuiltins.IsRegExpInstance(At(args, 0)) ? regex.StringSplit(receiver, args, arrayPrototype) : StringSplit(receiver, args, arrayPrototype));
         InstallMethod(_stringPrototype, "trim", 0, (receiver, _) => JsValue.From(RequireStringReceiver(receiver, "trim").Trim(JsWhitespace)));
         InstallMethod(_stringPrototype, "trimStart", 0, (receiver, _) => JsValue.From(RequireStringReceiver(receiver, "trimStart").TrimStart(JsWhitespace)));
         InstallMethod(_stringPrototype, "trimEnd", 0, (receiver, _) => JsValue.From(RequireStringReceiver(receiver, "trimEnd").TrimEnd(JsWhitespace)));
@@ -180,6 +272,10 @@ internal sealed class PrimitiveBuiltins
         InstallMethod(math, "atan", 1, (_, args) => JsValue.From(Math.Atan(ToNumber(At(args, 0)))));
         InstallMethod(math, "atan2", 2, (_, args) => JsValue.From(Math.Atan2(ToNumber(At(args, 0)), ToNumber(At(args, 1)))));
         InstallMethod(math, "random", 0, (_, _) => JsValue.From(Random.Shared.NextDouble()));
+        InstallMethod(math, "imul", 2, (_, args) => JsValue.From((double)unchecked(
+            Interpreter.ToInt32(ToNumber(At(args, 0))) * Interpreter.ToInt32(ToNumber(At(args, 1))))));
+        InstallMethod(math, "clz32", 1, (_, args) => JsValue.From((double)BitOperations.LeadingZeroCount(
+            unchecked((uint)Interpreter.ToInt32(ToNumber(At(args, 0)))))));
         InstallMethod(math, "round", 1, (_, args) => JsValue.From(Round(ToNumber(At(args, 0)))));
         InstallMethod(math, "floor", 1, (_, args) => JsValue.From(Math.Floor(ToNumber(At(args, 0)))));
         InstallMethod(math, "ceil", 1, (_, args) => JsValue.From(Math.Ceiling(ToNumber(At(args, 0)))));
@@ -209,6 +305,8 @@ internal sealed class PrimitiveBuiltins
             "ddd MMM dd yyyy HH:mm:ss 'GMT'zzzz", CultureInfo.InvariantCulture)),
             args => JsValue.From(new DateObject(ReadDate(args), datePrototype)));
         InstallMethod(date, "now", 0, (_, _) => JsValue.From((double)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+        InstallMethod(date, "parse", 1, (_, args) => JsValue.From(ParseDate(At(args, 0))));
+        InstallMethod(date, "UTC", 7, (_, args) => JsValue.From(BuildDate(args, utc: true)));
         InstallMethod(datePrototype, "toISOString", 0, (receiver, _) =>
             JsValue.From(FormatIsoDate(RequireDate(receiver))));
         InstallMethod(datePrototype, "toUTCString", 0, (receiver, _) =>
@@ -219,10 +317,43 @@ internal sealed class PrimitiveBuiltins
         InstallMethod(datePrototype, "getTimezoneOffset", 0, (receiver, _) =>
         {
             var timestamp = RequireDate(receiver);
-            return JsValue.From(double.IsNaN(timestamp) ? double.NaN : 0d);
+            if (double.IsNaN(timestamp)) return JsValue.From(double.NaN);
+            try { return JsValue.From(-TimeZoneInfo.Local.GetUtcOffset(DateTimeOffset.FromUnixTimeMilliseconds((long)timestamp).UtcDateTime).TotalMinutes); }
+            catch (ArgumentOutOfRangeException) { return JsValue.From(0d); }
         });
         InstallMethod(datePrototype, "valueOf", 0, (receiver, _) => JsValue.From(RequireDate(receiver)));
         InstallMethod(datePrototype, "toTemporalInstant", 0, (_, _) => throw JsException.TypeError("Temporal is not available"));
+        InstallMethod(datePrototype, "toString", 0, (receiver, _) => JsValue.From(DateTimeString(RequireDate(receiver))));
+        InstallMethod(datePrototype, "toDateString", 0, (receiver, _) => JsValue.From(DateString(RequireDate(receiver))));
+        InstallMethod(datePrototype, "toLocaleDateString", 0, (receiver, _) =>
+        {
+            var timestamp = RequireDate(receiver);
+            return JsValue.From(double.IsNaN(timestamp) ? "Invalid Date" : LocalDateParts(timestamp).ToString("M/d/yyyy", CultureInfo.InvariantCulture));
+        });
+        InstallMethod(datePrototype, "toLocaleString", 0, (receiver, _) => JsValue.From(DateLocaleString(RequireDate(receiver))));
+        InstallMethod(datePrototype, "toLocaleTimeString", 0, (receiver, _) => JsValue.From(DateLocaleTimeString(RequireDate(receiver))));
+        InstallMethod(datePrototype, "toTimeString", 0, (receiver, _) => JsValue.From(DateTimeString(RequireDate(receiver), timeOnly: true)));
+        InstallMethod(datePrototype, "toJSON", 1, (receiver, _) => double.IsNaN(RequireDate(receiver)) ? JsValue.Null : JsValue.From(FormatIsoDate(RequireDate(receiver))));
+        foreach (var (name, component) in new[]
+        {
+            ("getFullYear", 0), ("getUTCFullYear", 0), ("getMonth", 1), ("getUTCMonth", 1),
+            ("getDate", 2), ("getUTCDate", 2), ("getDay", 3), ("getUTCDay", 3),
+            ("getHours", 4), ("getUTCHours", 4), ("getMinutes", 5), ("getUTCMinutes", 5),
+            ("getSeconds", 6), ("getUTCSeconds", 6), ("getMilliseconds", 7), ("getUTCMilliseconds", 7)
+        }) InstallMethod(datePrototype, name, 0, (receiver, _) => DateComponent(RequireDate(receiver), component, name.StartsWith("getUTC", StringComparison.Ordinal)));
+        InstallMethod(datePrototype, "setTime", 1, (receiver, args) =>
+        {
+            if (receiver.Data is not DateObject target) throw JsException.TypeError("Expected a Date receiver");
+            var number = ToNumber(At(args, 0));
+            target.Value = Math.Abs(number) <= 8_640_000_000_000_000d ? Math.Truncate(number) : double.NaN;
+            return JsValue.From(target.Value);
+        });
+        foreach (var (part, index, arity) in new[] { ("FullYear", 0, 3), ("Month", 1, 2), ("Date", 2, 1),
+            ("Hours", 3, 4), ("Minutes", 4, 3), ("Seconds", 5, 2), ("Milliseconds", 6, 1) })
+        {
+            InstallMethod(datePrototype, "set" + part, arity, (receiver, args) => SetDate(receiver, args, index, arity, utc: false));
+            InstallMethod(datePrototype, "setUTC" + part, arity, (receiver, args) => SetDate(receiver, args, index, arity, utc: true));
+        }
 
         JsFunction InstallConstructor(string name, int arity, JsObject prototype, Func<JsValue, JsValue[], JsValue> call,
             Func<JsValue[], JsValue>? construct = null)
@@ -251,10 +382,17 @@ internal sealed class PrimitiveBuiltins
         if (AbstractOperations.IsNullish(value)) throw JsException.TypeError("Cannot convert null or undefined to object");
         if (value.Type == JsType.Number) return new NumberObject(value.ToNumber(), _numberPrototype);
         if (value.Data is JsSymbol symbol) return new SymbolObject(symbol) { Prototype = _symbolPrototype };
-        var prototype = value.Type == JsType.String ? _stringPrototype : objectPrototype;
-        var boxed = new JsObject { Prototype = prototype };
+        var prototype = value.Type switch
+        {
+            JsType.String => _stringPrototype,
+            JsType.Boolean => _booleanPrototype,
+            JsType.BigInt => BigIntPrototype,
+            _ => objectPrototype
+        };
+        var boxed = new BoxedPrimitive(value) { Prototype = prototype };
         if (value.Data is string text)
         {
+            Interpreter.ChargeNativeWork(text.Length);
             boxed.DefineOwnProperty("length", PropertyDescriptor.Data(JsValue.From((double)text.Length), writable: false));
             for (var i = 0; i < text.Length; i++)
                 boxed.DefineOwnProperty(i.ToString(CultureInfo.InvariantCulture),
@@ -263,16 +401,27 @@ internal sealed class PrimitiveBuiltins
         return boxed;
     }
 
-    internal JsValue GetProperty(JsValue receiver, string key)
+    internal JsValue GetProperty(JsValue receiver, string key) => GetProperty(receiver, new JsPropertyKey(key));
+
+    internal JsValue GetProperty(JsValue receiver, JsPropertyKey key)
     {
-        if (receiver.Type == JsType.Number) return _numberPrototype.Get(key, receiver);
-        if (receiver.Type == JsType.Symbol) return _symbolPrototype.Get(key, receiver);
+        if (receiver.Type == JsType.Boolean) return _booleanPrototype.Get(key, receiver);
+        if (receiver.Type == JsType.BigInt) return BigIntPrototype.Get(key, receiver);
+        if (key.IsSymbol)
+        {
+            if (receiver.Type == JsType.Number) return _numberPrototype.Get(key, receiver);
+            if (receiver.Type == JsType.Symbol) return _symbolPrototype.Get(key, receiver);
+            return receiver.Data is string ? _stringPrototype.Get(key, receiver) : JsValue.Undefined;
+        }
+        var name = key.String!;
+        if (receiver.Type == JsType.Number) return _numberPrototype.Get(name, receiver);
+        if (receiver.Type == JsType.Symbol) return _symbolPrototype.Get(name, receiver);
         if (receiver.Data is not string text) return JsValue.Undefined;
-        if (key == "length") return JsValue.From((double)text.Length);
-        if (uint.TryParse(key, NumberStyles.None, CultureInfo.InvariantCulture, out var index) && index < text.Length
-            && key == index.ToString(CultureInfo.InvariantCulture))
+        if (name == "length") return JsValue.From((double)text.Length);
+        if (uint.TryParse(name, NumberStyles.None, CultureInfo.InvariantCulture, out var index) && index < text.Length
+            && name == index.ToString(CultureInfo.InvariantCulture))
             return JsValue.From(text[(int)index].ToString());
-        return _stringPrototype.Get(key, receiver);
+        return _stringPrototype.Get(name, receiver);
     }
 
     private static JsSymbol RequireSymbol(JsValue receiver) => receiver.Data switch
@@ -390,7 +539,6 @@ internal sealed class PrimitiveBuiltins
         if (AbstractOperations.IsNullish(receiver)) throw JsException.TypeError("String.prototype.split requires a receiver");
         var text = AbstractOperations.ToPrimitive(receiver, preferString: true).ToJsString();
         var separator = At(args, 0);
-        if (RegExpBuiltins.IsRegExpInstance(separator)) throw JsException.TypeError("Splitting with RegExp is not supported");
         var limitValue = At(args, 1);
         var limit = (double)uint.MaxValue;
         if (limitValue.Type != JsType.Undefined)
@@ -436,6 +584,40 @@ internal sealed class PrimitiveBuiltins
     {
         var index = ToInteger(value);
         return index < 0 ? (int)Math.Max(length + index, 0) : (int)Math.Min(index, length);
+    }
+
+    private static JsValue NumberToString(double value, JsValue radixValue)
+    {
+        var radix = radixValue.Type == JsType.Undefined ? 10 : (int)ToInteger(radixValue);
+        if (radix is < 2 or > 36) throw JsException.RangeError("Radix must be between 2 and 36");
+        if (radix == 10 || !double.IsFinite(value) || value == 0)
+            return JsValue.From(AbstractOperations.NumberToString(value));
+
+        const string digits = "0123456789abcdefghijklmnopqrstuvwxyz";
+        var magnitude = Math.Abs(value);
+        var integer = new BigInteger(magnitude);
+        // The largest finite double has at most 1024 binary integer digits.
+        Span<char> buffer = stackalloc char[1025];
+        var start = buffer.Length;
+        do
+        {
+            integer = BigInteger.DivRem(integer, radix, out var remainder);
+            buffer[--start] = digits[(int)remainder];
+        } while (!integer.IsZero);
+        if (value < 0) buffer[--start] = '-';
+        var fraction = magnitude - Math.Truncate(magnitude);
+        if (fraction == 0) return JsValue.From(new string(buffer[start..]));
+        var result = new StringBuilder().Append(buffer[start..]).Append('.');
+        var tolerance = Math.Max(double.Epsilon, (Math.BitIncrement(magnitude) - magnitude) / 2);
+        do
+        {
+            fraction *= radix;
+            var digit = (int)fraction;
+            result.Append(digits[digit]);
+            fraction -= digit;
+            tolerance *= radix;
+        } while (fraction > tolerance);
+        return JsValue.From(result.ToString());
     }
 
     private static int DigitValue(char c) => c switch
@@ -572,22 +754,142 @@ internal sealed class PrimitiveBuiltins
     private static double ReadDate(JsValue[] args)
     {
         if (args.Length == 0) return DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        if (args.Length > 1) return BuildDate(args, utc: false);
         if (args[0].Data is DateObject date) return date.Value;
         var value = AbstractOperations.ToPrimitive(args[0]);
-        if (value.Data is string text)
-        {
-            // ISO date-only strings denote UTC; date-times without an offset use local time.
-            var styles = text.Length == 10 && text[4] == '-' && text[7] == '-'
-                ? DateTimeStyles.AssumeUniversal : DateTimeStyles.AssumeLocal;
-            return DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, styles, out var parsed)
-                ? parsed.ToUnixTimeMilliseconds() : double.NaN;
-        }
+        if (value.Data is string) return ParseDate(value);
         var timestamp = value.ToNumber();
         return Math.Abs(timestamp) <= 8_640_000_000_000_000d ? Math.Truncate(timestamp) : double.NaN;
     }
 
     private static double RequireDate(JsValue receiver) => receiver.Data is DateObject date
         ? date.Value : throw JsException.TypeError("Date method requires a Date receiver");
+
+    private static DateTimeOffset DateParts(double timestamp)
+    {
+        if (double.IsNaN(timestamp)) throw JsException.RangeError("Invalid time value");
+        var milliseconds = (long)timestamp;
+        if (milliseconds >= DateTimeOffset.MinValue.ToUnixTimeMilliseconds() && milliseconds <= DateTimeOffset.MaxValue.ToUnixTimeMilliseconds())
+            return DateTimeOffset.FromUnixTimeMilliseconds(milliseconds);
+        const long cycle = 146_097L * 86_400_000;
+        var remainder = milliseconds % cycle;
+        if (remainder < 0) remainder += cycle;
+        return DateTimeOffset.FromUnixTimeMilliseconds(remainder);
+    }
+
+    private static double DateYear(double timestamp, DateTimeOffset parts)
+    {
+        if (timestamp >= DateTimeOffset.MinValue.ToUnixTimeMilliseconds() && timestamp <= DateTimeOffset.MaxValue.ToUnixTimeMilliseconds())
+            return parts.Year;
+        return parts.Year + Math.Floor(timestamp / (146_097d * 86_400_000d)) * 400;
+    }
+
+    private static JsValue DateComponent(double timestamp, int part, bool utc)
+    {
+        if (double.IsNaN(timestamp)) return JsValue.From(double.NaN);
+        var d = utc ? DateParts(timestamp) : LocalDateParts(timestamp);
+        var value = part switch { 0 => DateYear(timestamp, d), 1 => d.Month - 1, 2 => d.Day, 3 => (int)d.DayOfWeek,
+            4 => d.Hour, 5 => d.Minute, 6 => d.Second, _ => d.Millisecond };
+        return JsValue.From(value);
+    }
+
+    private static string DateString(double timestamp)
+    {
+        if (double.IsNaN(timestamp)) return "Invalid Date";
+        var d = LocalDateParts(timestamp);
+        return d.ToString("ddd MMM dd yyyy", CultureInfo.InvariantCulture);
+    }
+
+    private static string DateTimeString(double timestamp, bool timeOnly = false)
+    {
+        if (double.IsNaN(timestamp)) return "Invalid Date";
+        var d = LocalDateParts(timestamp);
+        var zone = TimeZoneInfo.Local;
+        var zoneName = zone.IsDaylightSavingTime(d) ? zone.DaylightName : zone.StandardName;
+        var offset = zone.GetUtcOffset(d);
+        return d.ToString(timeOnly ? "HH:mm:ss" : "ddd MMM dd yyyy HH:mm:ss", CultureInfo.InvariantCulture) +
+            (offset < TimeSpan.Zero ? " GMT-" : " GMT+") + offset.ToString("hhmm", CultureInfo.InvariantCulture) + " (" + zoneName + ")";
+    }
+
+    private static string DateLocaleString(double timestamp)
+    {
+        if (double.IsNaN(timestamp)) return "Invalid Date";
+        return LocalDateParts(timestamp).ToString("M/d/yyyy, h:mm:ss tt", CultureInfo.InvariantCulture);
+    }
+
+    private static string DateLocaleTimeString(double timestamp)
+    {
+        if (double.IsNaN(timestamp)) return "Invalid Date";
+        return LocalDateParts(timestamp).ToString("h:mm:ss tt", CultureInfo.InvariantCulture);
+    }
+
+    private static JsValue SetDate(JsValue receiver, JsValue[] args, int index, int arity, bool utc)
+    {
+        if (receiver.Data is not DateObject date) throw JsException.TypeError("Date method requires a Date receiver");
+        if (args.Length == 0 || double.IsNaN(date.Value) && index != 0) return JsValue.From(date.Value = double.NaN);
+        var current = double.IsNaN(date.Value) ? DateTime.UnixEpoch : utc ? DateParts(date.Value).UtcDateTime : LocalDateParts(date.Value);
+        var vals = new[] { current.Year, current.Month - 1, current.Day, current.Hour, current.Minute, current.Second, current.Millisecond };
+        for (var i = 0; i < Math.Min(args.Length, arity); i++)
+        {
+            var number = ToNumber(args[i]);
+            if (!double.IsFinite(number) || Math.Truncate(number) < int.MinValue || Math.Truncate(number) > int.MaxValue)
+            {
+                date.Value = double.NaN;
+                return JsValue.From(double.NaN);
+            }
+            vals[index + i] = (int)Math.Truncate(number);
+        }
+        try
+        {
+            var baseDate = new DateTime(vals[0], 1, 1, 0, 0, 0, DateTimeKind.Unspecified).AddMonths(vals[1]).AddDays(vals[2] - 1).AddHours(vals[3]).AddMinutes(vals[4]).AddSeconds(vals[5]).AddMilliseconds(vals[6]);
+            var asUtc = utc ? DateTime.SpecifyKind(baseDate, DateTimeKind.Utc) : TimeZoneInfo.ConvertTimeToUtc(baseDate, TimeZoneInfo.Local);
+            date.Value = new DateTimeOffset(asUtc).ToUnixTimeMilliseconds();
+        }
+        catch (ArgumentException) { date.Value = double.NaN; }
+        return JsValue.From(date.Value);
+    }
+
+    private static DateTime LocalDateParts(double timestamp)
+    {
+        var utc = DateParts(timestamp).UtcDateTime;
+        return TimeZoneInfo.ConvertTimeFromUtc(utc, TimeZoneInfo.Local);
+    }
+
+    private static double ParseDate(JsValue value)
+    {
+        var text = AbstractOperations.ToPrimitive(value, preferString: true).ToJsString();
+        var dateOnly = text.Length == 10 && text[4] == '-' && text[7] == '-';
+        var styles = dateOnly ? DateTimeStyles.AssumeUniversal : DateTimeStyles.AssumeLocal;
+        return DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, styles, out var parsed)
+            ? parsed.ToUnixTimeMilliseconds() : double.NaN;
+    }
+
+    private static double BuildDate(JsValue[] args, bool utc)
+    {
+        if (args.Length == 0) return double.NaN;
+        var values = new int[7];
+        for (var i = 0; i < Math.Min(args.Length, 7); i++)
+        {
+            var number = ToNumber(args[i]);
+            if (!double.IsFinite(number)) return double.NaN;
+            var truncated = Math.Truncate(number);
+            if (truncated < int.MinValue || truncated > int.MaxValue) return double.NaN;
+            values[i] = (int)truncated;
+        }
+        if (args.Length < 2) values[1] = 0;
+        if (args.Length < 3) values[2] = 1;
+        if (values[0] is >= 0 and <= 99) values[0] += 1900;
+        try
+        {
+            var date = new DateTime(values[0], 1, 1, 0, 0, 0, DateTimeKind.Unspecified)
+                .AddMonths(values[1]).AddDays(values[2] - 1).AddHours(values[3]).AddMinutes(values[4]).AddSeconds(values[5]).AddMilliseconds(values[6]);
+            var asUtc = utc ? DateTime.SpecifyKind(date, DateTimeKind.Utc) : TimeZoneInfo.ConvertTimeToUtc(date, TimeZoneInfo.Local);
+            var milliseconds = new DateTimeOffset(asUtc).ToUnixTimeMilliseconds();
+            return Math.Abs((double)milliseconds) <= 8_640_000_000_000_000d ? milliseconds : double.NaN;
+        }
+        catch (ArgumentOutOfRangeException) { return double.NaN; }
+        catch (ArgumentException) { return double.NaN; }
+    }
 
     private static string FormatIsoDate(double timestamp)
     {
@@ -625,10 +927,10 @@ internal sealed class PrimitiveBuiltins
         internal double Value { get; }
     }
 
-    private sealed class DateObject : JsObject
+    internal sealed class DateObject : JsObject
     {
         public override string HostObjectTag => "Date";
         internal DateObject(double value, JsObject prototype) { Value = value; Prototype = prototype; }
-        internal double Value { get; }
+        internal double Value { get; set; }
     }
 }

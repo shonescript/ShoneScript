@@ -93,6 +93,15 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             BindHtmlElementSemantics();
             BindDomTree();
             BindDomTokens();
+            if (_engine is HtmlShoneScriptRuntime)
+            {
+                var array = _engine.Prototype("Array");
+                var iterator = (JsSymbol)((JsObject)_engine.GetGlobal("Symbol").Data!).Get("iterator").Data!;
+                foreach (var proto in new[] { _nodeListPrototype, _collectionPrototype, _tokenListPrototype })
+                    proto.DefineOwnProperty(iterator, array.GetOwnProperty("values")!);
+                foreach (var name in new[] { "entries", "keys", "values" })
+                    _nodeListPrototype.DefineOwnProperty(name, array.GetOwnProperty(name)!);
+            }
             BindWebComponents();
             BindStyleSheets();
             BindDomImplementation();
@@ -136,13 +145,18 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         DrainJobs(source);
     }
 
-    private void ExecuteClassic(IElement element, string source, string text, bool parserBlocking = true)
+    private void ExecuteClassic(IElement element, string source, string text, bool parserBlocking = true, Uri? scriptUrl = null)
     {
         var previous = (_currentScript, _writeParent, _writeBefore);
         _currentScript = element;
         _writeParent = parserBlocking ? element.ParentElement : null;
         _writeBefore = element.NextSibling;
-        try { _engine.Execute(source, text); }
+        try
+        {
+            if (_engine is HtmlShoneScriptRuntime runtime)
+                runtime.Engine.EvaluateScript(text, scriptUrl ?? _page.BaseAddress, runtime.ExecutionToken);
+            else _engine.Execute(source, text);
+        }
         finally { (_currentScript, _writeParent, _writeBefore) = previous; }
     }
 
@@ -511,14 +525,14 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     private void Method(JsObject target, string name, int arity, Func<JsValue, JsValue[], JsValue> call) =>
         target.DefineOwnProperty(name, PropertyDescriptor.Data(HostFunction(call, arity), writable: true, configurable: true));
 
-    private void Accessor(JsObject target, string name, Func<JsValue, JsValue> get, Action<JsValue, JsValue>? set = null) =>
+    private void Accessor(JsObject target, string name, Func<JsValue, JsValue> get, Action<JsValue, JsValue>? set = null, bool configurable = false) =>
         target.DefineOwnProperty(name, PropertyDescriptor.Accessor(
             HostFunction((receiver, _) => get(receiver), 0),
             set is null ? null : HostFunction((receiver, args) =>
             {
                 set(receiver, Arg(args, 0));
                 return JsValue.Undefined;
-            }, 1)));
+            }, 1), configurable: configurable));
 
     private JsValue HostFunction(Func<JsValue, JsValue[], JsValue> call, int arity) =>
         JsValue.From(new JsFunction((receiver, args) =>

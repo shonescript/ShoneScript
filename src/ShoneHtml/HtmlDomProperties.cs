@@ -8,6 +8,7 @@ namespace ShoneHtml;
 internal sealed partial class HtmlScriptHost
 {
     private readonly ConditionalWeakTable<IElement, ElementProperties> _properties = new();
+    private readonly ConditionalWeakTable<IElement, ScrollPosition> _elementScroll = new();
     private string _readyState = "loading";
 
     private JsObject NewObject() => new() { Prototype = _nodePrototype.Prototype };
@@ -167,6 +168,16 @@ internal sealed partial class HtmlScriptHost
             var matches = Document(e).QuerySelectorAll(Arg(a, 0).ToJsString()).ToArray();
             return NodeList(() => matches);
         });
+        Method(_documentPrototype, "elementFromPoint", 2, (e, a) => Document(e) == _page.Document
+            ? Wrap(_page.ElementsFromPoint(Arg(a, 0).ToNumber(), Arg(a, 1).ToNumber()).FirstOrDefault()) : JsValue.Null);
+        Method(_documentPrototype, "elementsFromPoint", 2, (e, a) =>
+        {
+            var elements = Document(e) == _page.Document
+                ? _page.ElementsFromPoint(Arg(a, 0).ToNumber(), Arg(a, 1).ToNumber()) : Array.Empty<IElement>();
+            var result = NewArray();
+            foreach (var element in elements) result.Add(Wrap(element));
+            return JsValue.From(result);
+        });
         Method(_documentPrototype, "createDocumentFragment", 0, (e, _) => Wrap(AccountNode(Document(e).CreateDocumentFragment())));
         Method(_documentPrototype, "createElementNS", 2, (e, a) => WrapCreatedElement(AccountNode(CreateNamespacedElement(Document(e), NamespaceUri(Arg(a, 0)), Arg(a, 1).ToJsString()))));
         BindFormProperties();
@@ -191,11 +202,11 @@ internal sealed partial class HtmlScriptHost
         Accessor(target, "scrollLeft", e => JsValue.From(metrics(e).ScrollX), (e, value) =>
         {
             var current = metrics(e); set(e, value.ToNumber(), current.ScrollY);
-        });
+        }, configurable: true);
         Accessor(target, "scrollTop", e => JsValue.From(metrics(e).ScrollY), (e, value) =>
         {
             var current = metrics(e); set(e, current.ScrollX, value.ToNumber());
-        });
+        }, configurable: true);
         Accessor(target, "scrollWidth", e => JsValue.From(metrics(e).EffectiveContentWidth));
         Accessor(target, "scrollHeight", e => JsValue.From(metrics(e).EffectiveContentHeight));
         Accessor(target, "clientWidth", e => JsValue.From(metrics(e).Width));
@@ -206,11 +217,17 @@ internal sealed partial class HtmlScriptHost
     {
         if (element.Owner != _page.Document) return default;
         var metrics = _page.GetLayoutMetrics();
-        if (element.LocalName is "html" or "body") return metrics;
+        if (element.LocalName is "html" or "body")
+        {
+            if (_page.Browser is not null || _page.ScrollSurface is not null) return metrics;
+            var position = _elementScroll.GetOrCreateValue(element);
+            return metrics with { ScrollX = position.X, ScrollY = position.Y };
+        }
         var rect = _page.GetBoundingClientRect(element);
         if (_page.NestedMetrics?.Invoke(element) is { } nested) return nested;
         var scrollWidth = Math.Max(rect.Width, _page.UsedLayout?.GetBox(element)?.ScrollWidth ?? 0);
-        return metrics with { Width = rect.Width, Height = rect.Height, ContentWidth = scrollWidth, ContentHeight = rect.Height, ScrollX = 0, ScrollY = 0 };
+        var offset = _elementScroll.GetOrCreateValue(element);
+        return metrics with { Width = rect.Width, Height = rect.Height, ContentWidth = scrollWidth, ContentHeight = rect.Height, ScrollX = offset.X, ScrollY = offset.Y };
     }
 
     private void SetPageScroll(double x, double y)
@@ -226,6 +243,9 @@ internal sealed partial class HtmlScriptHost
         if (element.Owner != _page.Document || !double.IsFinite(x) || !double.IsFinite(y)) return;
         if (element.LocalName is "html" or "body") SetPageScroll(x, y);
         else _page.ScrollNested?.Invoke(element, x, y);
+        var position = _elementScroll.GetOrCreateValue(element);
+        position.X = Math.Max(0, x);
+        position.Y = Math.Max(0, y);
     }
 
     private void BindFormProperties()
@@ -341,6 +361,7 @@ internal sealed partial class HtmlScriptHost
     }
 
     private sealed record ElementProperties(JsObject Classes, JsObject Dataset, JsObject Style);
+    private sealed class ScrollPosition { public double X; public double Y; }
 
     private sealed class DatasetObject(HtmlScriptHost host, IElement element) : JsObject, ILiveScriptObject
     {

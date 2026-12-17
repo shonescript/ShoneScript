@@ -21,7 +21,7 @@ internal sealed class JsArguments : JsObject
                 PropertyDescriptor.Data(args[i], writable: true, enumerable: true, configurable: true));
         }
         base.DefineOwnProperty("length", PropertyDescriptor.Data(JsValue.From((double)args.Length), writable: true, configurable: true));
-        base.DefineOwnProperty(JsSymbol.IteratorKey, PropertyDescriptor.Data(iterator, writable: true, configurable: true));
+        base.DefineOwnProperty(new JsPropertyKey(JsSymbol.Iterator), PropertyDescriptor.Data(iterator, writable: true, configurable: true));
         if (mappedCallee is null)
         {
             var restricted = JsValue.From(new JsFunction(_ => throw JsException.TypeError("Cannot access arguments.callee")));

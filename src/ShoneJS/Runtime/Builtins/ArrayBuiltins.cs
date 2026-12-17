@@ -10,6 +10,7 @@ namespace ShoneJs.Runtime.Builtins;
 public static class ArrayBuiltins
 {
     private const long MaxSafeLength = 9_007_199_254_740_991;
+    private const int MaxMaterializedLength = 1_000_000;
 
     [ThreadStatic]
     private static HashSet<JsObject>? _joining;
@@ -32,14 +33,19 @@ public static class ArrayBuiltins
             constructor.DefineOwnProperty("prototype", PropertyDescriptor.Data(JsValue.From(Prototype)));
             Prototype.DefineOwnProperty("constructor", PropertyDescriptor.Data(JsValue.From(constructor), writable: true, configurable: true));
             DefineMethod(constructor, "isArray", 1, (_, args) => JsValue.From(ProxyBuiltins.IsArray(Argument(args, 0).Data as JsObject)));
+            constructor.DefineOwnProperty(new JsPropertyKey(JsSymbol.Species), PropertyDescriptor.Accessor(
+                JsValue.From(new JsFunction((receiver, _) => receiver)), configurable: true));
+            DefineMethod(constructor, "of", 0, ArrayOf);
             DefineMethod(constructor, "fromAsync", 1, (_, _) => JsValue.From(new JsArray()));
 
             DefineArrayMethod("concat", 1, Concat);
             DefineArrayMethod("at", 1, At);
             DefineArrayMethod("every", 1, (obj, args) => Iterate(obj, args, Iteration.Every));
             DefineArrayMethod("filter", 1, (obj, args) => Iterate(obj, args, Iteration.Filter));
-            DefineArrayMethod("flat", 1, (obj, _) => JsValue.From(new JsArray()));
-            DefineArrayMethod("flatMap", 1, (obj, _) => JsValue.From(new JsArray()));
+            DefineArrayMethod("fill", 1, Fill);
+            DefineArrayMethod("flat", 0, Flat);
+            DefineArrayMethod("flatMap", 1, FlatMap);
+            DefineArrayMethod("sort", 1, (obj, args) => Sort(obj, args, copy: false));
             DefineArrayMethod("find", 1, (obj, args) => Iterate(obj, args, Iteration.Find));
             DefineArrayMethod("findIndex", 1, (obj, args) => Iterate(obj, args, Iteration.FindIndex));
             DefineArrayMethod("findLast", 1, (obj, args) => Iterate(obj, args, Iteration.FindLast));
@@ -60,7 +66,7 @@ public static class ArrayBuiltins
             DefineArrayMethod("some", 1, (obj, args) => Iterate(obj, args, Iteration.Some));
             DefineArrayMethod("splice", 2, Splice);
             DefineArrayMethod("toReversed", 0, ToReversed);
-            DefineArrayMethod("toSorted", 1, ToSorted);
+            DefineArrayMethod("toSorted", 1, (obj, args) => Sort(obj, args, copy: true));
             DefineArrayMethod("toSpliced", 2, ToSpliced);
             DefineArrayMethod("with", 2, With);
             DefineMethod(Prototype, "toString", 0, ToString);
@@ -94,6 +100,22 @@ public static class ArrayBuiltins
             return JsValue.From(result);
         }
 
+        private JsValue ArrayOf(JsValue receiver, JsValue[] args)
+        {
+            CheckMaterializedLength(args.Length);
+            var result = receiver.Data is JsFunction constructor && constructor.IsConstructor
+                ? constructor.Construct([Number(args.Length)]).ObjectValue
+                    ?? throw JsException.TypeError("Array.of constructor must return an object")
+                : NewArray();
+            for (var index = 0; index < args.Length; index++)
+            {
+                Interpreter.ChargeNativeWork();
+                CreateElement(result, Key(index), args[index]);
+            }
+            SetLength(result, args.Length);
+            return JsValue.From(result);
+        }
+
         private JsArray NewArray(long length = 0)
         {
             var result = new JsArray { Prototype = Prototype };
@@ -102,18 +124,17 @@ public static class ArrayBuiltins
             return result;
         }
 
-        // Result-producing methods share this constructor check until Symbol.species is modeled.
-        private JsArray NewResultArray(JsObject source, long length = 0)
+        private JsObject NewResultArray(JsObject source, long length = 0)
         {
-            // Symbol.species is unavailable in the current property model. Still perform
-            // the constructor lookup and reject a defined primitive constructor.
-            if (ProxyBuiltins.IsArray(source))
-            {
-                var constructor = source.Get("constructor");
-                if (constructor.Type != JsType.Undefined && constructor.Data is not JsObject)
-                    throw JsException.TypeError("Invalid array constructor");
-            }
-            return NewArray(length);
+            if (!ProxyBuiltins.IsArray(source)) return NewArray(length);
+            var constructor = source.Get("constructor");
+            if (constructor.Type == JsType.Undefined) return NewArray(length);
+            if (constructor.ObjectValue is not { } obj) throw JsException.TypeError("Invalid array constructor");
+            var species = obj.Get(new JsPropertyKey(JsSymbol.Species));
+            if (AbstractOperations.IsNullish(species)) return NewArray(length);
+            if (species.Data is not JsFunction { IsConstructor: true } factory)
+                throw JsException.TypeError("Array species must be a constructor");
+            return factory.Construct([Number(length)]).ObjectValue!;
         }
 
         private JsObject ToObject(JsValue value)
@@ -148,8 +169,8 @@ public static class ArrayBuiltins
             long next = 0;
             void Append(JsValue item)
             {
-                // Symbol.isConcatSpreadable is unavailable in the current property model.
-                if (item.Data is JsObject candidate && ProxyBuiltins.IsArray(candidate))
+                var spread = item.ObjectValue?.Get(new JsPropertyKey(JsSymbol.IsConcatSpreadable)) ?? JsValue.Undefined;
+                if (item.Data is JsObject candidate && (spread.Type == JsType.Undefined ? ProxyBuiltins.IsArray(candidate) : spread.ToBoolean()))
                 {
                     var length = LengthOf(candidate);
                     CheckSafeLength(next + length);
@@ -195,6 +216,138 @@ public static class ArrayBuiltins
             return JsValue.From(result);
         }
 
+        private static JsValue Fill(JsObject obj, JsValue[] args)
+        {
+            var length = LengthOf(obj);
+            var value = Argument(args, 0);
+            var start = RelativeIndex(Argument(args, 1), length);
+            var end = Argument(args, 2).Type == JsType.Undefined ? length : RelativeIndex(args[2], length);
+            CheckMaterializedLength(end - start);
+            for (var index = start; index < end; index++)
+            {
+                Interpreter.ChargeNativeWork();
+                SetProperty(obj, Key(index), value);
+            }
+            return JsValue.From(obj);
+        }
+
+        private JsValue Flat(JsObject obj, JsValue[] args)
+        {
+            var depthValue = Argument(args, 0);
+            var depth = depthValue.Type == JsType.Undefined ? 1d : ToInteger(depthValue);
+            if (depth < 0) depth = 0;
+            var result = NewResultArray(obj);
+            long target = 0;
+            FlattenInto(obj, result, ref target, depth, 0);
+            return JsValue.From(result);
+        }
+
+        private JsValue FlatMap(JsObject obj, JsValue[] args)
+        {
+            var callback = RequireCallback(args);
+            var thisArg = Argument(args, 1);
+            var length = LengthOf(obj);
+            var result = NewResultArray(obj);
+            long target = 0;
+            for (long index = 0; index < length; index++)
+            {
+                Interpreter.ChargeNativeWork();
+                var key = Key(index);
+                if (!obj.HasProperty(key)) continue;
+                var mapped = callback.Call(thisArg, [obj.Get(key), Number(index), JsValue.From(obj)]);
+                if (mapped.Data is JsObject nested && ProxyBuiltins.IsArray(nested))
+                    FlattenInto(nested, result, ref target, 0, 0);
+                else
+                    AppendFlat(result, ref target, mapped);
+            }
+            return JsValue.From(result);
+        }
+
+        private static void FlattenInto(JsObject source, JsObject result, ref long target, double depth, int nesting)
+        {
+            if (nesting > 512 || !System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack())
+                throw JsException.RangeError("Array flatten nesting limit exceeded");
+            var length = LengthOf(source);
+            for (long index = 0; index < length; index++)
+            {
+                Interpreter.ChargeNativeWork();
+                var key = Key(index);
+                if (!source.HasProperty(key)) continue;
+                var value = source.Get(key);
+                if (depth > 0 && value.Data is JsObject nested && ProxyBuiltins.IsArray(nested))
+                    FlattenInto(nested, result, ref target, depth == double.PositiveInfinity ? depth : depth - 1, nesting + 1);
+                else
+                    AppendFlat(result, ref target, value);
+            }
+        }
+
+        private static void AppendFlat(JsObject result, ref long target, JsValue value)
+        {
+            CheckSafeLength(target + 1);
+            CheckMaterializedLength(target + 1);
+            CreateElement(result, Key(target++), value);
+        }
+
+        private JsValue Sort(JsObject obj, JsValue[] args, bool copy)
+        {
+            var comparator = Argument(args, 0);
+            if (comparator.Type != JsType.Undefined && comparator.Data is not JsFunction)
+                throw JsException.TypeError("Comparator must be callable");
+            var length = LengthOf(obj);
+            Interpreter.ChargeNativeWork(length);
+            CheckMaterializedLength(length);
+            var values = new List<JsValue>((int)Math.Min(length, 4096));
+            for (long index = 0; index < length; index++)
+            {
+                Interpreter.ChargeNativeWork(0);
+                var key = Key(index);
+                // toSorted reads holes as undefined; sort moves holes behind explicit undefined.
+                if (copy || obj.HasProperty(key)) values.Add(obj.Get(key));
+            }
+            var sorted = StableSort(values.ToArray(), comparator.Data as JsFunction);
+            var result = copy ? NewArray(length) : obj;
+            for (var index = 0; index < length; index++)
+            {
+                Interpreter.ChargeNativeWork();
+                if (copy) CreateElement(result, Key(index), sorted[index]);
+                else if (index < sorted.Length) SetProperty(result, Key(index), sorted[index]);
+                else DeleteProperty(result, Key(index));
+            }
+            return JsValue.From(result);
+        }
+
+        // Merge from the left on ties. Unlike Array.Sort, this does not wrap JS exceptions
+        // or cancellation from user comparators in InvalidOperationException.
+        private static JsValue[] StableSort(JsValue[] source, JsFunction? compare)
+        {
+            if (source.Length < 2) return source;
+            var target = new JsValue[source.Length];
+            int Compare(JsValue left, JsValue right)
+            {
+                Interpreter.ChargeNativeWork();
+                if (left.Type == JsType.Undefined) return right.Type == JsType.Undefined ? 0 : 1;
+                if (right.Type == JsType.Undefined) return -1;
+                if (compare is null) return string.CompareOrdinal(ToStringValue(left), ToStringValue(right));
+                var number = AbstractOperations.ToPrimitive(compare.Call(JsValue.Undefined, [left, right])).ToNumber();
+                return number < 0 ? -1 : number > 0 ? 1 : 0;
+            }
+            for (var width = 1; width < source.Length; width *= 2)
+            {
+                for (var start = 0; start < source.Length; start += width * 2)
+                {
+                    var middle = Math.Min(start + width, source.Length);
+                    var end = Math.Min(start + width * 2, source.Length);
+                    var left = start;
+                    var right = middle;
+                    for (var output = start; output < end; output++)
+                        target[output] = right >= end || left < middle && Compare(source[left], source[right]) <= 0
+                            ? source[left++] : source[right++];
+                }
+                (source, target) = (target, source);
+            }
+            return source;
+        }
+
         private JsValue ToReversed(JsObject obj, JsValue[] _)
         {
             var length = LengthOf(obj);
@@ -202,48 +355,6 @@ public static class ArrayBuiltins
             var result = NewArray(length);
             for (long index = 0; index < length; index++)
                 CreateElement(result, Key(index), obj.Get(Key(length - index - 1)));
-            return JsValue.From(result);
-        }
-
-        private JsValue ToSorted(JsObject obj, JsValue[] args)
-        {
-            var length = LengthOf(obj);
-            var comparator = Argument(args, 0);
-            if (comparator.Type != JsType.Undefined && comparator.Data is not JsFunction)
-                throw JsException.TypeError("Comparator must be callable");
-
-            Interpreter.ChargeNativeWork(length);
-            var values = new List<JsValue>((int)Math.Min(length, 4096));
-            for (long index = 0; index < length; index++)
-            {
-                Interpreter.ChargeNativeWork(0);
-                values.Add(obj.Get(Key(index)));
-            }
-            var decorated = values.Select((value, index) => (Value: value, Index: index, Text: (string?)null)).ToArray();
-            if (comparator.Type == JsType.Undefined)
-            {
-                for (var index = 0; index < decorated.Length; index++)
-                    decorated[index].Text = AbstractOperations.IsNullish(decorated[index].Value) ? null : ToStringValue(decorated[index].Value);
-            }
-            Array.Sort(decorated, (left, right) =>
-            {
-                var leftNull = AbstractOperations.IsNullish(left.Value);
-                var rightNull = AbstractOperations.IsNullish(right.Value);
-                int order;
-                if (leftNull || rightNull)
-                    order = leftNull == rightNull ? 0 : leftNull ? 1 : -1;
-                else if (comparator.Data is JsFunction compare)
-                {
-                    var number = compare.Call(JsValue.Undefined, [left.Value, right.Value]).ToNumber();
-                    order = double.IsNaN(number) || number == 0 ? 0 : number < 0 ? -1 : 1;
-                }
-                else
-                    order = string.CompareOrdinal(left.Text, right.Text);
-                return order != 0 ? order : left.Index.CompareTo(right.Index);
-            });
-            var result = NewArray(length);
-            for (var index = 0; index < decorated.Length; index++)
-                CreateElement(result, Key(index), decorated[index].Value);
             return JsValue.From(result);
         }
 
@@ -597,7 +708,7 @@ public static class ArrayBuiltins
         return accumulator;
     }
 
-    private static void CopyPresent(JsObject source, long start, long end, JsArray target)
+    private static void CopyPresent(JsObject source, long start, long end, JsObject target)
     {
         for (var index = start; index < end; index++)
         {
@@ -637,6 +748,12 @@ public static class ArrayBuiltins
 
     private static string ToStringValue(JsValue value) => AbstractOperations.ToPrimitive(value, preferString: true).ToJsString();
 
+    private static void CheckMaterializedLength(long length)
+    {
+        if (length > MaxMaterializedLength)
+            throw JsException.RangeError("Array operation exceeds the maximum materialized length");
+    }
+
     private static void CheckSafeLength(long length)
     {
         if (length > MaxSafeLength)
@@ -657,7 +774,7 @@ public static class ArrayBuiltins
             throw JsException.TypeError($"Cannot delete property '{key}'");
     }
 
-    private static void CreateElement(JsArray array, string key, JsValue value)
+    private static void CreateElement(JsObject array, string key, JsValue value)
     {
         if (!array.DefineOwnProperty(key, PropertyDescriptor.Data(value, writable: true, enumerable: true, configurable: true)))
             throw JsException.TypeError($"Cannot define array element '{key}'");

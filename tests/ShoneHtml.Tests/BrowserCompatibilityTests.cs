@@ -30,6 +30,57 @@ public sealed class BrowserCompatibilityTests
     [Theory]
     [InlineData(JsEngineEnum.ShoneJs)]
     [InlineData(JsEngineEnum.ClearScriptV8)]
+    public void DomHitTestingAndReportedCompatibilityApisWork(JsEngineEnum engine)
+    {
+        var errors = new List<HtmlScriptError>();
+        using var page = HtmlPage.Parse("""
+            <div id="back"></div><div id="front"></div><div id="ignored" style="pointer-events:none"></div><div id="scroll"></div>
+            <script>
+              const back = document.getElementById('back'), front = document.getElementById('front');
+              const target = document.getElementById('scroll');
+              target.scrollLeft = 17;
+              target.scrollTop = 21;
+              const exception = new DOMException('bad state', 'InvalidStateError');
+              const ignored = document.getElementById('ignored');
+              const otherDocument = document.implementation.createHTMLDocument('other');
+              const audio = new Audio('/tone.ogg');
+              document.title = [document.elementFromPoint(15, 15) === front,
+                document.elementsFromPoint(15, 15)[0] === front,
+                document.elementsFromPoint(15, 15).indexOf(back) >= 0,
+                document.elementsFromPoint(15, 15).indexOf(ignored) < 0,
+                document.elementFromPoint(150, 150) === null,
+                otherDocument.elementFromPoint(15, 15) === null && otherDocument.elementsFromPoint(15, 15).length === 0,
+                exception.name, exception.message, exception instanceof Error,
+                exception instanceof DOMException, exception.code,
+                audio instanceof HTMLAudioElement, audio.src,
+                typeof PluginArray === 'function', navigator.plugins instanceof PluginArray, navigator.plugins.length,
+                navigator.plugins.item(0) === null, target.scrollLeft,
+                Object.getOwnPropertyDescriptor(Element.prototype, 'scrollLeft').configurable,
+                target.scrollTop,
+                Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop').configurable].join('|');
+            </script>
+            """, new()
+        {
+            ScriptEngine = engine,
+            OnScriptError = errors.Add,
+            GetLayoutMetrics = () => new(100, 100),
+            GetBoundingClientRect = element => element.Id switch
+            {
+                "back" => new HtmlDomRect(0, 0, 40, 40),
+                "front" => new HtmlDomRect(10, 10, 20, 20),
+                "ignored" => new HtmlDomRect(10, 10, 20, 20),
+                "scroll" => new HtmlDomRect(50, 50, 20, 20),
+                _ => null
+            }
+        });
+
+        Assert.Empty(errors);
+        Assert.Equal("true|true|true|true|true|true|InvalidStateError|bad state|true|true|11|true|/tone.ogg|true|true|0|true|17|true|21|true".Split('|'), page.Title.Split('|'));
+    }
+
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
     public void ErrorEventPreservesPayloadAndDispatchSemantics(JsEngineEnum engine)
     {
         var errors = new List<HtmlScriptError>();

@@ -72,8 +72,6 @@ public class ObjectBuiltinTests
     [InlineData("Object.defineProperty({}, 'x', {writable: true, get: undefined})")]
     [InlineData("Object.defineProperty(Object.freeze({}), 'new', {})")]
     [InlineData("Reflect.get('a', 0)")]
-    [InlineData("Reflect.set({}, Symbol('x'), 1)")]
-    [InlineData("Reflect.get({}, {toString: function() { return Symbol('x'); }})")]
     [InlineData("Object.setPrototypeOf(Object.prototype, {})")]
     public void RejectsInvalidArgumentsWithTypeError(string script) =>
         Assert.Equal("TypeError", Assert.Throws<JsException>(() => new JsEngine().Evaluate(script)).ErrorName);

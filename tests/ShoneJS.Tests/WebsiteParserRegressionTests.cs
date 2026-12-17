@@ -43,6 +43,19 @@ public sealed class WebsiteParserRegressionTests
         Assert.Throws<JsSyntaxException>(() => new Parser(new Lexer(source)).Parse());
 
     [Theory]
+    [InlineData("const stream = async function*() { yield* source; };")]
+    [InlineData("async function* stream() { yield* source; }")]
+    public void ParsesAsyncGeneratorYieldExpressions(string source) =>
+        Assert.NotEmpty(new Parser(new Lexer(source)).Parse());
+
+    [Theory]
+    [InlineData("debugger;")]
+    [InlineData("function f() { debugger; }")]
+    [InlineData("if (enabled) debugger")]
+    public void ParsesDebuggerStatements(string source) =>
+        Assert.NotEmpty(new Parser(new Lexer(source)).Parse());
+
+    [Theory]
     [InlineData("let x=class X{};")]
     [InlineData("let x=class{};")]
     public void ParsesClassExpressions(string source) =>

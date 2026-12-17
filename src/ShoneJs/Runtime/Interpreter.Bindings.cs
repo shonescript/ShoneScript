@@ -70,11 +70,11 @@ public sealed partial class Interpreter
             case ObjectBindingPattern obj:
             {
                 var source = BindingObject(value);
-                HashSet<string>? excluded = obj.Rest is null ? null : new(StringComparer.Ordinal);
+                HashSet<JsPropertyKey>? excluded = obj.Rest is null ? null : [];
                 foreach (var property in obj.Properties)
                 {
                     ConsumeStep();
-                    var key = !property.Computed && property.Key is IdentifierExpr name ? name.Name
+                    var key = !property.Computed && property.Key is IdentifierExpr name ? new JsPropertyKey(name.Name)
                         : Builtins.ObjectBuiltins.ToPropertyKey(async ? await EvalAsync(property.Key) : Eval(property.Key));
                     excluded?.Add(key);
                     await BindPattern(property.Value, source.Get(key), writeVar, async);
@@ -82,7 +82,7 @@ public sealed partial class Interpreter
                 if (obj.Rest is not null)
                 {
                     var rest = new JsObject { Prototype = _objectPrototype };
-                    foreach (var key in source.OwnPropertyKeys())
+                    foreach (var key in source.OwnPropertyKeysIncludingSymbols())
                     {
                         ConsumeStep();
                         if (excluded!.Contains(key) || source.GetOwnProperty(key)?.Enumerable != true) continue;
@@ -144,7 +144,6 @@ public sealed partial class Interpreter
             foreach (var key in obj.OwnPropertyKeys())
             {
                 ConsumeStep();
-                if (key == JsSymbol.IteratorKey) continue;
                 if (!visited.Contains(key) && obj.GetOwnProperty(key) is { } descriptor)
                 {
                     visited.Add(key);

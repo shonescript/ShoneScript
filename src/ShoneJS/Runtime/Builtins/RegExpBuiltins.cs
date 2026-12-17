@@ -10,9 +10,9 @@ namespace ShoneJs.Runtime.Builtins;
 
 internal sealed class RegExpBuiltins
 {
-    private const int MaximumPattern = 4_096, MaximumInput = 262_144, MaximumOutput = 1_048_576;
+    private const int MaximumPattern = 131_072, MaximumInput = 262_144, MaximumOutput = 1_048_576;
     private const int MaximumMatches = 32_768, MaximumCaptures = 128;
-    private const string SupportedFlags = "gimsuydv";
+    private const string SupportedFlags = "dgimsuvy";
     private const string LineTerminators = @"\r\n\u2028\u2029";
     private const string WhiteSpace = @"\x09-\x0D\x20\xA0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF";
     // The UTF-16 complement of WhiteSpace can be unioned inside either kind of character class.
@@ -27,8 +27,9 @@ internal sealed class RegExpBuiltins
         internal bool Sticky => Flags.Contains('y');
     }
 
-    private sealed class Instance : JsObject
+    internal sealed class Instance : JsObject
     {
+        public override string HostObjectTag => "RegExp";
         internal readonly Definition Definition;
         internal Instance(Definition definition, JsObject prototype)
         {
@@ -39,6 +40,11 @@ internal sealed class RegExpBuiltins
     }
 
     internal static bool IsRegExpInstance(JsValue value) => value.Data is Instance;
+    internal static JsObject CloneInstance(JsObject source)
+    {
+        var instance = (Instance)source;
+        return new Instance(instance.Definition, instance.Prototype!);
+    }
 
     private readonly JsObject _prototype;
     private readonly JsArray _arrayPrototype;
@@ -63,7 +69,7 @@ internal sealed class RegExpBuiltins
         {
             var regex = Require(receiver);
             var input = Text(At(args, 0));
-            return ExecResult(Find(regex, input, new ScanBudget(input)), input, regex.Definition.Names);
+            return ExecResult(Find(regex, input, new ScanBudget(input)), input, regex.Definition.Names, regex.Definition.Flags.Contains('d'));
         });
         AddMethod("test", 1, (receiver, args) =>
         {
@@ -141,7 +147,7 @@ internal sealed class RegExpBuiltins
     }
 
     private static readonly (string Name, char Flag)[] FlagProperties =
-        [("global", 'g'), ("ignoreCase", 'i'), ("multiline", 'm'), ("dotAll", 's'), ("sticky", 'y')];
+        [("hasIndices", 'd'), ("global", 'g'), ("ignoreCase", 'i'), ("multiline", 'm'), ("dotAll", 's'), ("unicode", 'u'), ("unicodeSets", 'v'), ("sticky", 'y')];
 
     private JsFunction AddMethod(string name, int arity, Func<JsValue, JsValue[], JsValue> implementation)
     {
@@ -171,16 +177,10 @@ internal sealed class RegExpBuiltins
     internal static Definition Compile(string pattern, string flags)
     {
         if (pattern.Length > MaximumPattern) throw Invalid("pattern length limit exceeded");
-        if (flags.Length > SupportedFlags.Length || flags.Any(flag => !SupportedFlags.Contains(flag)) || flags.Distinct().Count() != flags.Length)
-            throw Invalid("invalid or unsupported flags (supported flags: gimsy)");
-        // Preserve the engine's historical contract for plain /x/u while allowing
-        // the Unicode-property syntax used by modern feature probes.
-        if (flags.Contains('u') && !pattern.Contains(@"\p{", StringComparison.Ordinal) && !pattern.Contains(@"\P{", StringComparison.Ordinal))
-            throw Invalid("invalid or unsupported flags (supported flags: gimsy)");
-        var captureCount = CountCaptures(pattern, out var hasNamedCapture, out var unsafeRepeatedCapture);
+        if (flags.Length > SupportedFlags.Length || flags.Any(flag => !SupportedFlags.Contains(flag)) || flags.Distinct().Count() != flags.Length || flags.Contains('u') && flags.Contains('v'))
+            throw Invalid("invalid or unsupported flags (supported flags: dgimsuvy)");
+        var captureCount = CountCaptures(pattern, out var hasNamedCapture);
         var hasNumericReference = Regex.IsMatch(pattern, @"(?<!\\)(?:\\\\)*\\[1-9]");
-        if (hasNumericReference && (hasNamedCapture || unsafeRepeatedCapture))
-            throw Invalid("numeric references with named or nested repeated captures are not supported");
         if ((flags.Contains('u') || flags.Contains('v')) && HasInvalidUnicodeDecimalEscape(pattern, captureCount))
             throw Invalid("invalid decimal escape in Unicode pattern");
         var canonical = new string(SupportedFlags.Where(flags.Contains).ToArray());
@@ -188,14 +188,14 @@ internal sealed class RegExpBuiltins
         if (flags.Contains('i')) options |= RegexOptions.IgnoreCase;
         try
         {
-            var names = hasNamedCapture ? new Dictionary<string, int>(StringComparer.Ordinal) : null;
+            var names = hasNamedCapture ? CollectNamedCaptures(pattern) : null;
             var translated = Translate(pattern, flags, captureCount, names);
             if (flags.Contains('y')) translated = $@"\G(?:{translated})";
             return new Definition(pattern, canonical, new Regex(translated, options, MatchTimeout)) { Names = names };
         }
         catch (Exception error) when (error is RegexParseException or ArgumentException)
         {
-            if (hasNumericReference || hasNamedCapture || !IsModernSyntax(pattern, flags)) throw Invalid("invalid regular expression pattern");
+            if (hasNumericReference || hasNamedCapture || flags.Contains('d') || !IsModernSyntax(pattern, flags)) throw Invalid("invalid regular expression pattern");
             // Keep syntax feature detection compatible even when a newer RegExp
             // construct (notably v-set subtraction) has no safe .NET equivalent.
             return new Definition(pattern, canonical, new Regex("(?!)", options, MatchTimeout));
@@ -205,38 +205,50 @@ internal sealed class RegExpBuiltins
     private static ArgumentException Invalid(string message) => new($"RegExp: {message}");
 
     private static bool IsModernSyntax(string pattern, string flags) =>
-        flags.Contains('d') || flags.Contains('v') || pattern.Contains(@"\p{", StringComparison.Ordinal) ||
+        flags.Contains('v') || pattern.Contains(@"\p{", StringComparison.Ordinal) ||
         pattern.Contains(@"\P{", StringComparison.Ordinal) || pattern.Contains("(?<", StringComparison.Ordinal);
 
-    private static int CountCaptures(string pattern, out bool hasNamedCapture, out bool unsafeRepeatedCapture)
+    private static Dictionary<string, int>? CollectNamedCaptures(string pattern)
     {
-        var captures = 0;
-        hasNamedCapture = false;
-        unsafeRepeatedCapture = false;
+        var names = new Dictionary<string, int>(StringComparer.Ordinal);
+        var capture = 0;
         var inClass = false;
-        var groups = new Stack<(int Captures, bool Capturing, int Start)>();
         for (var i = 0; i < pattern.Length; i++)
         {
             if (pattern[i] == '\\') { i++; continue; }
             if (pattern[i] == '[') inClass = true;
-            if (pattern[i] == ']') inClass = false;
-            if (inClass) continue;
-            if (pattern[i] == '(')
+            else if (pattern[i] == ']') inClass = false;
+            else if (!inClass && pattern[i] == '(')
             {
-                var named = i + 3 < pattern.Length && pattern[i + 1] == '?' && pattern[i + 2] == '<' && pattern[i + 3] is not ('=' or '!');
-                var capturing = i + 1 == pattern.Length || pattern[i + 1] != '?' || named;
-                hasNamedCapture |= named;
-                groups.Push((captures, capturing, i));
-                if (capturing && ++captures > MaximumCaptures) throw Invalid("capture count limit exceeded");
+                var named = i + 3 < pattern.Length && pattern.AsSpan(i).StartsWith("(?<", StringComparison.Ordinal) && pattern[i + 3] is not ('=' or '!');
+                if (named)
+                {
+                    var end = pattern.IndexOf('>', i + 3);
+                    if (end < 0) throw Invalid("invalid capture name");
+                    if (!names.TryAdd(pattern[(i + 3)..end], ++capture)) throw Invalid("invalid or duplicate capture name");
+                    i = end;
+                }
+                else if (i + 1 >= pattern.Length || pattern[i + 1] != '?') capture++;
             }
-            else if (pattern[i] == ')' && groups.TryPop(out var group) && i + 1 < pattern.Length && pattern[i + 1] is '*' or '+' or '{')
-            {
-                var nestedCaptures = captures - group.Captures - (group.Capturing ? 1 : 0);
-                // .NET retains captures from previous repetitions. Reject the combinations
-                // where that would make a JavaScript reference observe a stale capture.
-                var hasReference = Regex.IsMatch(pattern[group.Start..i], @"(?<!\\)(?:\\\\)*\\[1-9]");
-                unsafeRepeatedCapture |= nestedCaptures > 0 || group.Capturing && hasReference;
-            }
+        }
+        return names.Count == 0 ? null : names;
+    }
+
+    private static int CountCaptures(string pattern, out bool hasNamedCapture)
+    {
+        var captures = 0;
+        hasNamedCapture = false;
+        var inClass = false;
+        for (var i = 0; i < pattern.Length; i++)
+        {
+            if (pattern[i] == '\\') { i++; continue; }
+            if (pattern[i] == '[') { inClass = true; continue; }
+            if (pattern[i] == ']') { inClass = false; continue; }
+            if (inClass || pattern[i] != '(') continue;
+            var named = i + 3 < pattern.Length && pattern.AsSpan(i).StartsWith("(?<", StringComparison.Ordinal) && pattern[i + 3] is not ('=' or '!');
+            hasNamedCapture |= named;
+            if (i + 1 == pattern.Length || pattern[i + 1] != '?' || named)
+                if (++captures > MaximumCaptures) throw Invalid("capture count limit exceeded");
         }
         return captures;
     }
@@ -309,7 +321,12 @@ internal sealed class RegExpBuiltins
                         }
                         else translated.Append(escaped);
                         break;
-                    case 'k' when i + 1 < pattern.Length && pattern[i + 1] == '<': throw Invalid("named backreferences are not supported");
+                    case 'k' when i + 1 < pattern.Length && pattern[i + 1] == '<':
+                        var close = pattern.IndexOf('>', i + 2);
+                        if (close < 0 || names is null || !names.TryGetValue(pattern[(i + 2)..close], out var namedReference)) throw Invalid("invalid named backreference");
+                        translated.Append($"(?({namedReference})\\k<{namedReference}>|)");
+                        i = close;
+                        break;
                     case 'p' or 'P': translated.Append('\\').Append(escaped); break;
                     case 'B' when inClass: translated.Append('B'); break;
                     case 'b' or 'B' or 'd' or 'D' or 'w' or 'W' or 'f' or 'n' or 'r' or 't' or 'v': translated.Append('\\').Append(escaped); break;
@@ -320,7 +337,12 @@ internal sealed class RegExpBuiltins
             if (inClass)
             {
                 if (ch == ']') inClass = false;
-                if (ch == '[' || ch == '-' && i + 1 < pattern.Length && pattern[i + 1] == '[') translated.Append('\\');
+                // In non-Unicode JS classes, a dash adjacent to a class escape is
+                // literal. Expanding e.g. \s must not turn it into a .NET range.
+                var afterClassEscape = i >= 2 && pattern[i - 2] == '\\' && pattern[i - 1] is 's' or 'S' or 'd' or 'D' or 'w' or 'W';
+                var beforeClassEscape = i + 2 < pattern.Length && pattern[i + 1] == '\\' && pattern[i + 2] is 's' or 'S' or 'd' or 'D' or 'w' or 'W';
+                if (ch == '[' || ch == '-' && (i + 1 < pattern.Length && pattern[i + 1] == '[' ||
+                    !flags.Contains('u') && !flags.Contains('v') && (afterClassEscape || beforeClassEscape))) translated.Append('\\');
                 translated.Append(ch);
                 continue;
             }
@@ -343,8 +365,10 @@ internal sealed class RegExpBuiltins
                             var end = pattern.IndexOf('>', i + 3);
                             if (end <= i + 3) throw Invalid("invalid capture name");
                             var name = pattern[(i + 3)..end];
-                            if (char.IsDigit(name[0]) || name.Any(c => c is not ('$' or '_') && !char.IsLetterOrDigit(c)) || !names.TryAdd(name, ++captures))
+                            if (char.IsDigit(name[0]) || name.Any(c => c is not ('$' or '_') && !char.IsLetterOrDigit(c)) ||
+                                !names.TryGetValue(name, out var namedCapture) || namedCapture != captures + 1)
                                 throw Invalid("invalid or duplicate capture name");
+                            captures++;
                             i = end;
                         }
                     }
@@ -445,7 +469,7 @@ internal sealed class RegExpBuiltins
         return JsValue.From(groups);
     }
 
-    private JsValue ExecResult(Match? match, string input, Dictionary<string, int>? names)
+    private JsValue ExecResult(Match? match, string input, Dictionary<string, int>? names, bool includeIndices = false)
     {
         if (match is null) return JsValue.Null;
         var result = new JsArray { Prototype = _arrayPrototype };
@@ -460,6 +484,20 @@ internal sealed class RegExpBuiltins
         result.Set("index", JsValue.From((double)match.Index));
         result.Set("input", JsValue.From(input));
         result.Set("groups", NamedGroups(names, i => result.Get(i.ToString(CultureInfo.InvariantCulture))));
+        if (includeIndices)
+        {
+            var indices = new JsArray { Prototype = _arrayPrototype };
+            foreach (Group group in match.Groups)
+            {
+                if (!group.Success) { indices.Add(JsValue.Undefined); continue; }
+                var pair = new JsArray { Prototype = _arrayPrototype };
+                pair.Add(JsValue.From((double)group.Index));
+                pair.Add(JsValue.From((double)(group.Index + group.Length)));
+                indices.Add(JsValue.From(pair));
+            }
+            indices.Set("groups", NamedGroups(names, i => indices.Get(i.ToString(CultureInfo.InvariantCulture))));
+            result.Set("indices", JsValue.From(indices));
+        }
         return JsValue.From(result);
     }
 
@@ -471,11 +509,95 @@ internal sealed class RegExpBuiltins
         var pattern = At(args, 0);
         var regex = pattern.Data as Instance ?? Require(Create(pattern.Type == JsType.Undefined ? "" : Text(pattern), ""));
         var budget = new ScanBudget(input);
-        if (!regex.Definition.Global) return ExecResult(Find(regex, input, budget), input, regex.Definition.Names);
+        if (!regex.Definition.Global) return ExecResult(Find(regex, input, budget), input, regex.Definition.Names, regex.Definition.Flags.Contains('d'));
         var matches = new JsArray { Prototype = _arrayPrototype };
         foreach (var match in AllMatches(regex, input, budget)) matches.Add(JsValue.From(match.Value));
         return matches.Length == 0 ? JsValue.Null : JsValue.From(matches);
     }
+
+    internal JsValue StringSearch(JsValue receiver, JsValue[] args)
+    {
+        var input = ReceiverText(receiver);
+        var value = At(args, 0);
+        var regex = value.Data as Instance ?? Require(Create(value.Type == JsType.Undefined ? "" : Text(value), ""));
+        var previous = regex.Get("lastIndex");
+        if (regex.Definition.Global || regex.Definition.Sticky) regex.Set("lastIndex", JsValue.From(0d), JsValue.From(regex));
+        var match = Find(regex, input, new ScanBudget(input));
+        if (regex.Definition.Global || regex.Definition.Sticky) regex.Set("lastIndex", previous, JsValue.From(regex));
+        return JsValue.From(match is null ? -1d : (double)match.Index);
+    }
+
+    internal JsValue StringSplit(JsValue receiver, JsValue[] args, JsArray arrayPrototype)
+    {
+        var input = ReceiverText(receiver);
+        var regex = Require(At(args, 0));
+        var limitValue = At(args, 1);
+        var numeric = limitValue.Type == JsType.Undefined ? 4_294_967_295d : AbstractOperations.ToPrimitive(limitValue).ToNumber();
+        var limit = double.IsFinite(numeric) ? Math.Truncate(numeric) % 4_294_967_296d : 0;
+        if (limit < 0) limit += 4_294_967_296d;
+        var result = new JsArray { Prototype = arrayPrototype };
+        if (limit == 0) return JsValue.From(result);
+        var budget = new ScanBudget(input);
+        if (input.Length == 0)
+        {
+            budget.BeforeSearch();
+            var emptyMatch = regex.Definition.Regex.Match(input);
+            budget.AfterSearch(emptyMatch.Success ? emptyMatch.Length : input.Length);
+            if (!emptyMatch.Success) result.Add(JsValue.From(""));
+            return JsValue.From(result);
+        }
+        var lastEnd = 0;
+        var position = 0;
+        var count = 0;
+        var captureOutput = 0;
+        while (position <= input.Length)
+        {
+            budget.BeforeSearch();
+            Match match;
+            try { match = regex.Definition.Regex.Match(input, position); }
+            catch (RegexMatchTimeoutException)
+            {
+                Interpreter.ChargeNativeWork(Math.Max(1_024, input.Length));
+                throw JsException.RangeError("RegExp match time limit exceeded");
+            }
+            budget.AfterSearch(match.Success ? match.Index - position + match.Length : input.Length - position);
+            if (!match.Success)
+            {
+                if (regex.Definition.Sticky && position < input.Length)
+                {
+                    position = AdvanceStringIndex(input, position, regex.Definition.Flags.Contains('u') || regex.Definition.Flags.Contains('v'));
+                    continue;
+                }
+                break;
+            }
+            if (match.Length == 0 && match.Index == input.Length) break;
+            var end = match.Index + match.Length;
+            if (end == lastEnd && match.Length == 0)
+            {
+                position = AdvanceStringIndex(input, position, regex.Definition.Flags.Contains('u') || regex.Definition.Flags.Contains('v'));
+                continue;
+            }
+            result.Add(JsValue.From(input[lastEnd..match.Index]));
+            if (result.Length >= limit) return JsValue.From(result);
+            if (++count > 32_768) throw JsException.RangeError("String split result limit exceeded");
+            for (var i = 1; i < match.Groups.Count && result.Length < limit; i++)
+            {
+                captureOutput += match.Groups[i].Length;
+                if (captureOutput > MaximumOutput) throw JsException.RangeError("String split capture output limit exceeded");
+                Interpreter.ChargeNativeWork(match.Groups[i].Length + 1L);
+                result.Add(Capture(match.Groups[i]));
+                if (result.Length >= 32_768) throw JsException.RangeError("String split result limit exceeded");
+            }
+            lastEnd = end;
+            position = end;
+            if (match.Length == 0) position = AdvanceStringIndex(input, position, regex.Definition.Flags.Contains('u') || regex.Definition.Flags.Contains('v'));
+        }
+        if (result.Length < limit) result.Add(JsValue.From(input[lastEnd..]));
+        return JsValue.From(result);
+    }
+
+    private static int AdvanceStringIndex(string input, int index, bool unicode) =>
+        unicode && index + 1 < input.Length && char.IsSurrogatePair(input[index], input[index + 1]) ? index + 2 : index + 1;
 
     internal static JsValue StringReplace(JsValue receiver, JsValue[] args) => Replace(receiver, args, all: false);
 

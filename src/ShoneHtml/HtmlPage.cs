@@ -146,6 +146,7 @@ public sealed partial class HtmlPage : IDisposable
     internal Action<IElement, double, double>? ScrollNested { get; set; }
     internal Func<IElement, HtmlDomRect, HtmlDomRect>? PlaceBox { get; set; }
     internal Action<double, double>? ScrollSurface { get; set; }
+    internal Func<double, double, IReadOnlyList<IElement>?>? HitTestElements { get; set; }
 
     internal void ReportSurfaceMetrics(HtmlLayoutMetrics? metrics)
     {
@@ -172,6 +173,42 @@ public sealed partial class HtmlPage : IDisposable
         var scrollX = FiniteNonNegative(SurfaceMetrics?.ScrollX ?? Browser?.ScrollOffsetX ?? value.ScrollX);
         var scrollY = FiniteNonNegative(SurfaceMetrics?.ScrollY ?? Browser?.ScrollOffset ?? value.ScrollY);
         return new(width, height, contentWidth, contentHeight, scrollX, scrollY);
+    }
+
+    /// <summary>Returns elements painted at a viewport point, front to back.</summary>
+    public IReadOnlyList<IElement> ElementsFromPoint(double x, double y)
+    {
+        var viewport = GetLayoutMetrics();
+        if (!double.IsFinite(x) || !double.IsFinite(y) || x < 0 || y < 0 ||
+            viewport.Width > 0 && x >= viewport.Width || viewport.Height > 0 && y >= viewport.Height) return Array.Empty<IElement>();
+        var hits = new List<IElement>();
+        var painted = HitTestElements?.Invoke(x, y);
+        foreach (var element in painted ?? Document.All.Reverse())
+        {
+            ShoneJs.Runtime.Interpreter.ChargeNativeWork();
+            if (painted is null)
+            {
+                var rect = GetBoundingClientRect(element);
+                if (rect.Width <= 0 || rect.Height <= 0 || x < rect.Left || x >= rect.Right || y < rect.Top || y >= rect.Bottom) continue;
+            }
+            if (IsPointHitEligible(element)) hits.Add(element);
+        }
+        if (viewport.Width > 0 && viewport.Height > 0 && Document.DocumentElement is { } root &&
+            !hits.Contains(root) && IsPointHitEligible(root)) hits.Add(root);
+        return hits;
+    }
+
+    private bool IsPointHitEligible(IElement element)
+    {
+        if (element.Owner != Document || !element.IsConnected()) return false;
+        for (var current = element; current is not null; current = current.ParentElement)
+        {
+            if (current.HasAttribute("hidden")) return false;
+            var style = GetComputedStyle(current);
+            if (style.GetValueOrDefault("display") == "none" || style.GetValueOrDefault("visibility") is "hidden" or "collapse" ||
+                style.GetValueOrDefault("pointer-events") == "none") return false;
+        }
+        return true;
     }
 
     /// <summary>Returns a host rectangle, or conservative CSS-pixel fallback geometry.</summary>

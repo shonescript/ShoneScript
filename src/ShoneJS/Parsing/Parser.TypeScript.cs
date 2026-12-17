@@ -194,6 +194,7 @@ public sealed partial class Parser
                 IsAsync = isAsync,
                 RestParameterIndex = restParameterIndex,
                 ReturnType = returnType,
+                SourceText = SourceFrom(start),
                 Span = new(start, body.Span.End)
             };
         }
@@ -208,6 +209,7 @@ public sealed partial class Parser
                 IsAsync = isAsync,
                 RestParameterIndex = restParameterIndex,
                 ReturnType = returnType,
+                SourceText = SourceFrom(start),
                 Span = new(start, expression.Span.End)
             };
         }

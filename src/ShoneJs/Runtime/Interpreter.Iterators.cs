@@ -14,7 +14,7 @@ public sealed partial class Interpreter
     private void InstallIterators()
     {
         _iteratorPrototype = GetGlobal("Iterator").ObjectValue!.Get("prototype").ObjectValue!;
-        Define(_iteratorPrototype, JsSymbol.IteratorKey, 0, (receiver, _) => receiver);
+        Define(_iteratorPrototype, new JsPropertyKey(JsSymbol.Iterator), 0, (receiver, _) => receiver);
         _generatorPrototype.Prototype = _iteratorPrototype;
         Define(_generatorPrototype, "next", 1, (receiver, args) => RunGuarded(() => ResumeGenerator(receiver, args, ResumeKind.Next)));
         Define(_generatorPrototype, "return", 1, (receiver, args) => RunGuarded(() => ResumeGenerator(receiver, args, ResumeKind.Return)));
@@ -23,9 +23,9 @@ public sealed partial class Interpreter
         Define(_arrayPrototype, "keys", 0, (receiver, _) => ArrayIterator(receiver, "keys"));
         Define(_arrayPrototype, "entries", 0, (receiver, _) => ArrayIterator(receiver, "entries"));
         _arrayValues = _arrayPrototype.Get("values");
-        _arrayPrototype.DefineOwnProperty(JsSymbol.IteratorKey, _arrayPrototype.GetOwnProperty("values")!);
+        _arrayPrototype.DefineOwnProperty(new JsPropertyKey(JsSymbol.Iterator), _arrayPrototype.GetOwnProperty("values")!);
         Define(GetGlobal("Array").ObjectValue!, "from", 1, (_, args) => RunGuarded(() => ArrayFrom(args)));
-        Define(GetGlobal("String").ObjectValue!.Get("prototype").ObjectValue!, JsSymbol.IteratorKey, 0, (receiver, _) =>
+        Define(GetGlobal("String").ObjectValue!.Get("prototype").ObjectValue!, new JsPropertyKey(JsSymbol.Iterator), 0, (receiver, _) =>
         {
             if (AbstractOperations.IsNullish(receiver)) throw JsException.TypeError("Invalid string iterator receiver");
             var text = AbstractOperations.ToPrimitive(receiver, preferString: true).ToJsString();
@@ -39,10 +39,10 @@ public sealed partial class Interpreter
             });
         });
 
-        void Define(JsObject target, string key, int arity, Func<JsValue, JsValue[], JsValue> call)
+        void Define(JsObject target, JsPropertyKey key, int arity, Func<JsValue, JsValue[], JsValue> call)
         {
             var method = new JsFunction(call, arity) { Prototype = _objectPrototype };
-            var name = key == JsSymbol.IteratorKey ? "[Symbol.iterator]" : key;
+            var name = key.IsSymbol ? "[Symbol.iterator]" : key.String!;
             method.DefineOwnProperty("name", PropertyDescriptor.Data(JsValue.From(name), configurable: true));
             target.DefineOwnProperty(key, PropertyDescriptor.Data(JsValue.From(method), writable: true, configurable: true));
         }

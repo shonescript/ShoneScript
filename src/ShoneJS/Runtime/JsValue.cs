@@ -13,10 +13,28 @@ public sealed class JsSymbol(string? description = null)
 {
     public string? Description { get; } = description;
     internal string? RegistryKey { get; init; }
-    internal static readonly JsSymbol Iterator = new("Symbol.iterator");
-    // JsObject uses string storage. Keep the well-known symbol distinct from its description.
-    internal static readonly string IteratorKey = $"\0{Guid.NewGuid():N}";
+    internal static readonly JsSymbol Iterator = new("iterator");
+    internal static readonly JsSymbol AsyncIterator = new("asyncIterator");
+    internal static readonly JsSymbol ToStringTag = new("toStringTag");
+    internal static readonly JsSymbol Species = new("species");
+    internal static readonly JsSymbol IsConcatSpreadable = new("isConcatSpreadable");
+    internal static readonly JsSymbol Match = new("match");
+    internal static readonly JsSymbol Replace = new("replace");
+    internal static readonly JsSymbol Search = new("search");
+    internal static readonly JsSymbol Split = new("split");
+    internal static readonly JsSymbol HasInstance = new("hasInstance");
+    internal static readonly JsSymbol ToPrimitive = new("toPrimitive");
+    internal static readonly JsSymbol Unscopables = new("unscopables");
     public override string ToString() => $"Symbol({Description})";
+}
+
+internal readonly record struct JsPropertyKey(string? String, JsSymbol? Symbol)
+{
+    internal JsPropertyKey(string value) : this(value, null) { }
+    internal JsPropertyKey(JsSymbol value) : this(null, value) { }
+    internal bool IsSymbol => Symbol is not null;
+    public static implicit operator JsPropertyKey(string value) => new(value);
+    public override string ToString() => String ?? Symbol!.ToString();
 }
 
 /// <summary>A tagged JavaScript value; numbers and booleans are stored inline.</summary>

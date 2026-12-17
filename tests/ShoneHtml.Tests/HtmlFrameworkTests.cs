@@ -8,6 +8,46 @@ namespace ShoneHtml.Tests;
 
 public sealed class HtmlFrameworkTests
 {
+    private const string JQueryDirectoryVariable = "SHONEHTML_JQUERY_DIR";
+
+    // Local snapshots from the SiteCompare report (JD, Douban, CSDN's first library, CNBlogs).
+    // Never download or execute changing network resources as part of the test suite.
+    [JQueryTheory]
+    [InlineData("1.6.4", "a1375135e1f6fcacb6e402170493f73c3c994227c7e8de9d37e3036be914f063")]
+    [InlineData("1.10.2", "c3a7b608ebfa8d1dfe658bc119e6236a6aaf878a779e7c560aa11dd30881a56a")]
+    [InlineData("1.12.4", "8c2812ded6436715279f8fd8db58de307aa39ab0296fe3cf0e879067c51e9b18")]
+    [InlineData("3.3.1", "160a426ff2894252cd7cebbdd6d6b7da8fcd319c65b70468f10b6690c45d02ef")]
+    public async Task JQueryInstallsAndUpdatesDom(string version, string checksum)
+    {
+        var file = Path.Combine(Environment.GetEnvironmentVariable(JQueryDirectoryVariable)!, $"jquery-{version}.js");
+        var library = await File.ReadAllBytesAsync(file);
+        Assert.Equal(checksum, Convert.ToHexStringLower(SHA256.HashData(library)));
+        await using var server = new BrowserHttpFixture(request => request.Target == "/jquery.js"
+            ? new Response("text/javascript", library)
+            : Response.Text("""
+                <!doctype html><body><div id="out"></div><script src="/jquery.js"></script>
+                <script>if (typeof window.$ === 'function' && window.$ === window.jQuery) $('#out').text($.fn.jquery);</script>
+                """));
+        var errors = new ConcurrentQueue<HtmlScriptError>();
+        using var browser = new HtmlBrowser(new()
+        {
+            ScriptMode = HtmlBrowserScriptMode.TrustedInProcess,
+            ScriptOptions = new() { ScriptEngine = JsEngineEnum.ShoneJs, OnScriptError = errors.Enqueue }
+        });
+        await browser.NavigateAsync(server.Root).WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.True(errors.IsEmpty, string.Join("\n", errors.Select(e => $"{e.Source}: {e.Exception.Message}")));
+        Assert.Equal(version, browser.Page!.Document.GetElementById("out")!.TextContent);
+    }
+
+    private sealed class JQueryTheoryAttribute : TheoryAttribute
+    {
+        public JQueryTheoryAttribute()
+        {
+            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(JQueryDirectoryVariable)))
+                Skip = $"Set {JQueryDirectoryVariable} to the directory of trusted jquery-<version>.js snapshots.";
+        }
+    }
+
     private const string PreactFileVariable = "SHONEHTML_PREACT_ESM";
     // npm pack preact@10.27.2, package/dist/preact.module.js (unmodified).
     private const string PreactSha256 = "A1CEFABF06EC626ADCB92731537E1E04FD09A7908E22551BAB50540106DC950D";

@@ -9,6 +9,44 @@ public sealed partial class Interpreter
 {
     private readonly Dictionary<string, ModuleRecord> _modules = new(StringComparer.Ordinal);
     private ModuleRecord? _activeModule;
+    private Uri? _scriptUrl;
+    internal Func<Uri?, string, JsValue>? DynamicImport { get; set; }
+
+    private JsValue ImportModule(JsValue request, JsValue options)
+    {
+        var promise = _promises.Create(out var resolve, out var reject);
+        try
+        {
+            var specifier = AbstractOperations.ToPrimitive(request, preferString: true).ToJsString();
+            if (options.Type != JsType.Undefined)
+            {
+                var obj = options.ObjectValue ?? throw JsException.TypeError("Import options must be an object");
+                var attributes = obj.Get("with");
+                if (attributes.Type != JsType.Undefined)
+                {
+                    var values = attributes.ObjectValue ?? throw JsException.TypeError("Import attributes must be an object");
+                    if (values.OwnPropertyKeys().Any(key => values.GetOwnProperty(key)?.Enumerable == true))
+                        throw JsException.TypeError("Only JavaScript modules without import attributes are supported");
+                }
+            }
+
+            var parent = _activeModule;
+            var referrer = parent?.Url ?? _scriptUrl;
+            if (DynamicImport is { } load) resolve(load(referrer, specifier));
+            else
+            {
+                var target = ResolveSpecifier(parent, referrer, specifier);
+                // Import never evaluates the target in the caller's current turn.
+                EnqueueMicrotask(() => _promises.Observe(EvaluateModule(target), resolve, reject));
+            }
+        }
+        catch (JsException error)
+        {
+            AttachErrorPrototype(error);
+            reject(error.Value);
+        }
+        return promise;
+    }
 
     private sealed class ModuleRecord(Uri url, JsParsedModule code, Dictionary<string, Uri> resolutions)
     {
@@ -80,17 +118,18 @@ public sealed partial class Interpreter
     private ModuleRecord FindRegistered(Uri url) => _modules.TryGetValue(ModuleKey(url), out var record)
         ? record : throw JsException.TypeError($"Module '{url.AbsoluteUri}' has not been registered");
 
-    private ModuleRecord FindDependency(ModuleRecord record, string specifier)
+    private static Uri ResolveSpecifier(ModuleRecord? parent, Uri? referrer, string specifier)
     {
-        if (!record.Resolutions.TryGetValue(specifier, out var resolved))
-        {
-            if (specifier.StartsWith("./", StringComparison.Ordinal) || specifier.StartsWith("../", StringComparison.Ordinal) || specifier.StartsWith('/'))
-                Uri.TryCreate(record.Url, specifier, out resolved);
-            else Uri.TryCreate(specifier, UriKind.Absolute, out resolved);
-        }
-        if (resolved is not { IsAbsoluteUri: true }) throw JsException.TypeError($"Cannot resolve module specifier '{specifier}'");
-        return FindRegistered(resolved);
+        if (parent is not null && parent.Resolutions.TryGetValue(specifier, out var mapped)) return mapped;
+        Uri? resolved;
+        if (specifier.StartsWith("./", StringComparison.Ordinal) || specifier.StartsWith("../", StringComparison.Ordinal) || specifier.StartsWith('/'))
+            Uri.TryCreate(referrer, specifier, out resolved);
+        else Uri.TryCreate(specifier, UriKind.Absolute, out resolved);
+        return resolved is { IsAbsoluteUri: true } ? resolved : throw JsException.TypeError($"Cannot resolve module specifier '{specifier}'");
     }
+
+    private ModuleRecord FindDependency(ModuleRecord record, string specifier) =>
+        FindRegistered(ResolveSpecifier(record, record.Url, specifier));
 
     private void LinkModule(ModuleRecord root)
     {

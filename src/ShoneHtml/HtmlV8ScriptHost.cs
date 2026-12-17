@@ -191,7 +191,18 @@ internal sealed partial class HtmlV8ScriptHost : IProjectedScriptRuntime
         // Register before walking descriptors: constructors and prototypes refer to each other.
         _exports.AddOrUpdate(obj, (ScriptObject)_bridge.InvokeMethod("remember", result, obj));
         if (obj is JsFunction { Prototype: JsFunction parent }) _bridge.InvokeMethod("setPrototype", result, ExportObject(parent));
-        if (obj is not (TypedArrayBuiltins.ViewObject or JsError or ILiveScriptObject)) DefineProperties(obj, result);
+        if (obj is JsError { Prototype: { } errorPrototype }) _bridge.InvokeMethod("setPrototype", result, ExportObject(errorPrototype));
+        if (obj is JsError jsError)
+        {
+            foreach (var key in jsError.OwnPropertyKeys().Where(key => key is not ("name" or "message")))
+            {
+                var descriptor = jsError.GetOwnProperty(key)!;
+                if (descriptor.IsDataDescriptor)
+                    _bridge.InvokeMethod("data", result, key, Export(descriptor.Value!.Value), descriptor.Writable == true,
+                        descriptor.Enumerable == true, descriptor.Configurable == true);
+            }
+        }
+        else if (obj is not (TypedArrayBuiltins.ViewObject or ILiveScriptObject)) DefineProperties(obj, result);
         return result;
     }
 

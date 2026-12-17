@@ -90,12 +90,38 @@ public class ClassTests
         if (node is not null) Assert.Equal(actual, node);
     }
 
+    [Theory]
+    [InlineData("class Base { value = 3; constructor(add) { this.value += add; } } class Derived extends Base { extra = this.value + 2; constructor(add) { super(add); this.after = this.value + this.extra; } } let item = new Derived(4); item.value + item.extra + item.after", "32")]
+    [InlineData("class Base {} class Derived extends Base { constructor() { super(); return this; } } new Derived() instanceof Base", "true")]
+    public void DerivedConstructorsInitializeBaseAndDerivedState(string source, string expected) =>
+        Assert.Equal(expected, new JsEngine().Evaluate(source).ToJsString());
+
     [Fact]
-    public void DerivedConstructorSuperCallParsesAndFailsExplicitlyUntilRuntimeSupportExists()
+    public void DerivedConstructorsCanExtendNativeArrayAndError()
     {
-        var error = Assert.Throws<JsException>(() => new JsEngine().Evaluate("class Base {} class Derived extends Base { constructor() { super(); } } new Derived()"));
-        Assert.Equal("TypeError", error.ErrorName);
-        Assert.Contains("super() execution is not supported", error.Message);
+        var engine = new JsEngine();
+        Assert.Equal("true|2|7|true|Oops", engine.Evaluate("class List extends Array { constructor() { super(2); this[0] = 7; } } class Problem extends Error { constructor(message) { super(message); this.code = 9; } } let list = new List(); let error = new Problem('Oops'); String(list instanceof List) + '|' + list.length + '|' + list[0] + '|' + String(error instanceof Problem) + '|' + error.message").ToJsString());
+    }
+
+    [Fact]
+    public void DerivedSuperCallWorksThroughArrowWithoutLeakingThisIntoHelpers()
+    {
+        var result = new JsEngine().Evaluate("function readsGlobal() { return this === globalThis; } class Base {} class Derived extends Base { constructor() { const initialize = () => super(); initialize(); this.helper = readsGlobal(); this.value = this instanceof Derived; } } let item = new Derived(); String(item.helper) + '|' + String(item.value)");
+        Assert.Equal("true|true", result.ToJsString());
+    }
+
+    [Fact]
+    public void MostDerivedNewTargetIsPreservedWhenExtendingNativeArray()
+    {
+        var result = new JsEngine().Evaluate("class Middle extends Array { constructor(length) { super(length); } } class Leaf extends Middle { constructor(length) { super(length); } } let item = new Leaf(3); String(item instanceof Leaf) + '|' + String(item instanceof Middle) + '|' + String(item instanceof Array) + '|' + item.length");
+        Assert.Equal("true|true|true|3", result.ToJsString());
+    }
+
+    [Fact]
+    public void DerivedConstructorCannotAccessThisBeforeSuper()
+    {
+        var error = Assert.Throws<JsException>(() => new JsEngine().Evaluate("class Base {} class Derived extends Base { constructor() { this.value = 1; super(); } } new Derived()"));
+        Assert.Equal("ReferenceError", error.ErrorName);
     }
 
     [Fact]
