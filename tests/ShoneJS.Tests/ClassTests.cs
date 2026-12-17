@@ -17,11 +17,11 @@ public class ClassTests
     [InlineData("class Base { value = 5; read() { return this.value; } } class Derived extends Base { extra = 2; readBoth() { return super.read() + this.extra; } } let d = new Derived(); d.readBoth() + (d instanceof Base ? 1 : 0)", 8d)]
     [InlineData("class Base { value = 1; } class Derived extends Base { update(v) { super.value = v; return this.value; } } new Derived().update(9)", 9d)]
     [InlineData("let keyCalls = 0; let key = () => { keyCalls++; return 'x'; }; class C { [key()] = 3; } let a = new C(); let b = new C(); a.x + b.x + keyCalls", 7d)]
+    [InlineData("let x; class C { static { x = 1; } } x", 1d)]
     public void EvaluatesClassSemantics(string source, double expected) =>
         Assert.Equal(expected, new JsEngine().Evaluate(source).ToNumber());
 
     [Theory]
-    [InlineData("let x; class C { static { x = 1; } }", "Static initialization blocks are not supported")]
     [InlineData("class C { get #value() { return 1; } }", "Private accessors are not supported")]
     public void RejectsUnsupportedClassFeaturesExplicitly(string source, string message)
     {

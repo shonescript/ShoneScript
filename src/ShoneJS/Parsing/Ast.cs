@@ -186,7 +186,7 @@ public sealed record SyntaxOnlyExpr(string Kind) : Expr;
 public sealed record TaggedTemplateExpr(Expr Tag, TemplateExpr Template) : Expr;
 public sealed record SpreadExpr(Expr Value) : Expr;
 public enum ObjectPropertyKind { Data, Getter, Setter, Prototype, Spread }
-public sealed record ObjectProperty(Expr Key, Expr Value, ObjectPropertyKind Kind = ObjectPropertyKind.Data);
+public sealed record ObjectProperty(Expr Key, Expr Value, ObjectPropertyKind Kind = ObjectPropertyKind.Data, bool IsShoneInitializer = false);
 public sealed record ObjectExpr(List<ObjectProperty> Properties) : Expr
 {
     internal bool TrailingComma { get; init; }

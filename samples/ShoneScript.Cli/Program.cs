@@ -13,6 +13,7 @@ using ShoneProlog;
 
 const string usage = """
     Usage: ShoneScript [--ts] [--bigfloat] [-e <script>]
+           TypeScript syntax is enabled by default; --ts is retained as a compatibility flag.
            ShoneScript --py [-e <script>]
            ShoneScript --lisp [-e <script>]
            ShoneScript --lua [-e <script>]
@@ -24,15 +25,19 @@ const string usage = """
 var language = args is ["--py" or "--lisp" or "--lua" or "--prolog", ..] ? args[0] : null;
 if (language is not null) args = args[1..];
 
-bool typeScript = false, enableBigFloat = false;
+bool enableBigFloat = false;
 if (language is null)
 {
     int optionCount = 0;
     while (optionCount < args.Length)
     {
-        if (!typeScript && args[optionCount] == "--ts") typeScript = true;
-        else if (!enableBigFloat && args[optionCount] == "--bigfloat") enableBigFloat = true;
-        else break;
+        if (args[optionCount] == "--ts")
+        {
+            optionCount++;
+            continue;
+        }
+        if (enableBigFloat || args[optionCount] != "--bigfloat") break;
+        enableBigFloat = true;
         optionCount++;
     }
     args = args[optionCount..];
@@ -71,7 +76,7 @@ if (language is not null)
 var engine = new JsEngine(new JsEngineOptions { EnableBigFloat = enableBigFloat });
 
 if (args is ["-e", var source])
-    return Evaluate(engine, source, typeScript);
+    return Evaluate(engine, source);
 
 if (args.Length != 0)
 {
@@ -80,13 +85,7 @@ if (args.Length != 0)
 }
 
 if (Console.IsInputRedirected)
-    return Evaluate(engine, Console.In.ReadToEnd(), typeScript);
-
-if (typeScript)
-{
-    Console.Error.WriteLine(usage);
-    return 2;
-}
+    return Evaluate(engine, Console.In.ReadToEnd());
 
 Console.WriteLine("ShoneJs. Enter one script per line. Type .exit to quit.");
 while (true)
@@ -181,11 +180,11 @@ static int EvaluatePython(string source, string fileName)
 }
 
 // Keep script evaluation and job draining together so promise jobs finish before the result is printed.
-static int Evaluate(JsEngine engine, string source, bool typeScript = false)
+static int Evaluate(JsEngine engine, string source)
 {
     try
     {
-        var result = typeScript ? engine.EvaluateTypeScript(source) : engine.Evaluate(source);
+        var result = engine.Evaluate(source);
         engine.DrainJobs();
         Console.WriteLine(result.ToString());
         return 0;

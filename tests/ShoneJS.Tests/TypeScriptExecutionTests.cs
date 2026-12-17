@@ -43,6 +43,6 @@ public class TypeScriptExecutionTests
         Assert.Equal("x", new JsEngine().EvaluateTypeScript("let value: number = 'x'; value").ToString());
 
     [Fact]
-    public void JavaScriptEntryPointDoesNotAcceptTypeAnnotations() =>
-        Assert.Throws<Parsing.JsSyntaxException>(() => new JsEngine().Evaluate("let answer: number = 42;"));
+    public void DefaultEntryPointAcceptsTypeScriptSyntax() =>
+        Assert.Equal("42", new JsEngine().Evaluate("let answer: number = 42; answer").ToString());
 }

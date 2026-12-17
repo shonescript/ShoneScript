@@ -17,6 +17,54 @@ public class JsonTests
     public void ParsesIntoNativeValues(string script) => Assert.True(new JsEngine().Evaluate(script).ToBoolean());
 
     [Theory]
+    [InlineData("({\"x\":1,\"y\":2})")]
+    [InlineData("({x:1, y:2,})")]
+    [InlineData("({x=1, y=2})")]
+    [InlineData("({x=1, \"y\":2})")]
+    public void ObjectExpressionsProduceEquivalentData(string expression) =>
+        Assert.Equal("{\"x\":1,\"y\":2}", new JsEngine().Evaluate($"JSON.stringify({expression})").ToJsString());
+
+    [Fact]
+    public void ScriptBlocksKeepJavaScriptSemantics()
+    {
+        var engine = new JsEngine();
+        Assert.Throws<Parsing.JsSyntaxException>(() => engine.ParseScript("{\"x\":3}"));
+        Assert.Equal(3d, engine.Evaluate("{x:3}").ToNumber());
+        Assert.Equal(3d, engine.Evaluate("let x; {x=3} x").ToNumber());
+    }
+
+    [Fact]
+    public void EvaluatesJson5CompatibleObjectExpression()
+    {
+        var engine = new JsEngine();
+        var value = Assert.IsType<JsObject>(engine.Evaluate("""
+            ({
+                // JSON5 comments, identifier keys, single-quoted strings, and trailing commas.
+                unquoted: 'text',
+                hex: 0x2a,
+                fraction: +.5,
+                /* Unicode keys and line continuation */
+                标题: 'first\
+            second',
+                endPoint: 1.,
+                values: [1, 2,],
+                infinity: Infinity,
+                nan: NaN,
+            })
+            """).Data);
+
+        Assert.Equal("text", value.Get("unquoted").ToJsString());
+        Assert.Equal(42d, value.Get("hex").ToNumber());
+        Assert.Equal(.5d, value.Get("fraction").ToNumber());
+        Assert.Equal("firstsecond", value.Get("标题").ToJsString());
+        Assert.Equal(1d, value.Get("endPoint").ToNumber());
+        var values = Assert.IsType<JsArray>(value.Get("values").Data);
+        Assert.Equal(2d, values.Get("length").ToNumber());
+        Assert.Equal(double.PositiveInfinity, value.Get("infinity").ToNumber());
+        Assert.True(double.IsNaN(value.Get("nan").ToNumber()));
+    }
+
+    [Theory]
     [InlineData("JSON.parse()")]
     [InlineData("JSON.parse('')")]
     [InlineData("JSON.parse('[1,]')")]

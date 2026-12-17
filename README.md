@@ -1,36 +1,70 @@
 # ShoneScript
 
-ShoneScript 是基于 .NET 11 和 C# 编写的脚本解释器，支持 JavaScript (ES2024)、TypeScript (7.0)、Python (3.15)、Scheme 风格 Lisp、Lua 5.4 风格脚本和 Prolog 核心子集。可通过命令行运行，也可以嵌入 .NET 应用。TypeScript 模式直接解析和执行支持范围内的 `.ts` 源码，不运行静态类型检查。
+ShoneScript 是基于 .NET 11 和 C# 编写的脚本解释器，支持 ShoneJS（扩展 JavaScript，默认接受支持范围内的 TypeScript 语法）、Python (3.15)、Scheme 风格 Lisp、Lua 5.4 风格脚本和 Prolog 核心子集。可通过命令行运行，也可以嵌入 .NET 应用。TypeScript 类型语法只参与解析，不做静态类型检查，运行时按 JavaScript 语义执行。
 
 仓库还提供 [ShoneHtml](src/ShoneHtml)，可在 .NET 应用中解析 HTML、执行页面脚本并读写 DOM。需要显示网页时，可使用共享布局引擎和 AwAUI 控件。参见 [桌面示例](#运行-shonehtml-桌面示例) 和 [宿主 API](#shonehtml-宿主-api)。
 
 ## 快速开始 JavaScript
 
-在仓库根目录使用 [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0) 运行以下命令。JavaScript 和 TypeScript 模式均可通过 .NET SDK 构建和运行。
+在仓库根目录使用 [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0) 运行以下命令。ShoneJS 默认同时接受标准 JavaScript 和支持范围内的 TypeScript 语法。
 
 ```bash
-dotnet run --project src/ShoneCli -- -e "const n = 6; n * 7"
+dotnet run --project samples/ShoneScript.Cli -- -e "const n = 6; n * 7"
 ```
 
-输出 `42`。直接运行 `dotnet run --project src/ShoneCli` 默认进入 JavaScript 交互模式。每行提交一段脚本，同一会话共享全局绑定，输入 `.exit` 退出。
+输出 `42`。直接运行 `dotnet run --project samples/ShoneScript.Cli` 默认进入 ShoneJS 交互模式。每行提交一段脚本，同一会话共享全局绑定，输入 `.exit` 退出。
 
 在 Bash 中可通过标准输入运行完整的多行脚本：
 
 ```bash
-dotnet run --project src/ShoneCli < script.js
+dotnet run --project samples/ShoneScript.Cli < script.js
 ```
 
-单次执行成功时退出码为 `0`，脚本出错时为 `1`，命令用法错误时为 `2`。错误诊断写入标准错误流。运行 `dotnet run --project src/ShoneCli -- --help` 可查看参数。
+单次执行成功时退出码为 `0`，脚本出错时为 `1`，命令用法错误时为 `2`。错误诊断写入标准错误流。运行 `dotnet run --project samples/ShoneScript.Cli -- --help` 可查看参数。
 
-## 运行 TypeScript
+## ShoneJS 语言
 
-ShoneScript 也支持解析执行 TypeScript，无需安装 Node.js 或外部检查器。解释器直接执行从 TypeScript 源码构建的 AST，无需生成 JavaScript。
+ShoneJS 以成为标准 JavaScript 的严格超集为目标。对象字面量保留标准的 `x: 1` 写法，也允许用 `x = 1` 初始化字段。后一种写法不会修改外部同名变量。解构赋值中的 `({ x = 1 } = source)` 仍按 JavaScript 规则指定默认值。
 
-```powershell
-dotnet run --project src/ShoneCli -- --ts -e 'const twice = (n: number): number => n * 2; twice(21)'
+### JSON 对象与数组
+
+可以把 JSON 数据直接放在表达式中。下面四个对象的字段和值相同。
+
+```js
+const a = { "x": 1, "y": 2 };
+const b = { x: 1, y: 2 };
+const c = { x = 1, y = 2 };
+const d = { x = 1, "y": 2 };
 ```
 
-输出 `42`。在 Bash 中，还可以运行 `dotnet run --project src/ShoneCli -- --ts < script.ts`。TypeScript 模式以整段输入为单位解析和执行。语法错误会阻止执行，类型注解与值不匹配时仍按运行时语义执行。
+`JsEngine.Evaluate` 和 CLI 按脚本解析输入。根数组可以直接求值。单独求值根对象时请写成 `({"x": 3})`，因为脚本开头的 `{ ... }` 表示语句块。直接执行 `{"x": 3}` 会报语法错误，`{x: 3}` 则会作为带标签的语句返回数字 `3`。
+
+读取 JSON 字符串请用 `JSON.parse`。它严格遵循 JSON 语法，并将 `"__proto__"` 保留为普通数据字段。JavaScript 对象字面量中的 `"__proto__": null` 会设置对象原型。
+
+### JSON5 常用语法
+
+ShoneJS 表达式支持单行和块注释、裸键、单引号字符串、反斜杠续行、对象和数组尾逗号、十六进制数、显式正号、`.5`、`1.`、`Infinity` 和 `NaN`。
+
+```js
+const config = {
+    // 直接使用 JSON5 风格的数据
+    name: 'demo',
+    values: [0x2a, +.5, 1.,],
+};
+config.values[0] // 42
+```
+
+`x = 1` 是 ShoneJS 扩展，超出 JSON5 语法范围。`JSON.parse` 仍会拒绝 JSON5 扩展。`Evaluate` 会执行代码，只应用于可信脚本。读取外部 JSON5 文件时请使用专用的数据解析器。
+
+### TypeScript 默认启用
+
+`JsEngine.Evaluate` 和 CLI 默认接受已支持的 TypeScript 语法，包括类型注解、接口、类型别名和泛型。解释器直接执行解析得到的语法树，省略静态类型检查。`--ts` 参数保留兼容性。
+
+```bash
+dotnet run --project samples/ShoneScript.Cli -- -e 'const twice = (n: number): number => n * 2; twice(21)'
+```
+
+输出 `42`。
 
 ## 运行 Python
 
@@ -113,7 +147,7 @@ dotnet run --project samples/ShoneHtml.AwAUI.Demo -c Release -- --engine shone
 
 ### JavaScript 和 TypeScript 宿主 API
 
-给宿主项目添加对 [ShoneJs 项目](src/ShoneJS/ShoneJS.csproj) 的引用。下文使用计划中的 `ShoneJs.JsEngine` 名称；当前源码仍将此类型命名为 `ShoneJs.Engine`，在当前版本中运行示例时请使用现有类型名。
+给宿主项目添加对 [ShoneJs 项目](src/ShoneJS/ShoneJS.csproj) 的引用，再创建 `ShoneJs.JsEngine` 实例。
 
 ```csharp
 using ShoneJs;
@@ -127,7 +161,7 @@ Console.WriteLine(engine.Execute(script)); // 42
 
 一次性求值可用 `JsEngine.Evaluate`。宿主可在作业检查点调用 `JsEngine.DrainJobs()` 执行待处理的 Promise 作业，CLI 会在每次成功求值后调用它。需要独立的全局环境时，创建单独的 `JsEngine` 实例。
 
-TypeScript 宿主可使用 `JsEngine.EvaluateTypeScript`，或分别调用 `ParseTypeScript` 和 `ExecuteTypeScript`。这些入口直接解析并执行支持的 TypeScript 语法，不运行静态类型检查。
+`JsEngine.Evaluate`、`ParseScript` 和 `eval` 默认接受标准 JavaScript 与支持的 TypeScript 语法。`EvaluateTypeScript`、`ParseTypeScript` 和 `ExecuteTypeScript` 保留为显式 API；它们同样不运行静态类型检查。
 
 ### ShoneHtml 宿主 API
 
@@ -262,7 +296,7 @@ dotnet test tests/ShoneHtml.AwAUI.Tests -c Release
 | 路径 | 用途 |
 | --- | --- |
 | [ShoneJs](src/ShoneJS) | JavaScript 和 TypeScript 宿主 API、语法前端、解释器及内建对象。 |
-| [`src/ShoneCli`](src/ShoneCli) | JavaScript 交互模式和六种语言模式的单次执行入口。 |
+| [`samples/ShoneScript.Cli`](samples/ShoneScript.Cli) | ShoneJS 交互模式和多语言单次执行入口。 |
 | [`src/ShoneHtml`](src/ShoneHtml) | HTML 解析、DOM 与脚本交互、样式计算、资源加载和页面导航。 |
 | [`src/ShoneHtml.Layout`](src/ShoneHtml.Layout) | 共享布局引擎，负责文本排版、分栏和表格布局等。 |
 | [`src/ShoneHtml.AwAUI`](src/ShoneHtml.AwAUI) | AwAUI 页面绘制与输入交互。 |

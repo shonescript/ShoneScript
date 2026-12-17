@@ -44,7 +44,7 @@ public sealed partial class Parser
                 ImportDeclaration(imports);
             }
             else if (MatchContextual("export")) ExportDeclaration(statements, exports);
-            else statements.Add(Statement());
+            else statements.Add(typeScript ? TypeScriptStatement() ?? Statement() : Statement());
         }
 
         void ImportDeclaration(List<ModuleImport> entries)

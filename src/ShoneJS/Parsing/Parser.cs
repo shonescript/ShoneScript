@@ -519,8 +519,6 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
 
     private void ValidatePrivateNameReferences()
     {
-        if (_coverInitializers.Count != 0)
-            throw Error("Shorthand initializer requires a destructuring assignment", _coverInitializers.First());
         foreach (var scope in _privateNameScopes)
         foreach (var (name, token) in scope.References)
         {
@@ -1268,7 +1266,13 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             else throw Error("Expected property name", key);
 
             Expr value;
-            if (!isAsyncMethod && kind == ObjectPropertyKind.Data && Match(TokenKind.Colon))
+            var isShoneInitializer = false;
+            if (!isAsyncMethod && kind == ObjectPropertyKind.Data && key.Kind == TokenKind.Identifier && Match(TokenKind.Equal))
+            {
+                value = ExpressionWithIn(1);
+                isShoneInitializer = true;
+            }
+            else if (!isAsyncMethod && kind == ObjectPropertyKind.Data && Match(TokenKind.Colon))
             {
                 if (!computed && key.Text == "__proto__")
                 {
@@ -1314,14 +1318,9 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             else if (!isAsyncMethod && kind == ObjectPropertyKind.Data && key.Kind == TokenKind.Identifier)
             {
                 value = Identifier(key) with { Span = key.Span };
-                if (Match(TokenKind.Equal))
-                {
-                    _coverInitializers.Add(key.Start);
-                    value = new AssignExpr(value, ExpressionWithIn(1)) { Span = SpanFrom(key.Start) };
-                }
             }
             else throw Error("Expected property initializer or method", Current);
-            properties.Add(new ObjectProperty(name, value, kind));
+            properties.Add(new ObjectProperty(name, value, kind, isShoneInitializer));
             if (!Match(TokenKind.Comma)) break;
         }
         var trailingComma = Previous.Kind == TokenKind.Comma;

@@ -15,6 +15,7 @@ public sealed class JavaScriptSyntaxFeatureTests
         ["generator", "function* g(){}"],
         ["for await", "async function f(){ for await (var x of []){} }"],
         ["class field", "class A{ x=1 }"],
+        ["class static block", "class A{ static { } }"],
         ["private class field", "class A{ #x=1; read(){ return this.#x; } }"],
         ["private class method", "class A{ #m(){} call(){ this.#m(); } }"],
         ["dynamic import", "function f(){ return import('x'); }"],
@@ -37,7 +38,6 @@ public sealed class JavaScriptSyntaxFeatureTests
 
     [Theory]
     [InlineData("class A{ get #x(){ return 1; } }")]
-    [InlineData("class A{ static { } }")]
     public void RejectsUnimplementedClassSyntax(string source) =>
         Assert.Throws<JsSyntaxException>(() => new JsEngine().ParseScript(source));
 }

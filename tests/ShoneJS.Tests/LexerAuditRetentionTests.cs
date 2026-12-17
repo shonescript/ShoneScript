@@ -111,7 +111,7 @@ public class LexerAuditRetentionTests
     // Inspect private storage to catch regressions without adding production instrumentation.
     private static Lexer ParserLexer(string source, CancellationToken cancellationToken = default) =>
         (Lexer)typeof(Lexer).GetMethod("CreateForParser", BindingFlags.Static | BindingFlags.NonPublic)!
-            .Invoke(null, [source, cancellationToken])!;
+            .Invoke(null, [source, cancellationToken, false])!;
 
     private static T InternalField<T>(Lexer lexer, string name) =>
         (T)typeof(Lexer).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(lexer)!;

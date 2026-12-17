@@ -34,8 +34,8 @@ public sealed partial class Interpreter
         try
         {
             parser = new Parser(Lexer.CreateForParser(source, _operationCancellation, allowHtmlComments: true), forceStrict: direct && caller.Strict,
-                cancellationToken: _operationCancellation);
-            statements = parser.Parse();
+                typeScript: true, cancellationToken: _operationCancellation);
+            statements = parser.ParseTypeScript();
         }
         catch (JsSyntaxException error)
         {

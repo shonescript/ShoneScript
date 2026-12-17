@@ -129,7 +129,7 @@ public sealed class JsEngine : IJavaScriptEngine
         _interpreter.InitializeEval();
     }
 
-    /// <summary>Parses JavaScript without executing it.</summary>
+    /// <summary>Parses ShoneJS without executing it. Standard JavaScript and supported TypeScript syntax are accepted.</summary>
     public JsParsedScript ParseScript(string source) => ParseScript(source, cancellationToken: default);
 
     public JsParsedScript ParseScript(string source, CancellationToken cancellationToken) => ParseScript(source, forceStrict: false, cancellationToken);
@@ -141,8 +141,9 @@ public sealed class JsEngine : IJavaScriptEngine
     {
         using var linked = LinkParsingCancellation(source, cancellationToken);
         var token = linked?.Token ?? (cancellationToken.CanBeCanceled ? cancellationToken : Options.CancellationToken);
-        var parser = new Parser(Lexer.CreateForParser(source, token, allowHtmlComments: true), forceStrict: forceStrict, cancellationToken: token);
-        var statements = parser.Parse();
+        var parser = new Parser(Lexer.CreateForParser(source, token, allowHtmlComments: true), forceStrict: forceStrict,
+            typeScript: true, cancellationToken: token);
+        var statements = parser.ParseTypeScript();
         return new JsParsedScript(statements, parser.IsStrict);
     }
 
@@ -185,7 +186,7 @@ public sealed class JsEngine : IJavaScriptEngine
     {
         using var linked = LinkParsingCancellation(source, cancellationToken);
         var token = linked?.Token ?? (cancellationToken.CanBeCanceled ? cancellationToken : Options.CancellationToken);
-        return new Parser(Lexer.CreateForParser(source, token), ParseGoal.Module, cancellationToken: token).ParseModule();
+        return new Parser(Lexer.CreateForParser(source, token), ParseGoal.Module, typeScript: true, cancellationToken: token).ParseModule();
     }
 
     /// <summary>Registers a module on the engine owner thread before evaluating its graph.</summary>

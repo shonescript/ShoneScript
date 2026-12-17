@@ -5,9 +5,8 @@ namespace ShoneJs.Parsing;
 
 public sealed partial class Parser
 {
-    // { x = 1 } is valid in a pattern, not in an object literal. Resolve the cover
-    // grammar only after the '=' or loop delimiter identifies the outer target.
-    private readonly HashSet<SourcePosition> _coverInitializers = [];
+    // ShoneJS object initializers also form valid destructuring defaults when the
+    // surrounding assignment or loop delimiter identifies the object as a target.
 
     private Expr AssignmentPattern(Expr expression, Token delimiter)
     {
@@ -56,8 +55,16 @@ public sealed partial class Parser
                         }
                         if (property.Kind is not (ObjectPropertyKind.Data or ObjectPropertyKind.Prototype))
                             throw Error("Invalid assignment property", delimiter);
-                        _coverInitializers.Remove(property.Key.Span.Start);
-                        properties.Add(new ObjectBindingProperty(property.Key, ConvertTarget(property.Value), Computed: true));
+                        if (property.IsShoneInitializer && property.Key is LiteralExpr { Value: string initializerName })
+                        {
+                            var identifier = new IdentifierExpr(initializerName) { Span = property.Key.Span };
+                            properties.Add(new ObjectBindingProperty(property.Key,
+                                new DefaultBindingPattern(ConvertTarget(identifier, allowDefault: false), property.Value), Computed: true));
+                        }
+                        else
+                        {
+                            properties.Add(new ObjectBindingProperty(property.Key, ConvertTarget(property.Value), Computed: true));
+                        }
                     }
                     return new ObjectBindingPattern(properties, rest);
                 }
