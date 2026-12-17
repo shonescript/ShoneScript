@@ -11,7 +11,6 @@ Site[] sites =
     new("bilibili", "哔哩哔哩", "https://www.bilibili.com/"),
     new("taobao", "淘宝", "https://www.taobao.com/"),
     new("github", "GitHub", "https://github.com/"),
-    new("google", "Google", "https://www.google.com/")
 ];
 
 if (!TryParseArguments(args, sites, out var selected, out var timeout, out var error))
