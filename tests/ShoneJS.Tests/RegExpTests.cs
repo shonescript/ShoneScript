@@ -177,6 +177,20 @@ public class RegExpTests
     }
 
     [Fact]
+    public void RegexAndSplitCapacityGuardsRemainBoundedAndAreMarkedAsBudgets()
+    {
+        var engine = new JsEngine();
+        engine.SetGlobal("largeInput", JsValue.From(new string('a', 262_145)));
+        Assert.Equal("RangeError", engine.Evaluate("try { /a/.test(largeInput); } catch (e) { e.name; }").ToString());
+        var regexError = Assert.Throws<JsException>(() => engine.Evaluate("/a/.test(largeInput)"));
+        Assert.True(regexError.IsBudgetExceeded);
+        Assert.Equal("RangeError", engine.Evaluate("try { ('a,'.repeat(32_769)).split(','); } catch (e) { e.name; }").ToString());
+
+        var error = Assert.Throws<JsException>(() => engine.Evaluate("('a,'.repeat(32_769)).split(',')"));
+        Assert.True(error.IsBudgetExceeded);
+    }
+
+    [Fact]
     public void RegexCapsPatternInputAndCumulativeMatchesAndChargesNativeWork()
     {
         var engine = new JsEngine();

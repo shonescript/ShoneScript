@@ -97,6 +97,24 @@ public class ClassTests
         Assert.Equal(expected, new JsEngine().Evaluate(source).ToJsString());
 
     [Fact]
+    public void ErrorPrototypesExposeWritableNamesForCustomErrors()
+    {
+        Assert.True(new JsEngine().Evaluate("""
+            'use strict';
+            function ClientError() { this.name = 'ClientError'; }
+            ClientError.prototype = Object.create(Error.prototype);
+            let descriptor = Object.getOwnPropertyDescriptor(Error.prototype, 'name');
+            let error = new ClientError();
+            let locked = Object.create(Object.defineProperty({}, 'name', {value:'protected'}));
+            let rejected = false;
+            try { locked.name = 'changed'; } catch (e) { rejected = e instanceof TypeError; }
+            descriptor.writable && descriptor.configurable && !descriptor.enumerable &&
+              Error.prototype.name === 'Error' && TypeError.prototype.name === 'TypeError' &&
+              error.name === 'ClientError' && error.hasOwnProperty('name') && rejected;
+            """).ToBoolean());
+    }
+
+    [Fact]
     public void DerivedConstructorsCanExtendNativeArrayAndError()
     {
         var engine = new JsEngine();

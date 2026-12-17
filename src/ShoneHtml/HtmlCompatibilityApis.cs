@@ -227,7 +227,8 @@ internal sealed partial class HtmlScriptHost
 
     private void BindDataConstructors()
     {
-        foreach (var name in new[] { "FormData", "Blob", "File", "FileList", "URLPattern", "FileReader", "Range" })
+        BindBlob();
+        foreach (var name in new[] { "FormData", "File", "FileList", "URLPattern", "FileReader", "Range" })
         {
             var prototype = NewObject();
             Constructor(name, 0, _ => JsValue.From(new JsObject { Prototype = prototype }), prototype);
@@ -540,14 +541,6 @@ internal sealed partial class HtmlScriptHost
         Accessor(viewport, "pageTop", _ => JsValue.From(_page.GetLayoutMetrics().ScrollY));
         viewport.DefineOwnProperty("scale", PropertyDescriptor.Data(JsValue.From(1d), configurable: true));
         _window.DefineOwnProperty("visualViewport", PropertyDescriptor.Data(JsValue.From(viewport), configurable: true));
-    }
-
-    private void BindUrlObjectUrls()
-    {
-        if (_window.Get("URL").Data is not JsObject url)
-            return;
-        Method(url, "createObjectURL", 1, (_, _) => JsValue.From("blob:shonehtml/inert"));
-        Method(url, "revokeObjectURL", 1, (_, _) => JsValue.Undefined);
     }
 
     private static bool IsVisible(IElement element) => !element.HasAttribute("hidden") && element.GetAttribute("aria-hidden") != "true";

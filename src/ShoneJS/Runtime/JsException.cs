@@ -7,6 +7,7 @@ namespace ShoneJs.Runtime;
 public sealed class JsException : InvalidOperationException
 {
     public JsValue Value { get; }
+    public bool IsBudgetExceeded { get; init; }
     public string? ErrorName => (Value.Data as JsError)?.Name;
 
     public JsException(JsValue value) : base(value.Data is JsError error ? error.Message : value.ToString()) => Value = value;
@@ -14,6 +15,8 @@ public sealed class JsException : InvalidOperationException
     internal static JsException TypeError(string message) => new(JsValue.From(new JsError("TypeError", message)));
     internal static JsException ReferenceError(string message) => new(JsValue.From(new JsError("ReferenceError", message)));
     internal static JsException RangeError(string message) => new(JsValue.From(new JsError("RangeError", message)));
+    internal static JsException BudgetRangeError(string message) =>
+        new(JsValue.From(new JsError("RangeError", message))) { IsBudgetExceeded = true };
 }
 
 public sealed class JsError : JsObject

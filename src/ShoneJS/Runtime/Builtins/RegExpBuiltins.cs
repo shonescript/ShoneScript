@@ -10,7 +10,7 @@ namespace ShoneJs.Runtime.Builtins;
 
 internal sealed class RegExpBuiltins
 {
-    private const int MaximumPattern = 131_072, MaximumInput = 262_144, MaximumOutput = 1_048_576;
+    private const int MaximumPattern = 131_072, MaximumOutput = 1_048_576;
     private const int MaximumMatches = 32_768, MaximumCaptures = 128;
     private const string SupportedFlags = "dgimsuvy";
     private const string LineTerminators = @"\r\n\u2028\u2029";
@@ -410,7 +410,8 @@ internal sealed class RegExpBuiltins
         private int _searches;
         internal ScanBudget(string input)
         {
-            if (input.Length > MaximumInput) throw JsException.RangeError("RegExp input length limit exceeded");
+            if (input.Length > Interpreter.ActiveMaximumRegExpInputLength)
+                throw JsException.BudgetRangeError("RegExp input length limit exceeded");
         }
         internal void BeforeSearch()
         {
@@ -579,14 +580,16 @@ internal sealed class RegExpBuiltins
             }
             result.Add(JsValue.From(input[lastEnd..match.Index]));
             if (result.Length >= limit) return JsValue.From(result);
-            if (++count > 32_768) throw JsException.RangeError("String split result limit exceeded");
+            if (++count > Interpreter.ActiveMaximumStringSplitResults)
+                throw JsException.BudgetRangeError("String split result limit exceeded");
             for (var i = 1; i < match.Groups.Count && result.Length < limit; i++)
             {
                 captureOutput += match.Groups[i].Length;
                 if (captureOutput > MaximumOutput) throw JsException.RangeError("String split capture output limit exceeded");
                 Interpreter.ChargeNativeWork(match.Groups[i].Length + 1L);
                 result.Add(Capture(match.Groups[i]));
-                if (result.Length >= 32_768) throw JsException.RangeError("String split result limit exceeded");
+                if (result.Length >= Interpreter.ActiveMaximumStringSplitResults)
+                    throw JsException.BudgetRangeError("String split result limit exceeded");
             }
             lastEnd = end;
             position = end;

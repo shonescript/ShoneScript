@@ -267,9 +267,16 @@ internal sealed partial class HtmlScriptHost
         done();
     }
 
-    private Uri ScriptAddress(Script script) => !string.IsNullOrWhiteSpace(script.Src) &&
-        (Renderer is null || script.Src.Length <= 8192) && _page.ResolveAddress(script.Src) is { } address
-        ? HtmlResources.WithoutFragment(address) : throw new HttpRequestException("Invalid script URL.");
+    private Uri ScriptAddress(Script script)
+    {
+        var source = script.Src?.Trim();
+        if (IsTrustedInProcess && source is not null && source.StartsWith("blob:", StringComparison.OrdinalIgnoreCase) &&
+            Uri.TryCreate(source, UriKind.Absolute, out var blob)) return HtmlResources.WithoutFragment(blob);
+        if (string.IsNullOrEmpty(source) || Renderer is not null && script.Src!.Length > 8192 ||
+            _page.ResolveAddress(source) is not { } address)
+            throw new HttpRequestException("Invalid script URL.");
+        return HtmlResources.WithoutFragment(address);
+    }
 
     private async Task<HtmlResource> DownloadScriptAsync(Uri address, bool module)
     {
@@ -279,16 +286,17 @@ internal sealed partial class HtmlScriptHost
         var trustedCrossOrigin = renderer is null && browser is not null &&
             (browser.Options.ScriptMode == HtmlBrowserScriptMode.TrustedInProcess ||
              browser.Options.ScriptMode == HtmlBrowserScriptMode.Auto && browser.Options.EnableTrustedScripts);
-        if (origin is null || !HtmlResources.IsHttpAddress(address) ||
+        var localBlob = address.Scheme == "blob" && IsTrustedInProcess;
+        if (!localBlob && (origin is null || !HtmlResources.IsHttpAddress(address) ||
             !trustedCrossOrigin && !HtmlResources.SameOrigin(origin, address) ||
-            renderer is not null && address.AbsoluteUri.Length > 8192)
+            renderer is not null && address.AbsoluteUri.Length > 8192))
             throw new HttpRequestException("Only same-origin HTTP(S) scripts are supported unless TrustedInProcess is explicitly enabled.");
-        var resource = renderer is not null
+        var resource = localBlob ? ReadBlobScript(address) : renderer is not null
             ? await renderer.LoadAsync(new(HtmlPublicRequestKind.Script, address.AbsoluteUri, "GET", null, null), _page.Lifetime).ConfigureAwait(false)
             : browser is not null
-                ? await browser.Resources.LoadAsync(address, _page.Lifetime, allowRedirect: (_, next) => trustedCrossOrigin || HtmlResources.SameOrigin(origin, next)).ConfigureAwait(false)
+                ? await browser.Resources.LoadAsync(address, _page.Lifetime, allowRedirect: (_, next) => trustedCrossOrigin || HtmlResources.SameOrigin(origin!, next)).ConfigureAwait(false)
                 : throw new HttpRequestException("Script loading requires a browser document.");
-        if (renderer is not null && !HtmlResources.SameOrigin(origin, resource.Address))
+        if (renderer is not null && !HtmlResources.SameOrigin(renderer.Origin, resource.Address))
             throw new HttpRequestException("Script redirect must stay within the document origin.");
         if (!resource.IsSuccess) throw new HttpRequestException($"Script request returned HTTP {(int)resource.Status}.");
         var media = resource.ContentType?.Split(';', 2)[0].Trim();
@@ -328,7 +336,7 @@ internal sealed partial class HtmlScriptHost
                 !specifier.StartsWith('/') && !Uri.TryCreate(specifier, UriKind.Absolute, out _))
                 throw new HttpRequestException($"Unsupported bare module specifier '{specifier}'.");
             var baseAddress = parent == rootRequest && inlineText is not null ? inlineBase : parent;
-            if (!Uri.TryCreate(baseAddress, specifier, out var dependency) || !HtmlResources.IsHttpAddress(dependency))
+            if (!TryResolveModuleAddress(baseAddress, specifier, out var dependency))
                 throw new HttpRequestException($"Invalid module specifier '{specifier}'.");
             address = await Visit(HtmlResources.WithoutFragment(dependency)).ConfigureAwait(false);
             map.Add(specifier, address);
@@ -375,11 +383,40 @@ internal sealed partial class HtmlScriptHost
     private Task<ModuleSource> ResolveDynamicModule(Uri parent, string specifier) =>
         GetModuleSourceAsync(DynamicModuleAddress(parent, specifier));
 
-    private static Uri DynamicModuleAddress(Uri parent, string specifier)
+    private bool TryResolveModuleAddress(Uri? parent, string specifier, out Uri address)
+    {
+        // Blob URLs are opaque origins: URI base resolution against one cannot resolve
+        // relative paths. Bundlers pass the absolute URL returned by createObjectURL.
+        if (Uri.TryCreate(specifier, UriKind.Absolute, out var absolute))
+        {
+            if (HtmlResources.IsHttpAddress(absolute) || absolute.Scheme == "blob" && IsTrustedInProcess &&
+                _objectUrls.ContainsKey(HtmlResources.WithoutFragment(absolute).AbsoluteUri))
+            {
+                address = absolute;
+                return true;
+            }
+            address = null!;
+            return false;
+        }
+        if (parent is { IsAbsoluteUri: true, Scheme: "blob" })
+        {
+            address = null!;
+            return false;
+        }
+        if (Uri.TryCreate(parent, specifier, out var resolved) && HtmlResources.IsHttpAddress(resolved))
+        {
+            address = resolved;
+            return true;
+        }
+        address = null!;
+        return false;
+    }
+
+    private Uri DynamicModuleAddress(Uri parent, string specifier)
     {
         if (!specifier.StartsWith("./", StringComparison.Ordinal) && !specifier.StartsWith("../", StringComparison.Ordinal) &&
             !specifier.StartsWith('/') && !Uri.TryCreate(specifier, UriKind.Absolute, out _) ||
-            !Uri.TryCreate(parent, specifier, out var url) || !HtmlResources.IsHttpAddress(url))
+            !TryResolveModuleAddress(parent, specifier, out var url))
             throw new IOException("Invalid dynamic module specifier.");
         return HtmlResources.WithoutFragment(url);
     }

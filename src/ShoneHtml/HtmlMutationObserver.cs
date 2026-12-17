@@ -106,7 +106,7 @@ internal sealed partial class HtmlScriptHost
         observer.DeliveryPosted = true;
     }
 
-    private void FlushMutationObservers()
+    private void FlushMutationObservers(string source)
     {
         foreach (var observer in _mutationObservers.ToArray())
             if (!observer.Disposed)
@@ -122,7 +122,7 @@ internal sealed partial class HtmlScriptHost
             var batch = observer.Pending.ToArray();
             observer.Pending.Clear();
             var self = JsValue.From(observer);
-            Run("MutationObserver", () => _engine.Invoke(observer.Callback, self, [JsValue.From(ToMutationRecords(batch)), self]));
+            Run($"{source} MutationObserver", () => _engine.Invoke(observer.Callback, self, [JsValue.From(ToMutationRecords(batch)), self]));
         }
     }
 

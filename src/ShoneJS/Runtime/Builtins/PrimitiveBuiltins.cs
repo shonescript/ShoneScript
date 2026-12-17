@@ -554,12 +554,13 @@ internal sealed class PrimitiveBuiltins
         {
             var delimiter = AbstractOperations.ToPrimitive(separator, preferString: true).ToJsString();
             if (text.Length > 1_048_576 || delimiter.Length > 1_048_576)
-                throw JsException.RangeError("String split input limit exceeded");
+                throw JsException.BudgetRangeError("String split input limit exceeded");
             Interpreter.ChargeNativeWork(text.Length + delimiter.Length + 1L);
             var start = 0;
             while (result.Length < limit && (delimiter.Length > 0 || start < text.Length))
             {
-                if (result.Length >= 32_768) throw JsException.RangeError("String split result limit exceeded");
+                if (result.Length >= Interpreter.ActiveMaximumStringSplitResults)
+                    throw JsException.BudgetRangeError("String split result limit exceeded");
                 Interpreter.ChargeNativeWork(1);
                 var end = delimiter.Length == 0 ? start + 1 : text.IndexOf(delimiter, start, StringComparison.Ordinal);
                 result.Add(JsValue.From(end < 0 ? text[start..] : text[start..end]));

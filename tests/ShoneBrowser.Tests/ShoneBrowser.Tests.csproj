@@ -14,6 +14,8 @@
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />
-    <ProjectReference Include="../../src/ShoneBrowser/ShoneBrowser.csproj" />
+    <Compile Include="../../samples/ShoneHtml.AwAUI.Demo/BrowserAddressBar.cs" Link="BrowserAddressBar.cs" />
+    <Compile Include="../../tools/ShoneHtml.SiteCompare/SiteCatalog.cs" Link="SiteCatalog.cs" />
+    <PackageReference Include="AwAUI.Controls" Version="0.2.4" />
   </ItemGroup>
 </Project>

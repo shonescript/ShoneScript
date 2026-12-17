@@ -12,6 +12,8 @@ public sealed class JsEngineOptions
     private int _maximumLoopIterations = 1_000_000;
     private int _maximumSteps = 10_000_000;
     private int _maximumPendingJobs = 100_000;
+    private int _maximumRegExpInputLength = 262_144;
+    private int _maximumStringSplitResults = 32_768;
     private CancellationToken _cancellationToken;
 
     // A shared options instance can be used by multiple engines. Each tracks the revision it applied.
@@ -43,6 +45,20 @@ public sealed class JsEngineOptions
 
     /// <summary>Maximum source length in UTF-16 code units.</summary>
     public int MaximumSourceLength { get; set; } = 4_000_000;
+
+    /// <summary>Maximum input length scanned by RegExp operations.</summary>
+    public int MaximumRegExpInputLength
+    {
+        get => _maximumRegExpInputLength;
+        set { _maximumRegExpInputLength = value; ExecutionRevision++; }
+    }
+
+    /// <summary>Maximum number of entries produced by string split operations.</summary>
+    public int MaximumStringSplitResults
+    {
+        get => _maximumStringSplitResults;
+        set { _maximumStringSplitResults = value; ExecutionRevision++; }
+    }
 
     /// <summary>Lifetime cancellation for parsing, execution and Promise jobs.</summary>
     public CancellationToken CancellationToken
@@ -203,8 +219,12 @@ public sealed class JsEngine : IJavaScriptEngine
         ArgumentOutOfRangeException.ThrowIfNegative(Options.MaximumLoopIterations);
         ArgumentOutOfRangeException.ThrowIfNegative(Options.MaximumExecutionSteps);
         ArgumentOutOfRangeException.ThrowIfNegative(Options.MaximumPendingJobs);
+        ArgumentOutOfRangeException.ThrowIfNegative(Options.MaximumRegExpInputLength);
+        ArgumentOutOfRangeException.ThrowIfNegative(Options.MaximumStringSplitResults);
         _interpreter.MaximumLoopIterations = Options.MaximumLoopIterations;
         _interpreter.MaximumExecutionSteps = Options.MaximumSteps;
+        _interpreter.MaximumRegExpInputLength = Options.MaximumRegExpInputLength;
+        _interpreter.MaximumStringSplitResults = Options.MaximumStringSplitResults;
         _interpreter.MaximumPendingJobs = Options.MaximumPendingJobs;
         _interpreter.CancellationToken = Options.CancellationToken;
         _appliedExecutionRevision = revision;

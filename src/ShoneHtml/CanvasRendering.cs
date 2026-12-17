@@ -175,6 +175,7 @@ internal sealed partial class HtmlCanvas
         {
             RecordGpu(dc =>
             {
+                dc.Save();
                 dc.Transform(state.Transform);
                 foreach (var clip in state.Clip) dc.ClipPath(clip);
                 var needsLayer = gpuBlend != BlendMode.SrcOver || state.Alpha < 1 || state.HasEffects;
@@ -193,6 +194,7 @@ internal sealed partial class HtmlCanvas
                 }
                 draw(dc);
                 if (needsLayer) dc.PopLayer();
+                dc.Restore();
             });
             return;
         }

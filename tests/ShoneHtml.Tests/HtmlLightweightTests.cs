@@ -95,6 +95,41 @@ public sealed class HtmlLightweightTests
     [Theory]
     [InlineData(JsEngineEnum.ShoneJs)]
     [InlineData(JsEngineEnum.ClearScriptV8)]
+    public async Task TrustedBlobModuleUrlsResolveAsLocalModuleResources(JsEngineEnum engine)
+    {
+        await using var server = new BrowserHttpFixture(_ => Response.Text("""
+            <body><script>
+            (async () => {
+                const dependency = new Blob(["export const value = 42"], {type:'text/javascript'});
+                const dependencyUrl = URL.createObjectURL(dependency);
+                const entry = new Blob([`import {value} from '${dependencyUrl}'; export const answer = value + 1;`], {type:'text/javascript'});
+                const entryUrl = URL.createObjectURL(entry);
+                try { const module = await import(entryUrl); document.title = String(module.answer); }
+                catch (error) { document.title = error.message; }
+            })();
+            </script>
+            """));
+        using var browser = new HtmlBrowser(new()
+        {
+            ScriptMode = HtmlBrowserScriptMode.TrustedInProcess,
+            ScriptOptions = new() { ScriptEngine = engine }
+        });
+        await browser.NavigateAsync(server.Root).WaitAsync(TimeSpan.FromSeconds(10));
+        await browser.RunAsync(async () =>
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while (browser.Page!.Title.Length == 0 && !timeout.IsCancellationRequested)
+            {
+                browser.Page.PumpTasks();
+                await Task.Delay(10);
+            }
+            Assert.Equal("43", browser.Page.Title);
+        });
+    }
+
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
     public void DomCollectionsAreIterableAndLegacyEventIsScoped(JsEngineEnum engine)
     {
         List<HtmlScriptError> errors = [];
@@ -112,6 +147,48 @@ public sealed class HtmlLightweightTests
             """, new() { ScriptEngine = engine, OnScriptError = errors.Add });
         Assert.Empty(errors);
         Assert.Equal("ab:true:true:true:true:false", page.Title);
+    }
+
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
+    public async Task TrustedBlobObjectUrlsCanLoadAndAreRevokedPerDocument(JsEngineEnum engine)
+    {
+        await using var server = new BrowserHttpFixture(_ => Response.Text("""
+            <body><script>
+            const blob = new Blob(["globalThis.blobRuns = (globalThis.blobRuns || 0) + 1"], {type:'text/javascript'});
+            const url = URL.createObjectURL(blob);
+            const script = document.createElement('script');
+            script.src = url;
+            script.onload = () => {
+                URL.revokeObjectURL(url);
+                const second = document.createElement('script');
+                second.src = url;
+                second.onerror = () => document.title = [blob.type, blob.size, blobRuns].join(':');
+                document.body.appendChild(second);
+            };
+            document.body.appendChild(script);
+            </script>
+            """));
+        List<HtmlScriptError> errors = [];
+        using var browser = new HtmlBrowser(new()
+        {
+            ScriptMode = HtmlBrowserScriptMode.TrustedInProcess,
+            ScriptOptions = new() { ScriptEngine = engine, OnScriptError = errors.Add }
+        });
+        await browser.NavigateAsync(server.Root).WaitAsync(TimeSpan.FromSeconds(10));
+        await browser.RunAsync(async () =>
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while (browser.Page!.Title.Length == 0 && !timeout.IsCancellationRequested)
+            {
+                browser.Page.PumpTasks();
+                await Task.Delay(10);
+            }
+            Assert.Equal("text/javascript:52:1", browser.Page.Title);
+            Assert.Single(errors);
+            Assert.Contains("Unknown or revoked script object URL", errors[0].Exception.Message);
+        });
     }
 
     [Fact]

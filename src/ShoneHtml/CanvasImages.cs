@@ -18,12 +18,6 @@ internal sealed partial class HtmlScriptHost
         internal HtmlRendererPixels? Pixels = pixels;
     }
 
-    private sealed class CanvasBlob(byte[] bytes, string mime) : JsObject
-    {
-        internal readonly byte[] Bytes = bytes;
-        internal readonly string Mime = mime;
-    }
-
     private HtmlRendererPixels? CanvasSource(JsValue source)
     {
         if (source.Data is CanvasBitmap bitmap) return bitmap.Pixels ?? throw new JsException(Error("InvalidStateError", "Closed ImageBitmap"));
@@ -33,7 +27,7 @@ internal sealed partial class HtmlScriptHost
             Interpreter.ChargeNativeWork(data.Bytes.Length / 4);
             return new(data.Width, data.Height, data.Bytes.ToArray());
         }
-        if (source.Data is CanvasBlob blob) return HtmlImageDecoder.Decode(blob.Bytes, contentType: blob.Mime, maximumPixels: HtmlCanvas.MaximumPixels);
+        if (source.Data is BlobObject blob) return HtmlImageDecoder.Decode(blob.Bytes, contentType: blob.Mime, maximumPixels: HtmlCanvas.MaximumPixels);
         var element = Element(source);
         if (element.LocalName == "img")
         {
@@ -67,7 +61,7 @@ internal sealed partial class HtmlScriptHost
         return JsValue.Undefined;
     }
 
-    private CanvasBlob? EncodeCanvas(JsValue receiver, JsValue type, JsValue quality)
+    private BlobObject? EncodeCanvas(JsValue receiver, JsValue type, JsValue quality)
     {
         var pixels = CanvasSource(receiver);
         if (pixels == null) return null;
@@ -85,10 +79,7 @@ internal sealed partial class HtmlScriptHost
         using var buffer = new MemoryStream();
         using var image = SixLabors.ImageSharp.Image.LoadPixelData<Rgba32>(pixels.Rgba, pixels.Width, pixels.Height);
         image.Save(buffer,encoder);
-        var result = new CanvasBlob(buffer.ToArray(),mime) { Prototype = (_window.Get("Blob").Data as JsObject)?.Get("prototype").Data as JsObject };
-        result.Set("type", JsValue.From(mime));
-        result.Set("size", JsValue.From((double)buffer.Length));
-        return result;
+        return new BlobObject(buffer.ToArray(), mime) { Prototype = _blobPrototype };
     }
 
     private JsValue CanvasPromise(Func<JsValue> create)

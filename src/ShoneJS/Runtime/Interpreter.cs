@@ -31,6 +31,8 @@ public sealed partial class Interpreter
     private CancellationToken _operationCancellation;
     internal CancellationToken CancellationToken { get; set; }
     internal int MaximumExecutionSteps { get; set; } = 10_000_000;
+    internal int MaximumRegExpInputLength { get; set; } = 262_144;
+    internal int MaximumStringSplitResults { get; set; } = 32_768;
     internal int MaximumPendingJobs { get => _promises.MaximumPendingJobs; set => _promises.MaximumPendingJobs = value; }
     /// <summary>Maximum loop and queued-job steps permitted by one script execution.</summary>
     public int MaximumLoopIterations { get; set; } = 1_000_000;
@@ -139,8 +141,11 @@ public sealed partial class Interpreter
             _errorPrototypes.Add(name, prototype);
             JsValue ConstructError(JsValue[] args) => JsValue.From(new JsError(name, args.Length == 0 || args[0].Type == JsType.Undefined ? "" : args[0].ToJsString()) { Prototype = prototype });
             var constructor = new JsFunction((_, args) => ConstructError(args), 1, ConstructError) { Prototype = _functionPrototype };
-            constructor.Set("prototype", JsValue.From(prototype));
-            prototype.Set("constructor", JsValue.From(constructor));
+            constructor.DefineOwnProperty("name", PropertyDescriptor.Data(JsValue.From(name), configurable: true));
+            constructor.DefineOwnProperty("prototype", PropertyDescriptor.Data(JsValue.From(prototype)));
+            prototype.DefineOwnProperty("constructor", PropertyDescriptor.Data(JsValue.From(constructor), writable: true, configurable: true));
+            prototype.DefineOwnProperty("name", PropertyDescriptor.Data(JsValue.From(name), writable: true, configurable: true));
+            prototype.DefineOwnProperty("message", PropertyDescriptor.Data(JsValue.From(""), writable: true, configurable: true));
             SetGlobal(name, JsValue.From(constructor));
         }
         Builtins.StructuredCloneBuiltins.Install(SetGlobal, (JsFunction)GetGlobal("Error").ObjectValue!, _objectPrototype, _arrayPrototype);
@@ -260,6 +265,9 @@ public sealed partial class Interpreter
             throw new InvalidOperationException("Execution nesting limit exceeded");
         if (_executionDepth > 0 && _remainingSteps-- <= 0) throw new InvalidOperationException("Execution step limit exceeded");
     }
+
+    internal static int ActiveMaximumRegExpInputLength => _executingInterpreter?.MaximumRegExpInputLength ?? 262_144;
+    internal static int ActiveMaximumStringSplitResults => _executingInterpreter?.MaximumStringSplitResults ?? 32_768;
 
     /// <summary>Charges work performed by a native callback to the active script execution budget.</summary>
     public static void ChargeNativeWork(long work = 1)

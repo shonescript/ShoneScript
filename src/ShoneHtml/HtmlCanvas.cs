@@ -89,7 +89,7 @@ internal sealed partial class HtmlCanvas(HtmlPage page, IElement element)
 
     internal HtmlRendererPixels? GetPixels()
     {
-        if (_rgba is null && _gpuDisplayList is not null) MaterializeGpuDisplayList();
+        if (_rgba is null) MaterializeGpuDisplayList();
         return _rgba is null ? null : _published ??= new(Width, Height, (byte[])_rgba.Clone());
     }
 
@@ -222,6 +222,7 @@ internal sealed partial class HtmlCanvas(HtmlPage page, IElement element)
 
     internal void ReadPixels(double x, double y, int width, int height, Span<byte> destination)
     {
+        if (_rgba is null) MaterializeGpuDisplayList();
         if (_rgba is null) return;
         var canvasWidth = Width;
         if (!CopyRegion(x, y, width, height, out var canvasX, out var canvasY, out var imageX, out var imageY,

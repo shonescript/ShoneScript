@@ -112,6 +112,35 @@ public sealed class HtmlScriptDeadlineTests
     }
 
     [Fact]
+    public void TrustedHtmlUsesLargerBoundedRegexAndSplitCeilings()
+    {
+        var errors = new List<HtmlScriptError>();
+        using var page = HtmlPage.Parse("""
+            <script>
+              const regexInput = 'a'.repeat(300000);
+              const splitInput = 'a,'.repeat(40000);
+              document.title = /a$/.test(regexInput) + '|' + splitInput.split(',').length;
+            </script>
+            """, new() { ScriptEngine = JsEngineEnum.ShoneJs, OnScriptError = errors.Add });
+        Assert.Empty(errors);
+        Assert.Equal("true|40001", page.Title);
+    }
+
+    [Fact]
+    public void CapacityGuardsAreBudgetErrorsButUserRangeErrorsAreNot()
+    {
+        var errors = new List<HtmlScriptError>();
+        using var page = HtmlPage.Parse("""
+            <script>const chunk = 'a'.repeat(1000000); /a/.test(chunk + chunk + chunk + chunk + chunk)</script>
+            <script>('a,'.repeat(300000)).split(',')</script>
+            <script>throw new RangeError('String split result limit exceeded')</script>
+            """, new() { ScriptEngine = JsEngineEnum.ShoneJs, OnScriptError = errors.Add });
+        Assert.Equal(3, errors.Count);
+        Assert.All(errors.Take(2), error => Assert.True(error.IsBudgetExceeded));
+        Assert.False(errors[2].IsBudgetExceeded);
+    }
+
+    [Fact]
     public void InterpreterStepLimitIsReportedAsBudget()
     {
         var errors = new List<HtmlScriptError>();

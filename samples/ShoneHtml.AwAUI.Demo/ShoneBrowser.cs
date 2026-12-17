@@ -1,10 +1,11 @@
 using System;
 using AwAUI.Threading;
+using ShoneHtml.SiteCompare;
 using AwAUI.UI;
 using AwAUI.WebView;
 using ShoneHtml;
 using ShoneHtml.AwAUI;
-using UiInput = AwAUI.UI.Input;
+using UiButton = AwAUI.UI.Button;
 using UiText = AwAUI.UI.Text;
 
 namespace ShoneBrowser;
@@ -24,6 +25,8 @@ public sealed class ShoneBrowser : Component
     private Timer? _framePump;
     private bool _mounted;
     private bool _lightContextInstalled;
+
+    private Uri? _lastCommittedAddress;
     private readonly State<string> _address;
     private readonly State<string> _status = new("ShoneHtml轻量模式准备中");
     private readonly State<bool> _useSystemKernel;
@@ -102,7 +105,7 @@ public sealed class ShoneBrowser : Component
     /// <summary>Creates the browser shell with an optional start address, script engine and kernel.</summary>
     public ShoneBrowser(string? startUrl, JsEngineEnum engine, bool systemKernel)
     {
-        _address = new State<string>(string.IsNullOrWhiteSpace(startUrl) ? "https://toolshu.com/fishbowl" : startUrl);
+        _address = new State<string>(string.IsNullOrWhiteSpace(startUrl) ? SiteCatalog.Fishbowl.Url : startUrl);
         _useSystemKernel = new State<bool>(systemKernel);
         _browser = new HtmlBrowser(new HtmlBrowserOptions
         {
@@ -153,26 +156,19 @@ public sealed class ShoneBrowser : Component
         var nativeMode = _useSystemKernel.Value;
         var toolbarChildren = new NodeList
         {
-            new Button("后退") { OnClick = _ => NavigateHistory(-1) },
-            new Button("前进") { OnClick = _ => NavigateHistory(1) },
-            new Button("刷新") { OnClick = _ => Reload() },
-            new UiInput
-            {
-                Style = "width: 50%; min-width: 300; color: black;",
-                Value = _address.Peek(),
-                Placeholder = "输入网址或域名",
-                OnInput = input => _address.Value = input.Value ?? "",
-                OnSubmit = _ => Navigate()
-            },
-            new Button("前往") { OnClick = _ => Navigate() },
-            new Button(nativeMode ? "ShoneHtml >" : "WebView >") { OnClick = _ => SwitchWebEngine() }
+            new UiButton("后退") { OnClick = _ => NavigateHistory(-1) },
+            new UiButton("前进") { OnClick = _ => NavigateHistory(1) },
+            new UiButton("刷新") { OnClick = _ => Reload() },
+            new BrowserAddressBar { Address = _address, Navigate = Navigate },
+            new UiButton("前往") { OnClick = _ => Navigate() },
+            new UiButton(nativeMode ? "ShoneHtml >" : "WebView >") { OnClick = _ => SwitchWebEngine() }
         };
         if (!nativeMode)
         {
-            toolbarChildren.Add(new Button("开始页") { OnClick = _ => LoadStartHtml() });
-            toolbarChildren.Add(new Button("V8") { OnClick = _ => SwitchScriptEngine(JsEngineEnum.ClearScriptV8) });
-            toolbarChildren.Add(new Button("Jaunt") { OnClick = _ => SwitchScriptEngine(JsEngineEnum.Jaunt) });
-            toolbarChildren.Add(new Button("ShoneJs") { OnClick = _ => SwitchScriptEngine(JsEngineEnum.ShoneJs) });
+            toolbarChildren.Add(new UiButton("开始页") { OnClick = _ => LoadStartHtml() });
+            toolbarChildren.Add(new UiButton("V8") { OnClick = _ => SwitchScriptEngine(JsEngineEnum.ClearScriptV8) });
+            toolbarChildren.Add(new UiButton("Jaunt") { OnClick = _ => SwitchScriptEngine(JsEngineEnum.Jaunt) });
+            toolbarChildren.Add(new UiButton("ShoneJs") { OnClick = _ => SwitchScriptEngine(JsEngineEnum.ShoneJs) });
         }
 
         Node content = nativeMode
@@ -190,7 +186,12 @@ public sealed class ShoneBrowser : Component
             Style = "width: 100%; height: 100%; display: flex; flex-direction: column; min-height: 0;",
             Children =
             [
-                new Div { Class = "shone-browser-toolbar", Children = toolbarChildren },
+                new Div
+                {
+                    Class = "shone-browser-toolbar",
+                    Style = "position: relative; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;",
+                    Children = toolbarChildren
+                },
                 new Div
                 {
                     Class = "shone-browser-status",
@@ -288,7 +289,11 @@ public sealed class ShoneBrowser : Component
         var hint = !_browser.IsLoading && _browser.Page?.WebGlRequested == true
             ? " · 轻量引擎不支持 WebGL，如显示异常请切换系统引擎" : "";
         _status.Value = $"{_browser.ScriptEngine}：{(_browser.Status is { Length: > 0 } status ? status : "Ready")}{hint}";
-        if (_browser.Address is { } address) _address.Value = address.AbsoluteUri;
+        if (!_browser.IsLoading && _browser.Address is { } address && address != _lastCommittedAddress)
+        {
+            _lastCommittedAddress = address;
+            _address.Value = address.AbsoluteUri;
+        }
     }
 
     private void InstallLightweightContext()

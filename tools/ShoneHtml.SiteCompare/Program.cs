@@ -39,6 +39,12 @@ internal static class Program
             await RunProbeAsync(options);
             return 0;
         }
+        if (options.Mode == "verify-verdict")
+        {
+            VerifyVerdict();
+            Console.WriteLine("Verdict checks passed.");
+            return 0;
+        }
 
         if (options.Mode == "once")
         {
@@ -74,13 +80,14 @@ internal static class Program
         foreach (var site in sites)
         foreach (var engine in engines)
         {
+            var siteOptions = options.ForSite(site.Key);
             Console.Write($"[{DateTime.Now:HH:mm:ss}] {site.Name} / {engine} ... ");
             SiteMetrics metrics;
             try
             {
-                metrics = options.Isolate
-                    ? await RunIsolatedWithBudgetRetryAsync(site, engine, options)
-                    : await RunSiteAsync(site, engine, options);
+                metrics = siteOptions.Isolate
+                    ? await RunIsolatedWithBudgetRetryAsync(site, engine, siteOptions)
+                    : await RunSiteAsync(site, engine, siteOptions);
             }
             catch (Exception error) { metrics = Failure(site, engine, error, Stopwatch.StartNew()); }
             results.Add(metrics);
@@ -88,7 +95,9 @@ internal static class Program
                               $"items={metrics.LayoutItems} | text={metrics.TextChars} | canvas={metrics.CanvasPainted}/{metrics.CanvasCount} | " +
                               $"svg={metrics.SvgInline}/{metrics.SvgImageDecoded} | jsErr={metrics.ScriptErrors} " +
                               $"(nonBudget={metrics.ScriptNonBudgetErrors}, budget={metrics.ScriptBudgetExceeded}) | " +
-                              $"attempts={metrics.BudgetAttempts} | resFail={metrics.ResourceFailures} | {metrics.ElapsedMs.ToString("F0", CultureInfo.InvariantCulture)}ms");
+                              $"attempts={metrics.BudgetAttempts} | resFail={metrics.ResourceFailures} " +
+                              $"(budget={metrics.ResourceBudgetFailures}, imageBudget={metrics.ImageBudgetFailures}) | " +
+                              $"{metrics.ElapsedMs.ToString("F0", CultureInfo.InvariantCulture)}ms");
             // Persist after every row so an abandoned navigation cannot lose finished measurements.
             if (options.Output is { Length: > 0 } partial)
                 File.WriteAllText(partial, JsonSerializer.Serialize(results, JsonContext.Default.ListSiteMetrics));
@@ -131,6 +140,8 @@ internal static class Program
                     ScriptMode = HtmlBrowserScriptMode.TrustedInProcess,
                     AllowTrustedCrossOriginRequests = true,
                     RequestTimeout = options.Timeout,
+                    MaximumPageResources = options.MaximumPageResources,
+                    MaximumPageResourceBytes = options.MaximumPageResourceBytes,
                     ScriptOptions = new HtmlPageOptions
                     {
                         ScriptEngine = engine,
@@ -208,11 +219,22 @@ internal static class Program
     {
         var first = await RunIsolatedAsync(site, engine, options);
         first.BudgetAttempts = 1;
-        if (!options.RetryOnBudget || engine != JsEngineEnum.ShoneJs || first.ScriptBudgetExceeded == 0) return first;
+        if (!options.RetryOnBudget || engine != JsEngineEnum.ShoneJs ||
+            first.ScriptBudgetExceeded == 0 && first.ResourceBudgetFailures == 0) return first;
 
         var retry = await RunIsolatedAsync(site, engine, options.WithEscalatedBudgets());
+        if (retry.Verdict is "TIMEOUT" or "HANG" or "CRASH" or "FAIL")
+        {
+            first.BudgetAttempts = 2;
+            first.InitialScriptBudgetExceeded = first.ScriptBudgetExceeded;
+            first.InitialResourceBudgetFailures = first.ResourceBudgetFailures;
+            first.BudgetEscalated = true;
+            first.RetryStatus = $"{retry.Verdict}: {retry.Status}";
+            return first;
+        }
         retry.BudgetAttempts = 2;
         retry.InitialScriptBudgetExceeded = first.ScriptBudgetExceeded;
+        retry.InitialResourceBudgetFailures = first.ResourceBudgetFailures;
         retry.BudgetEscalated = true;
         return retry;
     }
@@ -239,6 +261,8 @@ internal static class Program
                      "--page-script-timeout-seconds", ((int)options.PageScriptTimeout.TotalSeconds).ToString(CultureInfo.InvariantCulture),
                      "--max-execution-steps", options.MaximumExecutionSteps.ToString(CultureInfo.InvariantCulture),
                      "--max-loop-iterations", options.MaximumLoopIterations.ToString(CultureInfo.InvariantCulture),
+                     "--max-page-resources", options.MaximumPageResources.ToString(CultureInfo.InvariantCulture),
+                     "--max-page-resource-bytes", options.MaximumPageResourceBytes.ToString(CultureInfo.InvariantCulture),
                      "--out", resultFile
                  })
             start.ArgumentList.Add(argument);
@@ -386,6 +410,9 @@ internal static class Program
 
         var failures = page.ResourceFailures;
         metrics.ResourceFailures = failures.Count;
+        metrics.ResourceBudgetFailures = failures.Count(failure => failure.Category == HtmlResourceFailureCategory.Budget);
+        metrics.ImageBudgetFailures = failures.Count(failure => failure.Category == HtmlResourceFailureCategory.Budget &&
+            failure.Kind.Equals("image", StringComparison.OrdinalIgnoreCase));
         metrics.FailureKinds = failures
             .GroupBy(failure => $"{failure.Kind}/{failure.Category}")
             .OrderByDescending(group => group.Count())
@@ -402,9 +429,28 @@ internal static class Program
         if (metrics.HttpStatus is >= 400) return "HTTP" + metrics.HttpStatus;
         if (metrics.DomNodes < 20) return "EMPTY";
         if (metrics.ScriptErrors > 0 && metrics.LayoutItems == 0) return "BROKEN";
-        if (metrics.ScriptErrors > 0) return "PARTIAL";
         if (metrics.LayoutItems == 0) return "NOLAYOUT";
+        if (metrics.ResourceBudgetFailures > 0 || metrics.LayoutItems < 10) return "RESOURCE-LIMITED";
+        if (metrics.ScriptErrors > 0) return "PARTIAL";
         return "OK";
+    }
+
+    private static void VerifyVerdict()
+    {
+        var aliCloudLikePage = new SiteMetrics
+        {
+            DomNodes = 100,
+            LayoutItems = 1,
+            ImgCount = 81,
+            ResourceFailures = 81,
+            ResourceBudgetFailures = 81,
+            ImageBudgetFailures = 81
+        };
+        if (Verdict(aliCloudLikePage) != "RESOURCE-LIMITED")
+            throw new InvalidOperationException("A one-item layout with 81 image budget failures must not be OK.");
+        var healthyPage = new SiteMetrics { DomNodes = 100, LayoutItems = 20 };
+        if (Verdict(healthyPage) != "OK")
+            throw new InvalidOperationException("A healthy page with layout and no errors should remain OK.");
     }
 
     private static SiteMetrics Failure(Site site, JsEngineEnum engine, Exception error, Stopwatch stopwatch) => new()
@@ -517,56 +563,10 @@ internal static class Program
     }
 }
 
-internal sealed record Site(string Key, string Name, string Category, string Url);
-
-internal static class SiteCatalog
-{
-    // Common mainland-China sites, spanning search, portal, e-commerce, social, video, tech,
-    // government, map and travel — the mix a desktop browser must actually survive.
-    public static readonly Site Fishbowl = new("fishbowl", "Toolshu Fishbowl", "示例", "https://toolshu.com/fishbowl");
-    public static Site[] AllSites => [.. Sites, Fishbowl];
-
-    public static readonly Site[] Sites =
-    [
-        new("baidu", "百度", "搜索", "https://www.baidu.com/"),
-        new("sogou", "搜狗", "搜索", "https://www.sogou.com/"),
-        new("bing-cn", "必应中国", "搜索", "https://cn.bing.com/"),
-        new("qq", "腾讯网", "门户", "https://www.qq.com/"),
-        new("sina", "新浪", "门户", "https://www.sina.com.cn/"),
-        new("netease", "网易", "门户", "https://www.163.com/"),
-        new("sohu", "搜狐", "门户", "https://www.sohu.com/"),
-        new("ifeng", "凤凰网", "门户", "https://www.ifeng.com/"),
-        new("gov", "中国政府网", "政务", "https://www.gov.cn/"),
-        new("taobao", "淘宝", "电商", "https://www.taobao.com/"),
-        new("jd", "京东", "电商", "https://www.jd.com/"),
-        new("tmall", "天猫", "电商", "https://www.tmall.com/"),
-        new("pinduoduo", "拼多多", "电商", "https://www.pinduoduo.com/"),
-        new("meituan", "美团", "生活", "https://www.meituan.com/"),
-        new("dianping", "大众点评", "生活", "https://www.dianping.com/"),
-        new("ctrip", "携程", "旅行", "https://www.ctrip.com/"),
-        new("amap", "高德地图", "地图", "https://www.amap.com/"),
-        new("12306", "中国铁路12306", "出行", "https://www.12306.cn/"),
-        new("zhihu", "知乎", "社区", "https://www.zhihu.com/"),
-        new("weibo", "微博", "社交", "https://weibo.com/"),
-        new("douban", "豆瓣", "社区", "https://www.douban.com/"),
-        new("xiaohongshu", "小红书", "社交", "https://www.xiaohongshu.com/"),
-        new("bilibili", "哔哩哔哩", "视频", "https://www.bilibili.com/"),
-        new("iqiyi", "爱奇艺", "视频", "https://www.iqiyi.com/"),
-        new("youku", "优酷", "视频", "https://www.youku.com/"),
-        new("kuaishou", "快手", "视频", "https://www.kuaishou.com/"),
-        new("toutiao", "今日头条", "资讯", "https://www.toutiao.com/"),
-        new("csdn", "CSDN", "技术", "https://www.csdn.net/"),
-        new("juejin", "掘金", "技术", "https://juejin.cn/"),
-        new("cnblogs", "博客园", "技术", "https://www.cnblogs.com/"),
-        new("gitee", "Gitee", "技术", "https://gitee.com/"),
-        new("aliyun", "阿里云", "云服务", "https://www.aliyun.com/")
-    ];
-}
-
 internal sealed class Options
 {
     public const string Usage =
-        "Usage: ShoneHtml.SiteCompare [sites|probe] [--engine v8|shone|both] [--isolate] [--site key]... [--timeout-seconds N] [--settle-ms N] [--script-timeout-seconds N] [--page-script-timeout-seconds N] [--max-execution-steps N] [--max-loop-iterations N] [--retry-on-budget] [--out file.json]";
+        "Usage: ShoneHtml.SiteCompare [sites|probe|verify-verdict] [--engine v8|shone|both] [--isolate] [--site key]... [--timeout-seconds N] [--settle-ms N] [--script-timeout-seconds N] [--page-script-timeout-seconds N] [--max-execution-steps N] [--max-loop-iterations N] [--max-page-resources N] [--max-page-resource-bytes N] [--retry-on-budget] [--profile file.json] [--out file.json]";
 
     public string Mode { get; private set; } = "sites";
     public string Engine { get; private set; } = "both";
@@ -578,8 +578,23 @@ internal sealed class Options
     public TimeSpan PageScriptTimeout { get; private set; } = TimeSpan.FromSeconds(60);
     public int MaximumExecutionSteps { get; private set; } = 30_000_000;
     public int MaximumLoopIterations { get; private set; } = 5_000_000;
+    public int MaximumPageResources { get; private set; } = 512;
+    public int MaximumPageResourceBytes { get; private set; } = 32 * 1024 * 1024;
     public bool RetryOnBudget { get; private set; }
+    public string? ProfilePath { get; private set; }
     public string? Output { get; private set; }
+    private JsonElement? _siteProfiles;
+
+    public Options ForSite(string key)
+    {
+        var site = Copy();
+        if (_siteProfiles is { ValueKind: JsonValueKind.Object } profiles)
+        {
+            var profile = profiles.EnumerateObject().FirstOrDefault(property => property.Name.Equals(key, StringComparison.OrdinalIgnoreCase));
+            if (profile.Value.ValueKind == JsonValueKind.Object) site.ApplyBudgetProfile(profile.Value);
+        }
+        return site;
+    }
 
     public Options WithEscalatedBudgets() => new()
     {
@@ -589,8 +604,38 @@ internal sealed class Options
         PageScriptTimeout = TimeSpan.FromSeconds(Math.Min(300, PageScriptTimeout.TotalSeconds * 2)),
         MaximumExecutionSteps = (int)Math.Min(100_000_000L, (long)MaximumExecutionSteps * 2),
         MaximumLoopIterations = (int)Math.Min(50_000_000L, (long)MaximumLoopIterations * 2),
+        MaximumPageResources = (int)Math.Min(20_000, (long)MaximumPageResources * 2),
+        MaximumPageResourceBytes = (int)Math.Min(512L * 1024 * 1024, (long)MaximumPageResourceBytes * 2),
         RetryOnBudget = false
     };
+
+    private Options Copy() => new()
+    {
+        Mode = Mode, Engine = Engine, Isolate = Isolate, Sites = Sites,
+        Timeout = Timeout, SettleMilliseconds = SettleMilliseconds,
+        ScriptTimeout = ScriptTimeout, PageScriptTimeout = PageScriptTimeout,
+        MaximumExecutionSteps = MaximumExecutionSteps, MaximumLoopIterations = MaximumLoopIterations,
+        MaximumPageResources = MaximumPageResources, MaximumPageResourceBytes = MaximumPageResourceBytes,
+        RetryOnBudget = RetryOnBudget, ProfilePath = ProfilePath, Output = Output, _siteProfiles = _siteProfiles
+    };
+
+    private void ApplyBudgetProfile(JsonElement profile)
+    {
+        foreach (var property in profile.EnumerateObject())
+        {
+            var name = property.Name.Replace("-", "", StringComparison.Ordinal).Replace("_", "", StringComparison.Ordinal);
+            if (!property.Value.TryGetInt32(out var value)) continue;
+            switch (name.ToLowerInvariant())
+            {
+                case "scripttimeoutseconds": ScriptTimeout = TimeSpan.FromSeconds(ParseBounded(value.ToString(CultureInfo.InvariantCulture), 1, 120, name)); break;
+                case "pagescripttimeoutseconds": PageScriptTimeout = TimeSpan.FromSeconds(ParseBounded(value.ToString(CultureInfo.InvariantCulture), 1, 300, name)); break;
+                case "maximumexecutionsteps": MaximumExecutionSteps = ParseBounded(value.ToString(CultureInfo.InvariantCulture), 1, 100_000_000, name); break;
+                case "maximumloopiterations": MaximumLoopIterations = ParseBounded(value.ToString(CultureInfo.InvariantCulture), 1, 50_000_000, name); break;
+                case "maximumpageresources": MaximumPageResources = ParseBounded(value.ToString(CultureInfo.InvariantCulture), 1, 20_000, name); break;
+                case "maximumpageresourcebytes": MaximumPageResourceBytes = ParseBounded(value.ToString(CultureInfo.InvariantCulture), 1, 512 * 1024 * 1024, name); break;
+            }
+        }
+    }
 
     private static int ParseBounded(string value, int minimum, int maximum, string option)
     {
@@ -602,6 +647,23 @@ internal sealed class Options
     public static Options Parse(string[] args)
     {
         var options = new Options();
+        for (var index = 0; index < args.Length; index++)
+        {
+            if (args[index] != "--profile") continue;
+            if (index + 1 >= args.Length) throw new ArgumentException("--profile requires a JSON file.");
+            options.ProfilePath = args[index + 1];
+            using var profileDocument = JsonDocument.Parse(File.ReadAllText(options.ProfilePath));
+            var profileRoot = profileDocument.RootElement;
+            if (profileRoot.ValueKind != JsonValueKind.Object)
+                throw new ArgumentException("--profile JSON must be an object.");
+            if (profileRoot.TryGetProperty("defaults", out var profileDefaults) && profileDefaults.ValueKind == JsonValueKind.Object)
+                options.ApplyBudgetProfile(profileDefaults);
+            if (profileRoot.TryGetProperty("sites", out var profileSites) && profileSites.ValueKind == JsonValueKind.Object)
+                options._siteProfiles = profileSites.Clone();
+            else
+                options._siteProfiles = profileRoot.Clone();
+            break;
+        }
         for (var index = 0; index < args.Length; index++)
         {
             switch (args[index])
@@ -617,6 +679,9 @@ internal sealed class Options
                     break;
                 case "probe":
                     options.Mode = "probe";
+                    break;
+                case "verify-verdict":
+                    options.Mode = "verify-verdict";
                     break;
                 case "--engine" when index + 1 < args.Length:
                     options.Engine = args[++index].ToLowerInvariant();
@@ -648,8 +713,17 @@ internal sealed class Options
                 case "--max-loop-iterations" when index + 1 < args.Length:
                     options.MaximumLoopIterations = ParseBounded(args[++index], 1, 50_000_000, "--max-loop-iterations");
                     break;
+                case "--max-page-resources" when index + 1 < args.Length:
+                    options.MaximumPageResources = ParseBounded(args[++index], 1, 20_000, "--max-page-resources");
+                    break;
+                case "--max-page-resource-bytes" when index + 1 < args.Length:
+                    options.MaximumPageResourceBytes = ParseBounded(args[++index], 1, 512 * 1024 * 1024, "--max-page-resource-bytes");
+                    break;
                 case "--retry-on-budget":
                     options.RetryOnBudget = true;
+                    break;
+                case "--profile" when index + 1 < args.Length:
+                    options.ProfilePath = args[++index];
                     break;
                 case "--out" when index + 1 < args.Length:
                     options.Output = args[++index];
@@ -717,7 +791,9 @@ internal sealed class SiteMetrics
     public int ScriptNonBudgetErrors { get; set; }
     public int BudgetAttempts { get; set; } = 1;
     public int InitialScriptBudgetExceeded { get; set; }
+    public int InitialResourceBudgetFailures { get; set; }
     public bool BudgetEscalated { get; set; }
+    public string? RetryStatus { get; set; }
     public int HttpStatus { get; set; }
 
     public int DomNodes { get; set; }
@@ -770,6 +846,8 @@ internal sealed class SiteMetrics
     public int VideoCount { get; set; }
 
     public int ResourceFailures { get; set; }
+    public int ResourceBudgetFailures { get; set; }
+    public int ImageBudgetFailures { get; set; }
     public Dictionary<string, int> FailureKinds { get; set; } = [];
     public string[] FailureSamples { get; set; } = [];
 }

@@ -57,6 +57,13 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             MaximumExecutionSteps = options.MaximumExecutionSteps,
             CancellationToken = page.Lifetime
         };
+        if (Renderer is null)
+        {
+            // In-process HTML is caller-trusted and often scans concatenated framework payloads.
+            // Keep hard ceilings, while the ordinary engine and isolated renderer retain defaults.
+            engineOptions.MaximumRegExpInputLength = 4 * 1024 * 1024;
+            engineOptions.MaximumStringSplitResults = 262_144;
+        }
         if (Renderer is { } renderer)
         {
             engineOptions.MaximumExecutionSteps = Math.Min(engineOptions.MaximumExecutionSteps, 10_000_000);
@@ -414,7 +421,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         if (_projected is null)
             Run($"{source} Promise jobs", () => { _engine.DrainJobs(); success = true; });
         if (success)
-            Run($"{source} MutationObserver", FlushMutationObservers);
+            FlushMutationObservers(source);
         _checkpointFailed = !success;
         if (Renderer is { } renderer && !_page.Lifetime.IsCancellationRequested)
             Measure(_page.Document, renderer.Options.MaximumDocumentDepth, renderer.Options.MaximumDocumentNodes, includeRoot: true);
@@ -452,7 +459,8 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             // later scripts, timers, and DOM updates continue through the page pump.
             _report?.Invoke(new HtmlScriptError(source, error)
             {
-                IsBudgetExceeded = error is Jaunt.JsLimitExceededException || error is InvalidOperationException failure && IsEngineBudgetError(failure)
+                IsBudgetExceeded = error is Jaunt.JsLimitExceededException || error is JsException { IsBudgetExceeded: true } ||
+                    error is InvalidOperationException failure && IsEngineBudgetError(failure)
             });
         }
         ThrowIfRendererFailed();

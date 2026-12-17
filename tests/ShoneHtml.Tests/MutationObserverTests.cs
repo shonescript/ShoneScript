@@ -48,6 +48,31 @@ public sealed class MutationObserverTests
     [InlineData(JsEngineEnum.ShoneJs)]
     [InlineData(JsEngineEnum.ClearScriptV8)]
     [InlineData(JsEngineEnum.Jaunt)]
+    public void CallbackFailureDoesNotSkipOtherObservers(JsEngineEnum engine)
+    {
+        var errors = new List<HtmlScriptError>();
+        using var page = HtmlPage.Parse("""
+            <div id="target"></div>
+            <script>
+              var target = document.getElementById('target');
+              var first = new MutationObserver(function() { throw 'first failed'; });
+              var second = new MutationObserver(function() { document.title = 'delivered'; });
+              first.observe(target, {attributes:true});
+              second.observe(target, {attributes:true});
+              target.setAttribute('data-state', 'changed');
+            </script>
+            """, new() { ScriptEngine = engine, OnScriptError = errors.Add });
+
+        page.PumpTasks();
+
+        Assert.Equal("delivered", page.Title);
+        Assert.Contains(errors, error => error.Exception.Message.Contains("first failed", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
+    [InlineData(JsEngineEnum.Jaunt)]
     public void TakeRecordsReturnsQueuedRecordsAndDisconnectDropsFutureDelivery(JsEngineEnum engine)
     {
         var errors = new List<HtmlScriptError>();
