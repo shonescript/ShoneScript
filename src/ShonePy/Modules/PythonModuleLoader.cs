@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Shone
 // SPDX-License-Identifier: MIT
 
+using System.Text;
 using ShonePy.Parsing;
 
 namespace ShonePy.Modules;
@@ -59,7 +60,7 @@ internal sealed class PythonModuleLoader
             module[PyValue.From("__package__")] = PyValue.From(package ? name : name.Contains('.') ? name[..name.LastIndexOf('.')] : string.Empty);
             try
             {
-                string source = File.ReadAllText(sourcePath);
+                var source = ReadSource(sourcePath);
                 _execute(Parser.Parse(source, sourcePath), module);
                 if (parent is not null) parent[PyValue.From(leaf)] = PyValue.From(module);
                 return module;
@@ -71,5 +72,18 @@ internal sealed class PythonModuleLoader
             }
         }
         throw new PythonException("ModuleNotFoundError", $"No module named '{name}'");
+    }
+
+    private static string ReadSource(string path)
+    {
+        using var reader = new StreamReader(path, new UTF8Encoding(true, true), detectEncodingFromByteOrderMarks: false);
+        try
+        {
+            return reader.ReadToEnd();
+        }
+        catch (DecoderFallbackException)
+        {
+            throw new PythonException("SyntaxError", "source file is not valid UTF-8", fileName: path);
+        }
     }
 }

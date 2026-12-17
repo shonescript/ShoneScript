@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Shone
 // SPDX-License-Identifier: MIT
 
+using System.Text;
 using ShoneJs;
 using ShoneJs.Parsing;
 using ShoneJs.Runtime;
@@ -21,6 +22,8 @@ const string usage = """
            ShoneScript -h | --help
     Pipe a complete script to stdin or use the JavaScript prompt with no arguments.
     """;
+
+Console.OutputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
 var language = args is ["--py" or "--lisp" or "--lua" or "--prolog", ..] ? args[0] : null;
 if (language is not null) args = args[1..];
@@ -55,19 +58,14 @@ if (language is not null)
     {
         if (args is ["-e", var query]) return EvaluateProlog(query, "<command>");
         if (args.Length == 0 && Console.IsInputRedirected)
-            return EvaluateProlog(Console.In.ReadToEnd(), "<stdin>");
-        if (args is [var file])
-        {
-            try { return EvaluateProlog(File.ReadAllText(file), file); }
-            catch (IOException error) { Console.Error.WriteLine($"{file}: {error.Message}"); return 1; }
-            catch (UnauthorizedAccessException error) { Console.Error.WriteLine($"{file}: {error.Message}"); return 1; }
-        }
+            return EvaluateInput(EvaluateProlog);
+        if (args is [var file]) return EvaluateInput(EvaluateProlog, file);
     }
     else
     {
         if (args is ["-e", var script]) return EvaluateScript(language, script, "<command>");
         if (args.Length == 0 && Console.IsInputRedirected)
-            return EvaluateScript(language, Console.In.ReadToEnd(), "<stdin>");
+            return EvaluateInput((source, fileName) => EvaluateScript(language, source, fileName));
     }
     Console.Error.WriteLine(usage);
     return 2;
@@ -85,7 +83,7 @@ if (args.Length != 0)
 }
 
 if (Console.IsInputRedirected)
-    return Evaluate(engine, Console.In.ReadToEnd());
+    return EvaluateInput((source, _) => Evaluate(engine, source));
 
 Console.WriteLine("ShoneJs. Enter one script per line. Type .exit to quit.");
 while (true)
@@ -96,6 +94,31 @@ while (true)
         return 0;
     if (!string.IsNullOrWhiteSpace(line))
         Evaluate(engine, line);
+}
+
+static int EvaluateInput(Func<string, string, int> evaluate, string? file = null)
+{
+    var fileName = file ?? "<stdin>";
+    string source;
+    try
+    {
+        var encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: true, throwOnInvalidBytes: true);
+        using var reader = file is null
+            ? new StreamReader(Console.OpenStandardInput(), encoding, detectEncodingFromByteOrderMarks: false)
+            : new StreamReader(file, encoding, detectEncodingFromByteOrderMarks: false);
+        source = reader.ReadToEnd();
+    }
+    catch (DecoderFallbackException)
+    {
+        Console.Error.WriteLine($"{fileName}: Source is not valid UTF-8.");
+        return 1;
+    }
+    catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+    {
+        Console.Error.WriteLine($"{fileName}: {error.Message}");
+        return 1;
+    }
+    return evaluate(source, fileName);
 }
 
 static int EvaluateProlog(string source, string fileName)

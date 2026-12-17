@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Diagnostics;
+using System.Text;
 using Xunit;
 
 namespace ShoneLua.Tests;
@@ -27,6 +28,17 @@ public sealed class ScriptCliTests
     {
         var result = await Run(source, mode);
         Assert.Equal((0, "42" + Environment.NewLine, ""), result);
+    }
+
+    [Theory]
+    [InlineData(null, "'中文🙂'")]
+    [InlineData("--lisp", "(display \"中文🙂\") (newline)")]
+    [InlineData("--lua", "return '中文🙂'")]
+    [InlineData("--py", "'中文🙂'")]
+    public async Task StandardInputAndOutputUseUtf8(string? mode, string source)
+    {
+        var result = await Run("\uFEFF" + source, mode is null ? [] : [mode]);
+        Assert.Equal((0, "中文🙂" + Environment.NewLine, ""), result);
     }
 
     [Theory]
@@ -89,6 +101,9 @@ public sealed class ScriptCliTests
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
+            StandardInputEncoding = new UTF8Encoding(false, true),
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
             CreateNoWindow = true
         };
         start.ArgumentList.Add(cli);

@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Shone
 // SPDX-License-Identifier: MIT
 
+using System.Text;
+
 namespace ShonePy.Tests;
 
 public sealed class PythonSourceImportTests
@@ -30,6 +32,35 @@ public sealed class PythonSourceImportTests
         options.SearchPaths.Add(root.Path);
         var engine = new PythonEngine(options);
         Assert.Equal("True", engine.Evaluate("import sample\nfirst = sample\nimport sample\nfirst is sample").ToString());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ImportsUtf8SourceWithOrWithoutBom(bool bom)
+    {
+        using var root = new TempRoot();
+        root.Write("sample.py", "value = '中文🙂'\n", new UTF8Encoding(bom, true));
+        var options = new PythonOptions();
+        options.SearchPaths.Add(root.Path);
+        Assert.Equal("中文🙂", new PythonEngine(options).Evaluate("import sample\nsample.value").ToString());
+    }
+
+    [Fact]
+    public void RejectsUtf16SourceAndAllowsRetryWithUtf8()
+    {
+        using var root = new TempRoot();
+        root.Write("sample.py", "value = '中文'\n", Encoding.Unicode);
+        var options = new PythonOptions();
+        options.SearchPaths.Add(root.Path);
+        var engine = new PythonEngine(options);
+        var error = Assert.Throws<PythonException>(() => engine.Evaluate("import sample"));
+        Assert.Equal("SyntaxError", error.ErrorName);
+        Assert.Contains("UTF-8", error.Message);
+        Assert.Equal(System.IO.Path.Combine(root.Path, "sample.py"), error.FileName);
+
+        root.Write("sample.py", "value = '中文'\n");
+        Assert.Equal("中文", engine.Evaluate("import sample\nsample.value").ToString());
     }
 
     [Fact]
@@ -114,11 +145,11 @@ public sealed class PythonSourceImportTests
     private sealed class TempRoot : IDisposable
     {
         public string Path { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "shonepy-" + Guid.NewGuid().ToString("N"));
-        public void Write(string relativePath, string source)
+        public void Write(string relativePath, string source, Encoding? encoding = null)
         {
             string file = System.IO.Path.Combine(Path, relativePath.Replace('/', System.IO.Path.DirectorySeparatorChar));
             Directory.CreateDirectory(System.IO.Path.GetDirectoryName(file)!);
-            File.WriteAllText(file, source);
+            File.WriteAllText(file, source, encoding ?? new UTF8Encoding(false, true));
         }
         public void Dispose() => Directory.Delete(Path, recursive: true);
     }

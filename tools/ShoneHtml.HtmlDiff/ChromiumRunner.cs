@@ -39,7 +39,8 @@ internal static class ChromiumRunner
         Directory.CreateDirectory(profile);
         // 页面副本放在临时 profile 里，跑完随 profile 一起删掉，输出目录只留报告产物。
         var page = Path.Combine(profile, "conformance.html");
-        File.WriteAllText(page, options.Html, new UTF8Encoding(false));
+        // Chromium also needs to recognize UTF-8 for file URLs without a charset declaration.
+        File.WriteAllText(page, options.Html, new UTF8Encoding(true, true));
         var uri = new Uri(page).AbsoluteUri;
 
         var budget = System.Math.Max(options.SettleMs, 800) + 3000;

@@ -4,6 +4,7 @@
 using Microsoft.Extensions.Configuration;
 using ShoneProlog;
 using System.Diagnostics;
+using System.Text;
 using Xunit.Sdk;
 
 namespace ShoneProlog.Tests;
@@ -46,16 +47,20 @@ public sealed class PrologCliTests
     [Fact]
     public async Task StdinAndFileCanContainProgramAndQuery()
     {
-        const string input = "parent(alice, bob).\n?- parent(alice, X).\n";
+        const string input = "parent(alice, '中文🙂').\n?- parent(alice, X).\n";
         var stdin = await Run(input, "--prolog");
-        Assert.Equal((0, "X = bob." + Environment.NewLine, ""), stdin);
+        Assert.Equal((0, "X = '中文🙂'." + Environment.NewLine, ""), stdin);
 
         string file = Path.Combine(Path.GetTempPath(), $"prolog-{Guid.NewGuid():N}.pl");
         try
         {
-            await File.WriteAllTextAsync(file, input);
+            await File.WriteAllTextAsync(file, input, new UTF8Encoding(true, true));
             var script = await Run(null, "--prolog", file);
-            Assert.Equal((0, "X = bob." + Environment.NewLine, ""), script);
+            Assert.Equal(stdin, script);
+
+            await File.WriteAllTextAsync(file, input, Encoding.Unicode);
+            var invalid = await Run(null, "--prolog", file);
+            Assert.Equal((1, "", $"{file}: Source is not valid UTF-8.{Environment.NewLine}"), invalid);
         }
         finally { File.Delete(file); }
     }
@@ -72,7 +77,10 @@ public sealed class PrologCliTests
         var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
         {
             UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true,
-            RedirectStandardError = true, CreateNoWindow = true
+            RedirectStandardError = true, CreateNoWindow = true,
+            StandardInputEncoding = new UTF8Encoding(false, true),
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
         };
         start.ArgumentList.Add(cli);
         foreach (var argument in arguments) start.ArgumentList.Add(argument);

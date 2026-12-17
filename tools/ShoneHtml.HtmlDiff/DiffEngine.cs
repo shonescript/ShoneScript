@@ -439,7 +439,7 @@ internal static class DiffEngine
         }
 
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, builder.ToString());
+        File.WriteAllText(path, builder.ToString(), new UTF8Encoding(false, true));
         Console.WriteLine();
         Console.WriteLine("已写出 Markdown 报告：" + path);
     }
@@ -543,7 +543,7 @@ code{background:#eaeef2;padding:1px 4px;border-radius:4px}
 
         builder.AppendLine("</main></body></html>");
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, builder.ToString());
+        File.WriteAllText(path, builder.ToString(), new UTF8Encoding(false, true));
         Console.WriteLine("已写出 HTML 报告：" + path);
 
         void AppendShot(string label, string engine, ScreenshotCoverage coverage, string id)

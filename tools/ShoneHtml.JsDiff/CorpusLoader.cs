@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 
 namespace ShoneHtml.JsDiff;
@@ -16,8 +17,8 @@ public static class CorpusLoader
         var document = JsonSerializer.Deserialize<CorpusDocument>(File.ReadAllText(corpusPath), Options)
             ?? throw new InvalidDataException($"Corpus is empty: {corpusPath}");
         if (document.Cases.Count == 0) throw new InvalidDataException($"Corpus has no cases: {corpusPath}");
-        var shim = File.ReadAllText(shimPath);
-        return (document, shim);
+        using var shim = new StreamReader(shimPath, new UTF8Encoding(true, true), detectEncodingFromByteOrderMarks: false);
+        return (document, shim.ReadToEnd());
     }
 
     public static string BuildSource(FeatureCase feature, string shim) =>

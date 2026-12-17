@@ -1,3 +1,4 @@
+using System.Text;
 using AwAUI;
 using AwAUI.Graphics;
 using AwAUI.Imaging;
@@ -123,7 +124,8 @@ internal static class SelfTest
         DiffEngine.WriteHtml(html, cases, rows, light, web);
         foreach (var file in new[] { md, html })
         {
-            var report = File.ReadAllText(file);
+            var report = new UTF8Encoding(false, true).GetString(File.ReadAllBytes(file));
+            Check(!report.StartsWith('\uFEFF'), "报告应使用无 BOM 的 UTF-8");
             Check(report.Contains("截图覆盖：0/1") && report.Contains("last 超出截图范围"), "报告缺少截断诊断");
         }
         File.WriteAllBytes(path, [1, 2, 3]);

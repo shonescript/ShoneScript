@@ -334,11 +334,15 @@ public sealed partial class HtmlPage : IDisposable
     /// <summary>Parses HTML, a ShoneJs document, or Markdown. Enabled scripts require trusted input.</summary>
     public static HtmlPage Parse(string html, HtmlPageOptions? options = null) => ParseSource(html, options, default);
 
-    /// <summary>Reads a local HTML, ShoneJs, or Markdown document using the same format detection as <see cref="Parse"/>.</summary>
+    /// <summary>Reads a local UTF-8 HTML, ShoneJs, or Markdown document using the same format detection as <see cref="Parse"/>.</summary>
     public static async Task<HtmlPage> LoadFileAsync(string path, HtmlPageOptions? options = null,
         CancellationToken cancellationToken = default)
     {
-        var source = await File.ReadAllTextAsync(path, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        string source;
+        using (var reader = new StreamReader(path, new UTF8Encoding(true, true), detectEncodingFromByteOrderMarks: false,
+            new FileStreamOptions { Access = FileAccess.Read, Share = FileShare.Read, Options = FileOptions.Asynchronous | FileOptions.SequentialScan }))
+            source = await reader.ReadToEndAsync(cancellationToken);
         return ParseSource(source, options, cancellationToken);
     }
 

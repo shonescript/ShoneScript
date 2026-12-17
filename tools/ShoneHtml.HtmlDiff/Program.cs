@@ -1,3 +1,4 @@
+using System.Text;
 using ShoneHtml;
 using ShoneHtml.HtmlDiff;
 
@@ -182,8 +183,11 @@ internal sealed class CommandLine
         if (cssWidth > 0) Width = cssWidth;
     }
 
-    public RunOptions ToRunOptions() => new(Width, ViewportHeight, SettleMs, MaxSegments, Engine,
-        Path.GetFullPath(OutputDirectory), File.ReadAllText(HtmlPath));
+    public RunOptions ToRunOptions()
+    {
+        using var reader = new StreamReader(HtmlPath, new UTF8Encoding(true, true), detectEncodingFromByteOrderMarks: false);
+        return new(Width, ViewportHeight, SettleMs, MaxSegments, Engine, Path.GetFullPath(OutputDirectory), reader.ReadToEnd());
+    }
 
     private static void PrintHelp()
     {

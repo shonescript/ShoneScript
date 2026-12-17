@@ -1,3 +1,4 @@
+using System.Text;
 using AngleSharp.Dom;
 
 namespace ShoneHtml.Tests;
@@ -87,15 +88,33 @@ public sealed class HtmlDocumentSourceTests
         Assert.Contains("while (true)", limited.Document.Body!.TextContent);
     }
 
+    [Theory]
+    [InlineData(".html", "<h2>中文🙂</h2>", false)]
+    [InlineData(".js", "({ type: 'h2', value: '中文🙂' })", true)]
+    [InlineData(".md", "## 中文🙂", true)]
+    [InlineData(".tmp", "h2 { 30 + 12 }", false, "42")]
+    public async Task DetectsLocalUtf8FilesByContent(string extension, string source, bool bom, string expected = "中文🙂")
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"shone-html-{Guid.NewGuid():N}{extension}");
+        try
+        {
+            await File.WriteAllTextAsync(path, source, new UTF8Encoding(bom, true));
+            using var page = await HtmlPage.LoadFileAsync(path);
+            var heading = page.Document.QuerySelector("h2");
+            Assert.NotNull(heading);
+            Assert.Equal(expected, heading.TextContent);
+        }
+        finally { File.Delete(path); }
+    }
+
     [Fact]
-    public async Task DetectsLocalFilesByContent()
+    public async Task RejectsUtf16LocalFiles()
     {
         var path = Path.GetTempFileName();
         try
         {
-            await File.WriteAllTextAsync(path, "h2 { 30 + 12 }");
-            using var page = await HtmlPage.LoadFileAsync(path);
-            Assert.Equal("42", page.Document.QuerySelector("h2")!.TextContent);
+            await File.WriteAllTextAsync(path, "<h2>中文</h2>", Encoding.Unicode);
+            await Assert.ThrowsAsync<DecoderFallbackException>(() => HtmlPage.LoadFileAsync(path));
         }
         finally { File.Delete(path); }
     }
