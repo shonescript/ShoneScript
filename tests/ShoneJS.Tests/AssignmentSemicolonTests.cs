@@ -6,22 +6,16 @@ namespace ShoneJs.Tests;
 public sealed class AssignmentSemicolonTests
 {
     [Theory]
-    [InlineData("x += 3")]
-    [InlineData("x &&= 3")]
-    [InlineData("x ??= 3")]
-    [InlineData("obj.x = 3")]
-    [InlineData("obj['x'] = 3")]
-    [InlineData("[x] = [3]")]
-    [InlineData("({x} = {x:3})")]
-    [InlineData("(x = 3)")]
-    [InlineData("x = 1, x += 2")]
-    [InlineData("x = 3\nx")]
-    [InlineData("if (true) { x = 3 }")]
-    [InlineData("function f() { x = 3 }")]
-    [InlineData("const f = () => { x = 3 }")]
-    [InlineData("class C { static { x = 3 } }")]
-    public void AssignmentStatementsRequireExplicitSemicolon(string source) =>
-        Assert.Throws<JsSyntaxException>(() => new JsEngine().ParseScript(source));
+    [InlineData("let x=0; x = 3; x", 3)]
+    [InlineData("let x=0; x += 3; x", 3)]
+    [InlineData("let x; [x] = [3]; x", 3)]
+    [InlineData("let x=0; x = 3", 3)]
+    [InlineData("let x=0; x += 3", 3)]
+    [InlineData("let x=0; if (true) { x = 3 } x", 3)]
+    [InlineData("let x=0; function f() { x = 3 } f(); x", 3)]
+    [InlineData("let x=0; const f = () => { x = 3 }; f(); x", 3)]
+    public void AssignmentStatementsAllowJavaScriptAutomaticSemicolonInsertion(string source, int expected) =>
+        Assert.Equal((double)expected, new JsEngine().Evaluate(source).ToNumber());
 
     [Theory]
     [InlineData("let x; x = 3; x")]
@@ -34,16 +28,14 @@ public sealed class AssignmentSemicolonTests
     [InlineData("let x; const f=()=>x=3; f()")]
     [InlineData("let x; function f() { return x=3 } f()")]
     [InlineData("let x; function f(v) { return v } f(x=3)")]
-    public void ExplicitStatementsAndAssignmentExpressionsRemainValid(string source) =>
+    public void AssignmentExpressionsRemainValid(string source) =>
         Assert.Equal(3d, new JsEngine().Evaluate(source).ToNumber());
 
     [Fact]
-    public void EvalAndModuleUseTheSameStatementRule()
+    public void EvalAndModuleAllowAssignmentsWithoutSemicolons()
     {
         var engine = new JsEngine();
-        var evalRoot = Assert.IsType<JsObject>(engine.Evaluate("eval('x=3')").Data);
-        Assert.Equal(3d, evalRoot.Get("x").ToNumber());
-        Assert.Throws<JsSyntaxException>(() => engine.ParseModule("let x; x=3"));
-        Assert.NotNull(engine.ParseModule("let x; x=3;"));
+        Assert.Equal(3d, engine.Evaluate("let x=0; eval('x=3'); x").ToNumber());
+        Assert.NotNull(engine.ParseModule("let x; x=3"));
     }
 }

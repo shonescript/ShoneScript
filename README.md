@@ -6,7 +6,7 @@ ShoneScript 是基于 .NET 11 和 C# 编写的脚本解释器，支持 ShoneJS�
 
 ## 快速开始 JavaScript
 
-在仓库根目录使用 [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0) 运行以下命令。ShoneJS 在 JavaScript 基础上扩展文档语法，默认接受支持范围内的 TypeScript 语法。独立赋值语句必须以显式 `;` 结束。
+在仓库根目录使用 [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0) 运行以下命令。ShoneJS 是 JavaScript、JSON 和 JSON5 的严格超集，默认也接受支持范围内的 TypeScript 语法。
 
 ```bash
 dotnet run --project samples/ShoneScript.Cli -- -e "const n = 6; n * 7"
@@ -24,51 +24,31 @@ dotnet run --project samples/ShoneScript.Cli < script.js
 
 ## ShoneJS 语言
 
-ShoneJS 在 JavaScript 基础上扩展对象与文档语法。对象字面量保留标准的 `x: 1` 写法，也允许用 `x = 1` 初始化字段。后一种写法不会修改外部同名变量。解构赋值中的 `({ x = 1 } = source);` 仍按 JavaScript 规则指定默认值。
-
-### 赋值语句必须显式结束
-
-脚本语境中的独立赋值语句，包括 `=`、`+=`、`??=` 等复合赋值和解构赋值，必须以 `;` 结束。换行、右花括号和文件结束均不能代替这个分号。此规则适用于函数体、控制流、模块和由分号启用的脚本语境。顶层无分号输入属于文档字段列表，例如 `x=3` 求值为 `{ x: 3 }`。
-
-```js
-x = 3;                 // 合法赋值语句
-if (ready) { x += 1; }  // 控制流中的赋值也需要分号
-function f() { x = 3 } // 语法错误：函数体内的赋值语句缺少分号
-```
-
-对象字段初始化、箭头函数的表达式体、函数参数、`return` 的表达式和 `for` 头部仍按各自的表达式规则解析。普通表达式语句和变量声明保留原有的分号省略规则。这个要求与 JavaScript 自动分号插入存在兼容差异，因此当前 ShoneJS 并非标准 JavaScript 的完全兼容严格超集。
+ShoneJS 保持为 JavaScript、JSON 和 JSON5 的严格超集：这些格式的输入都可以直接解析运行；ShoneJS 的扩展语法不保证能被它们反向解析。JavaScript 的对象字段使用 `:`，对象简写和解构默认值遵循 JavaScript 规则，语句分号遵循 JavaScript 的自动插入规则。
 
 ### JSON 对象与数组
 
-可以把 JSON 数据直接放在表达式中。下面四个对象的字段和值相同。
+可以把 JSON 数据直接放在表达式中。下面两个对象的字段和值相同。
 
 ```js
 const a = { "x": 1, "y": 2 };
 const b = { x: 1, y: 2 };
-const c = { x = 1, y = 2 };
-const d = { x = 1, "y": 2 };
 ```
 
-`JsEngine.Evaluate`、`EvaluateTypeScript`、`eval` 和 CLI 支持直接读取根对象及数组。未加花括号的根字段也可直接写入。输入中没有分号时，根字段列表解析为对象；根字段之间可用逗号分隔，也可直接相邻。顶层出现分号时，按语句脚本解析并返回最后一条语句的计算结果。
+`JsEngine.Evaluate`、`EvaluateTypeScript`、`eval` 和 CLI 支持直接读取带花括号的根对象及根数组。根对象中的字段遵循 JSON/JSON5 及 JavaScript 对象字面量语法。独立的花括号根对象会作为对象解析；其他位置的花括号仍遵循 JavaScript 的语句块和表达式语法。
 
 | 根输入 | 结果 |
 |---|---|
-| `x=3` | 对象 `{ x: 3 }` |
-| `x:3` | 对象 `{ x: 3 }` |
-| `x=3 y=4` | 对象 `{ x: 3, y: 4 }` |
-| `{x=3}` | 对象 `{ x: 3 }` |
-| `{'x':3}` | 对象 `{ x: 3 }` |
-| `{x=3;}` | 数值 `3`，同时给变量 `x` 赋值 |
-| `{'x':3;}` | 数值 `3` |
+| `{"x":3}` | 对象 `{ x: 3 }` |
+| `{x:3}` | 对象 `{ x: 3 }` |
 | `{}` | 空对象 |
-
-字符串、注释、正则表达式中的 `;` 不参与根对象判定。对象内方法或函数体的分号归属于该函数。显式表达式中的 `{x:3}`、函数体、控制流和多语句脚本继续按所在语法位置解析。
+| `[1, 2]` | 数组 `[1, 2]` |
 
 ```js
 { "x": 1, "items": [2, 3] }
 ```
 
-完整 JSON 根对象或未加花括号的根字段文档都可直接传给 `Evaluate`，无需额外包装。
+完整 JSON/JSON5 根对象可直接传给 `Evaluate`，无需额外括号。
 
 读取 JSON 字符串请用 `JSON.parse`。它严格遵循 JSON 语法，并将 `"__proto__"` 保留为普通数据字段。JavaScript 对象字面量中的 `"__proto__": null` 会设置对象原型。
 
@@ -85,7 +65,7 @@ const config = {
 config.values[0] // 42
 ```
 
-`x = 1` 是 ShoneJS 扩展，超出 JSON5 语法范围。`JSON.parse` 仍会拒绝 JSON5 扩展。`Evaluate` 会执行代码，只应用于可信脚本。读取外部 JSON5 文件时请使用专用的数据解析器。
+JSON5 风格的对象和数组可直接传给 `Evaluate`。`JSON.parse` 仍严格遵循 JSON 语法，会拒绝 JSON5 扩展。`Evaluate` 会执行代码，只应用于可信脚本。
 
 ### TypeScript 默认启用
 

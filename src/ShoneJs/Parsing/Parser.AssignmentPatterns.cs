@@ -5,8 +5,8 @@ namespace ShoneJs.Parsing;
 
 public sealed partial class Parser
 {
-    // ShoneJS object initializers also form valid destructuring defaults when the
-    // surrounding assignment or loop delimiter identifies the object as a target.
+    // Object shorthand initializers become defaults only when assignment syntax
+    // identifies the object as a destructuring target.
 
     private Expr AssignmentPattern(Expr expression, Token delimiter)
     {
@@ -55,16 +55,8 @@ public sealed partial class Parser
                         }
                         if (property.Kind is not (ObjectPropertyKind.Data or ObjectPropertyKind.Prototype))
                             throw Error("Invalid assignment property", delimiter);
-                        if (property.IsShoneInitializer && property.Key is LiteralExpr { Value: string initializerName })
-                        {
-                            var identifier = new IdentifierExpr(initializerName) { Span = property.Key.Span };
-                            properties.Add(new ObjectBindingProperty(property.Key,
-                                new DefaultBindingPattern(ConvertTarget(identifier, allowDefault: false), property.Value), Computed: true));
-                        }
-                        else
-                        {
-                            properties.Add(new ObjectBindingProperty(property.Key, ConvertTarget(property.Value), Computed: true));
-                        }
+                        _coverInitializers.Remove(property.Key.Span.Start);
+                        properties.Add(new ObjectBindingProperty(property.Key, ConvertTarget(property.Value), Computed: true));
                     }
                     return new ObjectBindingPattern(properties, rest);
                 }

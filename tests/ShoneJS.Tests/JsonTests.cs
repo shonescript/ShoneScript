@@ -19,33 +19,16 @@ public class JsonTests
     [Theory]
     [InlineData("({\"x\":1,\"y\":2})")]
     [InlineData("({x:1, y:2,})")]
-    [InlineData("({x=1, y=2})")]
-    [InlineData("({x=1, \"y\":2})")]
     public void ObjectExpressionsProduceEquivalentData(string expression) =>
         Assert.Equal("{\"x\":1,\"y\":2}", new JsEngine().Evaluate($"JSON.stringify({expression})").ToJsString());
 
     [Theory]
-    [InlineData("x=1", 1, 0)]
-    [InlineData("x:1", 1, 0)]
-    [InlineData("x=1 y=2", 1, 2)]
-    [InlineData("x=1, y=2", 1, 2)]
-    [InlineData("x=1, 'y':2", 1, 2)]
-    [InlineData("x=1+2 y=4*2", 3, 8)]
-    public void UnbracedRootFieldsProduceAnObject(string source, int expectedX, int expectedY)
-    {
-        var root = Assert.IsType<JsObject>(new JsEngine().Evaluate(source).Data);
-        Assert.Equal((double)expectedX, root.Get("x").ToNumber());
-        if (expectedY != 0) Assert.Equal((double)expectedY, root.Get("y").ToNumber());
-    }
-
-    [Theory]
-    [InlineData("{x=3}")]
     [InlineData("{'x':3}")]
     [InlineData("{\"x\":3}")]
     [InlineData("{x:3}")]
-    [InlineData("/* ; */ {x=1+2, text:';', nested:{y:2},} // ;")]
-    [InlineData("{x=3, pattern:/;/, f(){return 1;}}")]
-    [InlineData("{x=3, format:`value;${1}`}")]
+    [InlineData("/* ; */ {x:1+2, text:';', nested:{y:2},} // ;")]
+    [InlineData("{x:3, pattern:/;/, f(){return 1;}}")]
+    [InlineData("{x:3, format:`value;${1}`}")]
     public void StandaloneObjectReturnsFieldsWithoutAssigningGlobals(string source)
     {
         var engine = new JsEngine();
@@ -55,38 +38,25 @@ public class JsonTests
         Assert.Equal(9d, engine.GetGlobal("x").ToNumber());
     }
 
-    [Theory]
-    [InlineData("{x=3;}")]
-    [InlineData("{'x':3;}")]
-    [InlineData("{\"x\":1+2;}")]
-    [InlineData("{x:3;}")]
-    [InlineData("{let n: number = 1; 'x':n+2;}")]
-    [InlineData("{'first':0; 'second':3;}")]
-    public void RootBlockReturnsCompletionValue(string source) =>
-        Assert.Equal(3d, new JsEngine().Evaluate(source).Data);
-
     [Fact]
-    public void RootRuleOnlyAppliesToStandaloneBraces()
+    public void StandaloneJsonObjectAndArrayRootsAreAccepted()
     {
         var engine = new JsEngine();
         Assert.IsType<JsObject>(engine.Evaluate("{}").Data);
-        Assert.Equal(3d, engine.Evaluate("{x=3;}").Data);
-        Assert.Equal(3d, engine.GetGlobal("x").Data);
-        Assert.Equal(4d, engine.Evaluate("{x=4;} x").Data);
-        Assert.Equal(5d, engine.Evaluate("if (true) {x=5;} x").Data);
-        Assert.Equal(6d, engine.Evaluate("eval(\"{'x':6}\").x").Data);
-        Assert.Equal(7d, engine.EvaluateTypeScript("{x=7 as number}").Data is JsObject obj ? obj.Get("x").Data : null);
+        Assert.Equal(2d, engine.Evaluate("[1, 2]").Data is JsArray array ? array.Get("length").ToNumber() : 0d);
+        engine.SetGlobal("x", JsValue.From(0d));
+        Assert.Equal(3d, engine.Evaluate("x=3").ToNumber());
+        Assert.Equal(3d, engine.GetGlobal("x").ToNumber());
+        Assert.Throws<ShoneJs.Parsing.JsSyntaxException>(() => engine.ParseScript("{x=3}"));
     }
 
     [Fact]
-    public void LargeRootObjectsAndBlockRollbackPreserveTokens()
+    public void LargeRootJsonObjectPreservesTokens()
     {
         var engine = new JsEngine();
-        var fields = string.Join(",", Enumerable.Range(0, 256).Select(i => $"x{i}={i}"));
+        var fields = string.Join(",", Enumerable.Range(0, 256).Select(i => $"x{i}:{i}"));
         var root = Assert.IsType<JsObject>(engine.Evaluate("{" + fields + "}").Data);
         Assert.Equal(255d, root.Get("x255").ToNumber());
-        Assert.Equal(255d, engine.Evaluate("{" + fields + ";}").ToNumber());
-        Assert.Equal(255d, engine.GetGlobal("x255").ToNumber());
     }
 
     [Fact]

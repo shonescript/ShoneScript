@@ -34,6 +34,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
     private bool _strict = forceStrict || goal == ParseGoal.Module;
     private PrivateNameScope? _privateNameScope;
     private readonly List<PrivateNameScope> _privateNameScopes = [];
+    private readonly HashSet<SourcePosition> _coverInitializers = [];
 
     private sealed class PrivateNameScope(PrivateNameScope? parent)
     {
@@ -98,40 +99,9 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         return statements;
     }
 
-    // A standalone braced object is an expression. An explicit field-level ';' ends
-    // the object grammar, so the normal statement parser handles the block instead.
+    // A standalone braced object is an expression, allowing JSON and JSON5 roots.
     private List<Stmt> ScriptBody()
     {
-        if (IsRootDocumentFieldStart())
-        {
-            var rewind = BeginSpeculation();
-            var committed = false;
-            try
-            {
-                var document = RootDocument();
-                if (Current.Kind == TokenKind.End)
-                {
-                    committed = true;
-                    return [new ExprStmt(document) { Span = document.Span }];
-                }
-            }
-            catch (JsSyntaxException)
-            {
-                // If this is not a complete field list, use the script grammar below.
-            }
-            finally
-            {
-                if (!committed)
-                {
-                    _index = 0;
-                    _pendingTypeClosers = 0;
-                    _strict = forceStrict || goal == ParseGoal.Module;
-                }
-                EndSpeculation(rewind);
-            }
-            _privateNameScopes.Clear();
-        }
-
         if (Current.Kind == TokenKind.LeftBrace)
         {
             var rewind = BeginSpeculation();
@@ -157,6 +127,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
                 {
                     _index = 0;
                     _pendingTypeClosers = 0;
+                    _coverInitializers.Clear();
                     _strict = savedStrict;
                 }
                 EndSpeculation(rewind);
@@ -165,37 +136,6 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             _privateNameScopes.Clear();
         }
         return StatementList(TokenKind.End, directives: true);
-    }
-
-    private bool IsRootDocumentFieldStart() => Current.Kind is TokenKind.Identifier or TokenKind.String or TokenKind.Number &&
-        PeekToken(1).Kind is TokenKind.Equal or TokenKind.Colon;
-
-    private ObjectExpr RootDocument()
-    {
-        var start = Current.Start;
-        var properties = new List<ObjectProperty>();
-        while (Current.Kind != TokenKind.End && Current.Kind != TokenKind.Semicolon)
-        {
-            var key = Take();
-            Expr propertyKey = key.Kind switch
-            {
-                TokenKind.String => StringLiteral(key) with { Span = key.Span },
-                TokenKind.Number => new LiteralExpr(Number(key)) { Span = key.Span },
-                TokenKind.Identifier => new LiteralExpr(key.Text) { Span = key.Span },
-                _ => throw Error("Expected root document field name", key)
-            };
-            var delimiter = Take();
-            if (delimiter.Kind is not (TokenKind.Equal or TokenKind.Colon))
-                throw Error("Expected '=' or ':' after root document field name", delimiter);
-            var value = Expression(1);
-            properties.Add(new ObjectProperty(propertyKey, value, IsShoneInitializer: delimiter.Kind == TokenKind.Equal));
-            if (Current.Kind == TokenKind.Comma) Take();
-            else if (Current.Kind == TokenKind.End) break;
-            else if (Current.Kind == TokenKind.Semicolon) break;
-            else if (!IsRootDocumentFieldStart()) throw Error("Expected another root document field", Current);
-        }
-        var end = Previous.End;
-        return new ObjectExpr(properties) { Span = new(start, end) };
     }
 
     public List<Stmt> ParseTypeScript()
@@ -218,7 +158,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
 
     // Directive prologues must be handled before ordinary statements so "use strict"
     // can affect validation of the rest of the containing scope.
-    private List<Stmt> StatementList(TokenKind end, bool directives = false, bool rejectStrictDirective = false, bool rootBlock = false)
+    private List<Stmt> StatementList(TokenKind end, bool directives = false, bool rejectStrictDirective = false)
     {
         var statements = new List<Stmt>();
         var functionsAreLexical = end == TokenKind.End ? goal == ParseGoal.Module : !directives;
@@ -226,16 +166,6 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         while (Current.Kind != end && Current.Kind != TokenKind.End)
         {
             var start = Current;
-            if (rootBlock && start.Kind == TokenKind.String && PeekToken(1).Kind == TokenKind.Colon)
-            {
-                ValidateString(Take());
-                Take(); // A quoted field in a root block contributes its expression's completion value.
-                var value = Expression();
-                if (IsAssignmentStatement(value)) Need(TokenKind.Semicolon);
-                else Semicolon();
-                statements.Add(new ExprStmt(value) { Span = SpanFrom(start.Start) });
-                continue;
-            }
             var statement = typeScript ? TypeScriptStatement() ?? Statement() : Statement();
             statements.Add(statement);
             if (!directives) continue;
@@ -387,30 +317,17 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
                 statement = LabelledStatement();
                 break;
             default:
-                var expression = Expression();
-                statement = new ExprStmt(expression);
-                if (IsAssignmentStatement(expression)) Need(TokenKind.Semicolon);
-                else Semicolon();
+                statement = new ExprStmt(Expression());
+                Semicolon();
                 break;
         }
         return statement with { Span = SpanFrom(start.Start) };
     }
 
-    private static bool IsAssignmentStatement(Expr expression) => expression switch
-    {
-        AssignExpr or CompoundAssignExpr or DestructuringAssignExpr => true,
-        SequenceExpr sequence => sequence.Expressions.Any(IsAssignmentStatement),
-        TypeAssertionExpr assertion => IsAssignmentStatement(assertion.Expression),
-        SatisfiesExpr satisfies => IsAssignmentStatement(satisfies.Expression),
-        NonNullExpr nonNull => IsAssignmentStatement(nonNull.Expression),
-        _ => false
-    };
-
     private BlockStmt Block(bool directives = false, bool rejectStrictDirective = false)
     {
-        var rootBlock = _index == 0 && goal == ParseGoal.Script;
         var start = Need(TokenKind.LeftBrace);
-        var body = StatementList(TokenKind.RightBrace, directives, rejectStrictDirective, rootBlock);
+        var body = StatementList(TokenKind.RightBrace, directives, rejectStrictDirective);
         Need(TokenKind.RightBrace);
         return new BlockStmt(body) { Span = SpanFrom(start.Start), IsStrict = _strict };
     }
@@ -641,6 +558,8 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
 
     private void ValidatePrivateNameReferences()
     {
+        if (_coverInitializers.Count != 0)
+            throw Error("Shorthand initializer requires a destructuring assignment", _coverInitializers.First());
         foreach (var scope in _privateNameScopes)
         foreach (var (name, token) in scope.References)
         {
@@ -1388,13 +1307,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             else throw Error("Expected property name", key);
 
             Expr value;
-            var isShoneInitializer = false;
-            if (!isAsyncMethod && kind == ObjectPropertyKind.Data && key.Kind == TokenKind.Identifier && Match(TokenKind.Equal))
-            {
-                value = ExpressionWithIn(1);
-                isShoneInitializer = true;
-            }
-            else if (!isAsyncMethod && kind == ObjectPropertyKind.Data && Match(TokenKind.Colon))
+            if (!isAsyncMethod && kind == ObjectPropertyKind.Data && Match(TokenKind.Colon))
             {
                 if (!computed && key.Text == "__proto__")
                 {
@@ -1440,9 +1353,14 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             else if (!isAsyncMethod && kind == ObjectPropertyKind.Data && key.Kind == TokenKind.Identifier)
             {
                 value = Identifier(key) with { Span = key.Span };
+                if (Match(TokenKind.Equal))
+                {
+                    _coverInitializers.Add(key.Start);
+                    value = new AssignExpr(value, ExpressionWithIn(1)) { Span = SpanFrom(key.Start) };
+                }
             }
             else throw Error("Expected property initializer or method", Current);
-            properties.Add(new ObjectProperty(name, value, kind, isShoneInitializer));
+            properties.Add(new ObjectProperty(name, value, kind));
             if (!Match(TokenKind.Comma)) break;
         }
         var trailingComma = Previous.Kind == TokenKind.Comma;
