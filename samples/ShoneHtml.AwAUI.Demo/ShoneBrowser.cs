@@ -9,7 +9,7 @@ using UiText = AwAUI.UI.Text;
 
 namespace ShoneBrowser;
 
-public sealed class WebBrowser : Component
+public sealed class ShoneBrowser : Component
 {
     private readonly HtmlBrowser _browser;
     private readonly HtmlBrowserView _view;
@@ -25,7 +25,7 @@ public sealed class WebBrowser : Component
     private bool _mounted;
     private bool _lightContextInstalled;
     private readonly State<string> _address;
-    private readonly State<string> _status = new("ShoneHtml 轻量模式准备中");
+    private readonly State<string> _status = new("ShoneHtml轻量模式准备中");
     private readonly State<bool> _useSystemKernel;
 
     private const string StartHtml = """
@@ -95,12 +95,12 @@ public sealed class WebBrowser : Component
     </html>
     """;
 
-    public WebBrowser() : this(null, JsEngineEnum.ClearScriptV8, false)
+    public ShoneBrowser() : this(null, JsEngineEnum.ClearScriptV8, false)
     {
     }
 
     /// <summary>Creates the browser shell with an optional start address, script engine and kernel.</summary>
-    public WebBrowser(string? startUrl, JsEngineEnum engine, bool systemKernel)
+    public ShoneBrowser(string? startUrl, JsEngineEnum engine, bool systemKernel)
     {
         _address = new State<string>(string.IsNullOrWhiteSpace(startUrl) ? "https://toolshu.com/fishbowl" : startUrl);
         _useSystemKernel = new State<bool>(systemKernel);
@@ -158,20 +158,21 @@ public sealed class WebBrowser : Component
             new Button("刷新") { OnClick = _ => Reload() },
             new UiInput
             {
+                Style = "width: 50%; min-width: 300; color: black;",
                 Value = _address.Peek(),
                 Placeholder = "输入网址或域名",
                 OnInput = input => _address.Value = input.Value ?? "",
                 OnSubmit = _ => Navigate()
             },
             new Button("前往") { OnClick = _ => Navigate() },
-            new Button(nativeMode ? "ShoneHtml轻量模式" : "WebView系统模式") { OnClick = _ => SwitchWebEngine() }
+            new Button(nativeMode ? "ShoneHtml >" : "WebView >") { OnClick = _ => SwitchWebEngine() }
         };
         if (!nativeMode)
         {
-            toolbarChildren.Add(new Button("内置网页测试") { OnClick = _ => LoadStartHtml() });
-            toolbarChildren.Add(new Button("切换为ClearScriptV8引擎") { OnClick = _ => SwitchScriptEngine(JsEngineEnum.ClearScriptV8) });
-            toolbarChildren.Add(new Button("切换为ShoneJs引擎") { OnClick = _ => SwitchScriptEngine(JsEngineEnum.ShoneJs) });
-            toolbarChildren.Add(new Button("切换为Jaunt引擎") { OnClick = _ => SwitchScriptEngine(JsEngineEnum.Jaunt) });
+            toolbarChildren.Add(new Button("开始页") { OnClick = _ => LoadStartHtml() });
+            toolbarChildren.Add(new Button("V8") { OnClick = _ => SwitchScriptEngine(JsEngineEnum.ClearScriptV8) });
+            toolbarChildren.Add(new Button("Jaunt") { OnClick = _ => SwitchScriptEngine(JsEngineEnum.Jaunt) });
+            toolbarChildren.Add(new Button("ShoneJs") { OnClick = _ => SwitchScriptEngine(JsEngineEnum.ShoneJs) });
         }
 
         Node content = nativeMode

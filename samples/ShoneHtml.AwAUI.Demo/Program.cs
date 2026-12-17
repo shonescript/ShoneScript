@@ -19,14 +19,14 @@ internal static class Program
 
         // Optional launch options so the same demo can be driven site-by-site from a script:
         //   --url https://www.baidu.com/  --engine v8|shone|jaunt  --system
-        BrowserApplication.StartupUrl = ArgumentValue(args, "--url");
-        BrowserApplication.StartupEngine = ArgumentValue(args, "--engine")?.ToLowerInvariant() switch
+        ShoneBrowserApp.StartupUrl = ArgumentValue(args, "--url");
+        ShoneBrowserApp.StartupEngine = ArgumentValue(args, "--engine")?.ToLowerInvariant() switch
         {
             "shone" => JsEngineEnum.ShoneJs,
             "jaunt" => JsEngineEnum.Jaunt,
             _ => JsEngineEnum.ClearScriptV8
         };
-        BrowserApplication.StartupSystemKernel = Array.IndexOf(args, "--system") >= 0;
+        ShoneBrowserApp.StartupSystemKernel = Array.IndexOf(args, "--system") >= 0;
 
         return AwAppBuilder.Create()
             .UsePlatformDetect()
@@ -34,7 +34,7 @@ internal static class Program
             .UseGpuRenderer(Array.IndexOf(args, "--software") < 0)
             .UseDefaultTextEngine()
             .ConfigureHost(host => host.UseFluentTheme())
-            .Run<BrowserApplication>(args);
+            .Run<ShoneBrowserApp>(args);
     }
 
     private static string? ArgumentValue(string[] args, string name)

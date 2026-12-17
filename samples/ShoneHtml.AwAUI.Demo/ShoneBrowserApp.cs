@@ -5,7 +5,7 @@ using ShoneHtml;
 
 namespace ShoneBrowser;
 
-public sealed class BrowserApplication : Application
+public sealed class ShoneBrowserApp : Application
 {
     /// <summary>Optional start address supplied by <c>--url</c>.</summary>
     public static string? StartupUrl { get; set; }
@@ -16,7 +16,7 @@ public sealed class BrowserApplication : Application
 
     public override void OnFrameworkInitializationCompleted()
     {
-        var shell = new WebBrowser(StartupUrl, StartupEngine, StartupSystemKernel);
+        var shell = new ShoneBrowser(StartupUrl, StartupEngine, StartupSystemKernel);
         switch (Lifetime)
         {
             case DesktopApplicationLifetime desktop:
