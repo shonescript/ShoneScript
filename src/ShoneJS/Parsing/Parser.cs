@@ -102,6 +102,36 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
     // the object grammar, so the normal statement parser handles the block instead.
     private List<Stmt> ScriptBody()
     {
+        if (IsRootDocumentFieldStart())
+        {
+            var rewind = BeginSpeculation();
+            var committed = false;
+            try
+            {
+                var document = RootDocument();
+                if (Current.Kind == TokenKind.End)
+                {
+                    committed = true;
+                    return [new ExprStmt(document) { Span = document.Span }];
+                }
+            }
+            catch (JsSyntaxException)
+            {
+                // If this is not a complete field list, use the script grammar below.
+            }
+            finally
+            {
+                if (!committed)
+                {
+                    _index = 0;
+                    _pendingTypeClosers = 0;
+                    _strict = forceStrict || goal == ParseGoal.Module;
+                }
+                EndSpeculation(rewind);
+            }
+            _privateNameScopes.Clear();
+        }
+
         if (Current.Kind == TokenKind.LeftBrace)
         {
             var rewind = BeginSpeculation();
@@ -135,6 +165,37 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             _privateNameScopes.Clear();
         }
         return StatementList(TokenKind.End, directives: true);
+    }
+
+    private bool IsRootDocumentFieldStart() => Current.Kind is TokenKind.Identifier or TokenKind.String or TokenKind.Number &&
+        PeekToken(1).Kind is TokenKind.Equal or TokenKind.Colon;
+
+    private ObjectExpr RootDocument()
+    {
+        var start = Current.Start;
+        var properties = new List<ObjectProperty>();
+        while (Current.Kind != TokenKind.End && Current.Kind != TokenKind.Semicolon)
+        {
+            var key = Take();
+            Expr propertyKey = key.Kind switch
+            {
+                TokenKind.String => StringLiteral(key) with { Span = key.Span },
+                TokenKind.Number => new LiteralExpr(Number(key)) { Span = key.Span },
+                TokenKind.Identifier => new LiteralExpr(key.Text) { Span = key.Span },
+                _ => throw Error("Expected root document field name", key)
+            };
+            var delimiter = Take();
+            if (delimiter.Kind is not (TokenKind.Equal or TokenKind.Colon))
+                throw Error("Expected '=' or ':' after root document field name", delimiter);
+            var value = Expression(1);
+            properties.Add(new ObjectProperty(propertyKey, value, IsShoneInitializer: delimiter.Kind == TokenKind.Equal));
+            if (Current.Kind == TokenKind.Comma) Take();
+            else if (Current.Kind == TokenKind.End) break;
+            else if (Current.Kind == TokenKind.Semicolon) break;
+            else if (!IsRootDocumentFieldStart()) throw Error("Expected another root document field", Current);
+        }
+        var end = Previous.End;
+        return new ObjectExpr(properties) { Span = new(start, end) };
     }
 
     public List<Stmt> ParseTypeScript()

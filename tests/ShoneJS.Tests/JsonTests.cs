@@ -25,6 +25,20 @@ public class JsonTests
         Assert.Equal("{\"x\":1,\"y\":2}", new JsEngine().Evaluate($"JSON.stringify({expression})").ToJsString());
 
     [Theory]
+    [InlineData("x=1", 1, 0)]
+    [InlineData("x:1", 1, 0)]
+    [InlineData("x=1 y=2", 1, 2)]
+    [InlineData("x=1, y=2", 1, 2)]
+    [InlineData("x=1, 'y':2", 1, 2)]
+    [InlineData("x=1+2 y=4*2", 3, 8)]
+    public void UnbracedRootFieldsProduceAnObject(string source, int expectedX, int expectedY)
+    {
+        var root = Assert.IsType<JsObject>(new JsEngine().Evaluate(source).Data);
+        Assert.Equal((double)expectedX, root.Get("x").ToNumber());
+        if (expectedY != 0) Assert.Equal((double)expectedY, root.Get("y").ToNumber());
+    }
+
+    [Theory]
     [InlineData("{x=3}")]
     [InlineData("{'x':3}")]
     [InlineData("{\"x\":3}")]
