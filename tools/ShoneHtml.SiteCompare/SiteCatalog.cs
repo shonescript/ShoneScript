@@ -6,11 +6,15 @@ internal static class SiteCatalog
 {
     // Common mainland-China sites, spanning search, portal, e-commerce, social, video, tech,
     // government, map and travel — the mix a desktop browser must actually survive.
-    public static readonly Site Fishbowl = new("fishbowl", "Toolshu Fishbowl", "示例", "https://toolshu.com/fishbowl");
-    public static Site[] AllSites => [.. Sites, Fishbowl];
+    public static readonly Site Default = new("arc", "UiArc", "UI组件", "https://uiarc.dev/");
+    public static Site[] AllSites => [.. Sites, Default];
 
     public static readonly Site[] Sites =
     [
+        new("arc", "UiArc", "UI组件", "https://uiarc.dev/"),
+        new("ebtool", "易白", "测试", "https://ebtool.com/zh-CN/html5-test/"),
+        new("h5test", "html5test", "测试", "https://html5test.com/"),
+        new("fishbowl", "Toolshu Fishbowl", "示例", "https://toolshu.com/fishbowl"),
         new("baidu", "百度", "搜索", "https://www.baidu.com/"),
         new("sogou", "搜狗", "搜索", "https://www.sogou.com/"),
         new("bing-cn", "必应中国", "搜索", "https://cn.bing.com/"),

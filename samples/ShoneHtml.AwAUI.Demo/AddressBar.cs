@@ -4,7 +4,7 @@ using ComboBox = AwAUI.Controls.ComboBox;
 
 namespace ShoneBrowser;
 
-internal sealed partial class BrowserAddressBar : Component
+internal sealed partial class AddressBar : Component
 {
     public State<string> Address { get; set; } = null!;
     public Action Navigate { get; set; } = null!;

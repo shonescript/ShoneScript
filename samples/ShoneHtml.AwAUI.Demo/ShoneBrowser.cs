@@ -105,7 +105,7 @@ public sealed class ShoneBrowser : Component
     /// <summary>Creates the browser shell with an optional start address, script engine and kernel.</summary>
     public ShoneBrowser(string? startUrl, JsEngineEnum engine, bool systemKernel)
     {
-        _address = new State<string>(string.IsNullOrWhiteSpace(startUrl) ? SiteCatalog.Fishbowl.Url : startUrl);
+        _address = new State<string>(string.IsNullOrWhiteSpace(startUrl) ? SiteCatalog.Default.Url : startUrl);
         _useSystemKernel = new State<bool>(systemKernel);
         _browser = new HtmlBrowser(new HtmlBrowserOptions
         {
@@ -159,7 +159,7 @@ public sealed class ShoneBrowser : Component
             new UiButton("后退") { OnClick = _ => NavigateHistory(-1) },
             new UiButton("前进") { OnClick = _ => NavigateHistory(1) },
             new UiButton("刷新") { OnClick = _ => Reload() },
-            new BrowserAddressBar { Address = _address, Navigate = Navigate },
+            new AddressBar { Address = _address, Navigate = Navigate },
             new UiButton("前往") { OnClick = _ => Navigate() },
             new UiButton(nativeMode ? "ShoneHtml >" : "WebView >") { OnClick = _ => SwitchWebEngine() }
         };
