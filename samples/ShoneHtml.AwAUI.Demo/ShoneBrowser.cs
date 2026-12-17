@@ -98,6 +98,19 @@ public sealed class ShoneBrowser : Component
     </html>
     """;
 
+    private const string DocumentNodeSource = """
+        html {
+            head {
+                style.'p { color: navy; }',
+                script.'document.title = "示例";',
+            },
+            body {
+                h1.'标题',
+                p.'A < B & C',
+            },
+        }
+        """;
+
     public ShoneBrowser() : this(null, JsEngineEnum.ClearScriptV8, false)
     {
     }
@@ -166,6 +179,7 @@ public sealed class ShoneBrowser : Component
         if (!nativeMode)
         {
             toolbarChildren.Add(new UiButton("开始页") { OnClick = _ => LoadStartHtml() });
+            toolbarChildren.Add(new UiButton("文档节点") { OnClick = _ => LoadDocumentNodes() });
             toolbarChildren.Add(new UiButton("V8") { OnClick = _ => SwitchScriptEngine(JsEngineEnum.ClearScriptV8) });
             toolbarChildren.Add(new UiButton("Jaunt") { OnClick = _ => SwitchScriptEngine(JsEngineEnum.Jaunt) });
             toolbarChildren.Add(new UiButton("ShoneJs") { OnClick = _ => SwitchScriptEngine(JsEngineEnum.ShoneJs) });
@@ -270,6 +284,9 @@ public sealed class ShoneBrowser : Component
 
     private void LoadStartHtml() =>
         _ = RunNavigationAsync(() => _browser.LoadHtmlAsync(StartHtml));
+
+    private void LoadDocumentNodes() =>
+        _ = RunNavigationAsync(() => _browser.LoadHtmlAsync(DocumentNodeSource));
 
     private async Task RunNavigationAsync(Func<Task> navigate)
     {

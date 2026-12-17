@@ -81,6 +81,34 @@ public sealed class HtmlDocumentSourceTests
     }
 
     [Fact]
+    public async Task LoadsCompactHtmlDocumentNodesFromBrowserSource()
+    {
+        using var browser = new HtmlBrowser(new() { ScriptMode = HtmlBrowserScriptMode.TrustedInProcess });
+        await browser.LoadHtmlAsync("""
+            html {
+                head {
+                    style.'p { color: navy; }',
+                    script.'document.title = "示例";',
+                },
+                body {
+                    h1.'标题',
+                    p'A < B & C',
+                    p.'A < B & C',
+                },
+            }
+            """);
+
+        var page = Assert.IsType<HtmlPage>(browser.Page);
+        Assert.Equal("示例", page.Title);
+        Assert.Equal("p { color: navy; }", page.Document.QuerySelector("head > style")!.TextContent);
+        Assert.Equal("标题", page.Document.QuerySelector("body > h1")!.TextContent);
+        var paragraph = Assert.Single(page.Document.QuerySelectorAll("body > p"));
+        Assert.Equal("A < B & C", paragraph.TextContent);
+        Assert.Equal("A < B & C", page.Document.QuerySelector("body > dl > dd")!.TextContent);
+        Assert.Equal("rgb(0, 0, 128)", page.GetComputedStyle(paragraph)["color"]);
+    }
+
+    [Fact]
     public void UsesStringifyHooksBeforeRendering()
     {
         using var page = HtmlPage.Parse("""

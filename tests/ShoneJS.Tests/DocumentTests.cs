@@ -16,6 +16,9 @@ public sealed class DocumentTests
     [InlineData("\\u0070anel.保存 { 标题'概览', }", "{\"type\":\"panel\",\"name\":\"保存\",\"标题\":\"概览\"}")]
     [InlineData("item { 1 }", "{\"type\":\"item\",\"value\":1}")]
     [InlineData("item { '保存', }", "{\"type\":\"item\",\"value\":\"保存\"}")]
+    [InlineData("p.'正文'", "{\"type\":\"p\",\"value\":\"正文\"}")]
+    [InlineData("p.note'正文'", "{\"type\":\"p\",\"name\":\"note\",\"value\":\"正文\"}")]
+    [InlineData("body { p'属性', p.'正文', p.note'说明' }", "{\"type\":\"body\",\"p\":\"属性\",\"children\":[{\"type\":\"p\",\"value\":\"正文\"},{\"type\":\"p\",\"name\":\"note\",\"value\":\"说明\"}]}")]
     [InlineData("'menu.item'.'save.as'\"保存\"", "{\"type\":\"menu.item\",\"name\":\"save.as\",\"value\":\"保存\"}")]
     public void EvaluatesStandaloneNodes(string source, string expected)
     {
@@ -123,6 +126,8 @@ public sealed class DocumentTests
     [InlineData("item { title'x', 1 }")]
     [InlineData("item { section {}, 1 }")]
     [InlineData("panel { button.save\n'保存' }")]
+    [InlineData("panel { button.\n'保存' }")]
+    [InlineData("button'保存'")]
     [InlineData("panel { button.save.extra'保存' }")]
     [InlineData("panel { title 1 }")]
     [InlineData("panel { title'x' + 'y' }")]

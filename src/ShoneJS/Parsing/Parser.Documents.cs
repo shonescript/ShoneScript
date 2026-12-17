@@ -12,34 +12,44 @@ public sealed partial class Parser
 
     private bool IsDocumentLiteralAhead(bool allowLineBreakBeforeBrace = false)
     {
-        var last = Current;
-        if (!IsDocumentType(last)) return false;
-        var body = PeekToken(1);
-        var named = body.Kind == TokenKind.Dot;
-        if (named)
-        {
-            last = PeekToken(2);
-            if (!IsDocumentName(last)) return false;
-            body = PeekToken(3);
-        }
-        // A line break can terminate an ordinary expression statement.
-        var sameLine = !body.HasLineTerminatorBefore && body.Line == last.End.Line;
-        return body.Kind == TokenKind.LeftBrace && (sameLine || allowLineBreakBeforeBrace) ||
-            named && body.Kind == TokenKind.String && sameLine;
+        if (!IsDocumentType(Current)) return false;
+        var next = PeekToken(1);
+        if (next.Kind != TokenKind.Dot)
+            return next.Kind == TokenKind.LeftBrace && (allowLineBreakBeforeBrace || IsSameDocumentLine(Current, next));
+
+        var nameOrValue = PeekToken(2);
+        if (nameOrValue.Kind == TokenKind.String && IsSameDocumentLine(next, nameOrValue))
+            return true;
+        return IsDocumentName(nameOrValue) &&
+            HasNamedDocumentBody(nameOrValue, PeekToken(3), allowLineBreakBeforeBrace);
     }
+
+    private static bool HasNamedDocumentBody(Token name, Token body, bool allowLineBreakBeforeBrace) =>
+        body.Kind == TokenKind.LeftBrace && (allowLineBreakBeforeBrace || IsSameDocumentLine(name, body)) ||
+        body.Kind == TokenKind.String && IsSameDocumentLine(name, body);
+
+    // A line break can terminate an ordinary expression statement.
+    private static bool IsSameDocumentLine(Token previous, Token next) =>
+        !next.HasLineTerminatorBefore && next.Line == previous.End.Line;
 
     private bool IsDocumentPropertyAhead() => IsDocumentName(Current) &&
         PeekToken(1).Kind is TokenKind.Colon or TokenKind.String;
 
-    private DocumentExpr DocumentLiteral(Token type)
+    private DocumentExpr DocumentLiteral(Token type, bool allowLineBreakBeforeBrace = false)
     {
         EnterParse();
         try
         {
             var typeName = ReadDocumentName(type);
-            var name = Match(TokenKind.Dot) ? ReadDocumentName(Take()) : null;
-            if (name is not null && Current.Kind == TokenKind.String)
-                return new DocumentExpr(typeName, name, [new("value", ReadDocumentStringValue())]) { Span = SpanFrom(type.Start) };
+            string? name = null;
+            if (Match(TokenKind.Dot))
+            {
+                // A quoted name is followed by a body. A lone string after the dot is the value.
+                if (Current.Kind != TokenKind.String || HasNamedDocumentBody(Current, PeekToken(1), allowLineBreakBeforeBrace))
+                    name = ReadDocumentName(Take());
+                if (Current.Kind == TokenKind.String)
+                    return new DocumentExpr(typeName, name, [new("value", ReadDocumentStringValue())]) { Span = SpanFrom(type.Start) };
+            }
             Need(TokenKind.LeftBrace);
 
             List<DocumentEntry> entries = [];
@@ -56,7 +66,7 @@ public sealed partial class Parser
                 {
                     while (true)
                     {
-                        entries.Add(child ? new DocumentEntry(null, DocumentLiteral(Take())) : ReadDocumentProperty());
+                        entries.Add(child ? new DocumentEntry(null, DocumentLiteral(Take(), allowLineBreakBeforeBrace: true)) : ReadDocumentProperty());
                         if (!Match(TokenKind.Comma) || Current.Kind == TokenKind.RightBrace) break;
                         child = IsDocumentLiteralAhead(allowLineBreakBeforeBrace: true);
                     }
