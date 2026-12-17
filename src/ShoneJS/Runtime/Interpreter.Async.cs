@@ -411,6 +411,18 @@ public sealed partial class Interpreter
                 }
                 return JsValue.From(result);
             }
+            case DocumentExpr document:
+            {
+                var result = CreateDocumentObject(document);
+                JsArray? children = null;
+                foreach (var entry in document.Entries)
+                {
+                    var value = await EvalAsync(entry.Value);
+                    AddDocumentEntry(result, ref children, entry.Key, value);
+                }
+                if (children is not null) DefineLiteralProperty(result, "children", JsValue.From(children), ObjectPropertyKind.Data);
+                return JsValue.From(result);
+            }
             case TemplateExpr template:
             {
                 var text = new StringBuilder();

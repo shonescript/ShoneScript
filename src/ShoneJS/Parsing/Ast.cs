@@ -192,5 +192,8 @@ public sealed record ObjectExpr(List<ObjectProperty> Properties) : Expr
     internal bool TrailingComma { get; init; }
     internal BindingPattern? AssignmentPattern { get; init; }
 }
+// An entry without a key is appended to the node's generated children array.
+public sealed record DocumentEntry(string? Key, Expr Value);
+public sealed record DocumentExpr(string Type, string? Name, List<DocumentEntry> Entries) : Expr;
 public sealed record ConditionalExpr(Expr Test, Expr Then, Expr Else) : Expr;
 public sealed record SequenceExpr(List<Expr> Expressions) : Expr;

@@ -72,6 +72,7 @@ public sealed partial class Interpreter
             sourceText: arrow.SourceText),
         ArrayExpr array => MakeArray(array),
         ObjectExpr obj => MakeObject(obj),
+        DocumentExpr document => MakeDocument(document),
         ConditionalExpr condition => Eval(condition.Test).ToBoolean() ? Eval(condition.Then) : Eval(condition.Else),
         SequenceExpr sequence => sequence.Expressions.Aggregate(JsValue.Undefined, (_, item) => Eval(item)),
         YieldExpr => throw JsException.TypeError("yield requires an executing generator"),
@@ -813,6 +814,35 @@ public sealed partial class Interpreter
             DefineLiteralProperty(obj, key, Eval(property.Value), property.Kind);
         }
         return JsValue.From(obj);
+    }
+
+    private JsValue MakeDocument(DocumentExpr document)
+    {
+        var result = CreateDocumentObject(document);
+        JsArray? children = null;
+        foreach (var entry in document.Entries)
+            AddDocumentEntry(result, ref children, entry.Key, Eval(entry.Value));
+        if (children is not null) DefineLiteralProperty(result, "children", JsValue.From(children), ObjectPropertyKind.Data);
+        return JsValue.From(result);
+    }
+
+    private JsObject CreateDocumentObject(DocumentExpr document)
+    {
+        var result = new JsObject { Prototype = _objectPrototype };
+        DefineLiteralProperty(result, "type", JsValue.From(document.Type), ObjectPropertyKind.Data);
+        if (document.Name is not null)
+            DefineLiteralProperty(result, "name", JsValue.From(document.Name), ObjectPropertyKind.Data);
+        return result;
+    }
+
+    private void AddDocumentEntry(JsObject result, ref JsArray? children, string? key, JsValue value)
+    {
+        if (key is null)
+        {
+            children ??= new JsArray { Prototype = _arrayPrototype };
+            children.Add(value);
+        }
+        else DefineLiteralProperty(result, key, value, ObjectPropertyKind.Data);
     }
 
     private void SpreadProperties(JsObject target, JsValue value)

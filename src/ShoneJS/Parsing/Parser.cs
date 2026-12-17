@@ -587,7 +587,8 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             if (Current.Kind == TokenKind.Identifier && Current.Text == "extends")
             {
                 Take();
-                superClass = Expression(14);
+                // The brace after an unparenthesized heritage expression starts the class body.
+                superClass = Expression(14, allowDocumentLiteral: false);
             }
             Need(TokenKind.LeftBrace);
             List<ClassElement> elements = [];
@@ -974,17 +975,17 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         return new TryStmt(body, catchName, catchBody, finallyBody) { CatchPattern = catchPattern };
     }
 
-    private Expr Expression(int minPrecedence = 0)
+    private Expr Expression(int minPrecedence = 0, bool allowDocumentLiteral = true)
     {
         EnterParse();
-        try { return ExpressionCore(minPrecedence); }
+        try { return ExpressionCore(minPrecedence, allowDocumentLiteral); }
         finally { _parseDepth--; }
     }
 
-    private Expr ExpressionCore(int minPrecedence)
+    private Expr ExpressionCore(int minPrecedence, bool allowDocumentLiteral)
     {
         if (minPrecedence <= 1 && TryArrow(out var arrow)) return ContinueAfterPostfix(arrow, minPrecedence);
-        var left = Primary();
+        var left = Primary(allowDocumentLiteral);
         while (true)
         {
             if (typeScript && minPrecedence <= 14 && Current.Kind == TokenKind.Less && TryGenericCall(left, out var genericCall))
@@ -1088,8 +1089,10 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         }
     }
 
-    private Expr Primary()
+    private Expr Primary(bool allowDocumentLiteral = true)
     {
+        if (allowDocumentLiteral && IsDocumentLiteralAhead())
+            return DocumentLiteral(Take());
         if (_lexer is not null && Current.Kind is TokenKind.Slash or TokenKind.SlashEqual)
             _lexer.ReadRegExp(_index);
         var token = Take();
@@ -1411,7 +1414,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         }
         if (Current.Kind == TokenKind.Identifier && Current.Text == "import" && PeekToken(1).Kind == TokenKind.LeftParen)
             throw Error("Dynamic import cannot be a constructor target", Current);
-        var target = Primary();
+        var target = Primary(allowDocumentLiteral: false);
         while (TryMember(target, out var member)) target = member;
         if (Current.Kind == TokenKind.OptionalChain) throw Error("Optional chain cannot be a constructor target", Current);
         return new NewExpr(target, Current.Kind == TokenKind.LeftParen ? Arguments() : []);
