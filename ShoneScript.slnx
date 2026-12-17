@@ -36,6 +36,7 @@
   </Folder>
   <Folder Name="/tools/">
     <Project Path="tools/ShoneHtml.HtmlDiff/ShoneHtml.HtmlDiff.csproj" />
+    <Project Path="tools/ShoneHtml.JsDiff/ShoneHtml.JsDiff.csproj" />
     <Project Path="tools/ShoneHtml.SiteCompare/ShoneHtml.SiteCompare.csproj" />
     <Project Path="tools/ShoneHtml.SiteSmoke/ShoneHtml.SiteSmoke.csproj" />
   </Folder>
