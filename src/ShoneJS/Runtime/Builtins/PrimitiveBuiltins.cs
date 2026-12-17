@@ -168,7 +168,7 @@ internal sealed class PrimitiveBuiltins
         InstallMethod(_stringPrototype, "replace", 2, RegExpBuiltins.StringReplace);
         InstallMethod(_stringPrototype, "replaceAll", 2, RegExpBuiltins.StringReplaceAll);
         InstallMethod(_stringPrototype, "match", 1, regex.StringMatch);
-        InstallMethod(_stringPrototype, "matchAll", 1, (receiver, _) => JsValue.From(new JsArray()));
+        InstallMethod(_stringPrototype, "matchAll", 1, regex.StringMatchAll);
         InstallMethod(_stringPrototype, "split", 2, (receiver, args) =>
             RegExpBuiltins.IsRegExpInstance(At(args, 0)) ? regex.StringSplit(receiver, args, arrayPrototype) : StringSplit(receiver, args, arrayPrototype));
         InstallMethod(_stringPrototype, "trim", 0, (receiver, _) => JsValue.From(RequireStringReceiver(receiver, "trim").Trim(JsWhitespace)));
