@@ -43,6 +43,53 @@ public sealed class PythonExecutionTests
         Assert.Equal(expected, new PythonEngine().Evaluate(source).ToString());
 
     [Fact]
+    public void CancellationCannotBeCaughtOrOverriddenByFinally()
+    {
+        using var cancellation = new CancellationTokenSource();
+        using var output = new StringWriter();
+        var engine = new PythonEngine(new PythonOptions { CancellationToken = cancellation.Token, Output = output });
+        engine.SetGlobal("cancel", PyValue.From(new PyCallable(_ => { cancellation.Cancel(); return PyValue.None; })));
+
+        var error = Assert.Throws<OperationCanceledException>(() => engine.Evaluate("""
+            try:
+                while True: cancel()
+            except BaseException:
+                print("caught")
+            finally:
+                print("finally")
+            """));
+
+        Assert.Equal(cancellation.Token, error.CancellationToken);
+        Assert.Equal(string.Empty, output.ToString());
+        engine.Options.CancellationToken = CancellationToken.None;
+        Assert.Equal("42", engine.Evaluate("40 + 2").ToString());
+    }
+
+    [Fact]
+    public void HostCancellationEscapesGeneratorAndContextManagerWithoutPythonCleanup()
+    {
+        using var output = new StringWriter();
+        var engine = new PythonEngine(new PythonOptions { Output = output });
+        var cancelled = new OperationCanceledException();
+        engine.SetGlobal("abort", PyValue.From(new PyCallable(_ => throw cancelled)));
+        var error = Assert.Throws<OperationCanceledException>(() => engine.Evaluate("""
+            class Manager:
+                def __enter__(self): pass
+                def __exit__(self, t, e, tb):
+                    print('exit')
+                    return True
+            def gen():
+                yield abort()
+            try:
+                with Manager(): next(gen())
+            except: print('caught')
+            finally: print('finally')
+            """));
+        Assert.Same(cancelled, error);
+        Assert.Equal(string.Empty, output.ToString());
+    }
+
+    [Fact]
     public void SliceStepCannotBeZero()
     {
         var error = Assert.Throws<PythonException>(() => new PythonEngine().Evaluate("[1, 2][::0]"));

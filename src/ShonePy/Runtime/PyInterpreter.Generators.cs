@@ -85,7 +85,7 @@ public sealed partial class PyInterpreter
                 try { hasValue = execution.MoveNext(); }
                 catch (PythonException error) { throw AddLocation(ChainExceptionContext(error), statement); }
                 catch (BudgetSignal limit) { limit.Error = AddLocation(limit.Error, statement); throw; }
-                catch (Exception error) when (error is not (ReturnSignal or BreakSignal or ContinueSignal))
+                catch (Exception error) when (error is not (ReturnSignal or BreakSignal or ContinueSignal or OperationCanceledException))
                 { throw ChainExceptionContext(Error("RuntimeError", error.Message, statement)); }
                 if (!hasValue) break;
                 yield return execution.Current;

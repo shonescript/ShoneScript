@@ -11,6 +11,7 @@ public sealed class LispOptions
     internal const int DepthCeiling = 256;
 
     public TextWriter Output { get; set; } = TextWriter.Null;
+    public CancellationToken CancellationToken { get; set; }
 
     /// <summary>Positive execution budget renewed for each script execution.</summary>
     public int MaximumSteps { get; set; } = 1_000_000;
@@ -56,6 +57,7 @@ public sealed class LispEngine
     public ParsedLispScript ParseScript(string source, string? fileName = null)
     {
         ArgumentNullException.ThrowIfNull(source);
+        Options.CancellationToken.ThrowIfCancellationRequested();
         int depth = Options.MaximumParseDepth;
         LispOptions.ValidateDepth(depth, nameof(Options.MaximumParseDepth));
         return new LispReader(source, fileName, depth).ReadScript();
@@ -64,7 +66,11 @@ public sealed class LispEngine
     public LispValue Execute(ParsedLispScript script)
     {
         ArgumentNullException.ThrowIfNull(script);
-        return _interpreter.Execute(script, Options);
+        var token = Options.CancellationToken;
+        token.ThrowIfCancellationRequested();
+        var result = _interpreter.Execute(script, Options);
+        token.ThrowIfCancellationRequested();
+        return result;
     }
 
     public LispValue Execute(string source, string? fileName = null) => Execute(ParseScript(source, fileName));

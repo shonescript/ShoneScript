@@ -30,7 +30,7 @@ internal static class TermVariables
     };
 }
 
-internal sealed class Bindings
+internal sealed class Bindings(Action tick)
 {
     private readonly Dictionary<Variable, Term> _values = [];
     private readonly List<Variable> _trail = [];
@@ -40,6 +40,9 @@ internal sealed class Bindings
     {
         while (true)
         {
+            // Every unification, occurs check, arithmetic reduction and formatting pass
+            // dereferences its terms. A single goal can visit a very large term graph.
+            tick();
             if (term is Variable v && _values.TryGetValue(v, out var bound)) term = bound;
             else if (term is ListTerm { Items.Count: 0, Tail: not null } list) term = list.Tail;
             else return term;
@@ -48,7 +51,11 @@ internal sealed class Bindings
 
     public void Restore(int mark)
     {
-        for (int i = _trail.Count - 1; i >= mark; i--) _values.Remove(_trail[i]);
+        for (int i = _trail.Count - 1; i >= mark; i--)
+        {
+            tick();
+            _values.Remove(_trail[i]);
+        }
         _trail.RemoveRange(mark, _trail.Count - mark);
     }
 

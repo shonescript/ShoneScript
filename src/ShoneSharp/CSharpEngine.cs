@@ -32,6 +32,11 @@ public sealed class CSharpEngine
 
     public CSharpEngine(ShoneCsOptions? options = null) => _options = options ?? new ShoneCsOptions();
 
+    /// <summary>Creates a persistent formula session with a deliberately narrow browser-oriented API.</summary>
+    public RestrictedFormulaSession CreateRestrictedSession(Func<string> getTitle, Action<string> setTitle,
+        Func<string> getHref, Action<string, string> log) =>
+        new(getTitle, setTitle, getHref, log);
+
     /// <summary>Parses a formula without executing it. Formula scripts use the default AssemblyLoadContext.</summary>
     public ParsedFormula ParseFormula(string formula, string? fileName = null)
     {

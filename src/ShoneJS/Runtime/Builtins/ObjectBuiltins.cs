@@ -335,8 +335,10 @@ public static class ObjectBuiltins
         private JsValue CollectEnumerable(JsValue[] args, Func<JsObject, string, JsValue> select)
         {
             var source = ToObject(Argument(args, 0));
-            var result = new JsArray { Prototype = arrayPrototype?.Invoke() ?? ObjectPrototype };
-            foreach (var key in source.OwnPropertyKeys())
+            var keys = source.OwnPropertyKeys();
+            var result = new JsArray(keys is ICollection<string> collection ? collection.Count : 0)
+                { Prototype = arrayPrototype?.Invoke() ?? ObjectPrototype };
+            foreach (var key in keys)
             {
                 if (source.GetOwnProperty(key)?.Enumerable == true)
                     result.Add(select(source, key));

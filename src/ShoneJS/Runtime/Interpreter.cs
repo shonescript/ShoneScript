@@ -683,6 +683,12 @@ public sealed partial class Interpreter
     private void AdvanceForScope(VarStmt[] lexical, EnvironmentRecord parent)
     {
         if (lexical.Length == 0) return;
+        // BoundNames returns just Name without charging for simple identifiers.
+        if (lexical is [{ Pattern: null or IdentifierBindingPattern } single])
+        {
+            _env = new EnvironmentRecord(parent, single.Name, single.Kind == TokenKind.Let, _env.Get(single.Name));
+            return;
+        }
         var current = _env;
         _env = new EnvironmentRecord(parent);
         foreach (var variable in lexical)

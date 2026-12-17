@@ -37,6 +37,13 @@ public class ObjectBuiltinTests
         Assert.True(new JsEngine().Evaluate(script).ToBoolean());
 
     [Fact]
+    public void ObjectKeysPreserveEnumerationOrderForManyProperties()
+    {
+        var result = new JsEngine().Evaluate("let source = {}; for (let i = 0; i < 128; i++) source['key' + i] = i; let keys = Object.keys(source); keys.length === 128 && keys[0] === 'key0' && keys[127] === 'key127'");
+        Assert.True(result.ToBoolean());
+    }
+
+    [Fact]
     public void EnumerableValuesRespectMutationsDuringIteration()
     {
         var result = new JsEngine().Evaluate("""

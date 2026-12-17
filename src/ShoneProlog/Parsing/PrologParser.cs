@@ -57,6 +57,13 @@ internal sealed class PrologParser(string source, string? fileName, int maximumD
         return new(new(clauses, fileName), ParseQuery(), fileName);
     }
 
+    public PrologIncrementalScript ParseIncrementalScript()
+    {
+        bool hasQuery = _tokens.Any(t => t.Kind == Kind.Symbol && t.Text == "?-");
+        IReadOnlyList<PrologClause> clauses = hasQuery ? ParseClauses(stopAtQuery: true) : ParseClauses(stopAtQuery: false);
+        return new(new(clauses, fileName), hasQuery ? ParseQuery() : null);
+    }
+
     public PrologQuery ParseQuery()
     {
         Take("?-");

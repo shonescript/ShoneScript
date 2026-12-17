@@ -174,6 +174,47 @@ public sealed class LispEngineTests
     }
 
     [Fact]
+    public void TextProcedureReceivesDisplayFormattedArgumentsAndChargesFormatting()
+    {
+        string[]? received = null;
+        var engine = new LispEngine();
+        engine.SetGlobal("host", LispValue.CreateTextProcedure("host", 2, 2, values =>
+        {
+            received = values.ToArray();
+            return LispValue.FromString("ok");
+        }));
+
+        Assert.Equal("ok", engine.Execute("(host \"hello\" '(item \"text\"))").AsString());
+        Assert.Equal(new[] { "hello", "(item text)" }, received);
+
+        received = null;
+        engine.Execute("(define items '(1 2 3 4 5 6 7 8))");
+        engine.Options.MaximumSteps = 6;
+        var error = Assert.Throws<LispRuntimeException>(() => engine.Execute("(host 1 items)", "budget.scm"));
+        Assert.Equal("Maximum execution steps exceeded.", error.Message);
+        Assert.Equal("budget.scm", error.FileName);
+        Assert.Null(received);
+    }
+
+    [Fact]
+    public void CancellationIsCheckedDuringEvaluationAndCanBeUpdatedForTheNextRun()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var engine = new LispEngine(new LispOptions { CancellationToken = cancellation.Token });
+        engine.SetGlobal("cancel", LispValue.CreateTextProcedure("cancel", 0, 0, _ =>
+        {
+            cancellation.Cancel();
+            return LispValue.Unspecified;
+        }));
+
+        var error = Assert.Throws<OperationCanceledException>(() => engine.Execute("(begin (cancel) 2 3)"));
+        Assert.Equal(cancellation.Token, error.CancellationToken);
+
+        engine.Options.CancellationToken = CancellationToken.None;
+        Assert.Equal(3, engine.Execute("(+ 1 2)").AsNumber());
+    }
+
+    [Fact]
     public void ExecutionBudgetResetsAfterBothSuccessfulAndFailedRuns()
     {
         var engine = new LispEngine(new LispOptions { MaximumSteps = 5 });

@@ -171,6 +171,7 @@ internal sealed partial class HtmlScriptHost
         evt.DefineOwnProperty("clientX", PropertyDescriptor.Data(JsValue.From(x)));
         evt.DefineOwnProperty("clientY", PropertyDescriptor.Data(JsValue.From(y)));
         DispatchHostEvent(GetWrapper(target), evt);
+        _dedicatedJs?.DispatchMouseBoundary(target, type, relatedTarget, x, y);
     }
 
     private bool DispatchHostEvent(JsObject target, DomEvent evt)

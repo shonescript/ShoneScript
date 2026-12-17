@@ -10,6 +10,7 @@ public sealed class LuaOptions
 {
     private const int DepthCeiling = 256;
     public TextWriter Output { get; set; } = TextWriter.Null;
+    public CancellationToken CancellationToken { get; set; }
 
     /// <summary>Positive execution budget renewed for each chunk.</summary>
     public int MaximumSteps { get; set; } = 1_000_000;
@@ -54,6 +55,7 @@ public sealed class LuaEngine
     public ParsedLuaScript ParseScript(string source, string? fileName = null)
     {
         ArgumentNullException.ThrowIfNull(source);
+        Options.CancellationToken.ThrowIfCancellationRequested();
         var depth = LuaOptions.ValidateDepth(Options.MaximumParseDepth, nameof(Options.MaximumParseDepth));
         return new ParsedLuaScript(new LuaParser(source, fileName, depth).Parse(), fileName);
     }
@@ -61,7 +63,11 @@ public sealed class LuaEngine
     public LuaExecutionResult Execute(ParsedLuaScript script)
     {
         ArgumentNullException.ThrowIfNull(script);
-        return _interpreter.Execute(script);
+        var token = Options.CancellationToken;
+        token.ThrowIfCancellationRequested();
+        var result = _interpreter.Execute(script);
+        token.ThrowIfCancellationRequested();
+        return result;
     }
 
     public LuaExecutionResult Execute(string source, string? fileName = null) => Execute(ParseScript(source, fileName));

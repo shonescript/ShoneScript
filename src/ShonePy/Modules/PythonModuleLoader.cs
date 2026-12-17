@@ -27,6 +27,8 @@ internal sealed class PythonModuleLoader
             throw new PythonException("ModuleNotFoundError", $"No module named '{name}'");
 
         if (_cache.TryGetValue(name, out var cached)) return cached.Namespace;
+        if (_roots.Count == 0)
+            throw new PythonException("ModuleNotFoundError", $"No module named '{name}'");
         int separator = name.LastIndexOf('.');
         string leaf = name[(separator + 1)..];
         PyDict? parent = null;

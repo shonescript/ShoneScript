@@ -23,6 +23,8 @@ public sealed class HtmlPageOptions
     /// <summary>Cumulative in-process script time during initial loading, excluding network waits and idle time.</summary>
     public TimeSpan PageScriptTimeout { get; init; } = TimeSpan.FromSeconds(60);
     public Action<HtmlScriptError>? OnScriptError { get; init; }
+    /// <summary>Receives the level (log, info, warn, error) and message from in-process page scripts.</summary>
+    public Action<string, string>? OnConsoleOutput { get; init; }
     /// <summary>Called just before DOMContentLoaded is dispatched in the in-process document.</summary>
     public Action? OnDomContentLoaded { get; init; }
 
@@ -329,28 +331,26 @@ public sealed partial class HtmlPage : IDisposable
 
     internal IElement? FindRendererElement(int id) => _rendererElements?.GetValueOrDefault(id);
 
-    /// <summary>Parses HTML and runs its inline classic scripts in document order.</summary>
+    /// <summary>Parses trusted HTML and runs inline classic and language scripts in document order.
+    /// Restricted C# formulas are not a security sandbox. Disable scripts for untrusted input.</summary>
     public static HtmlPage Parse(string html, HtmlPageOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(html);
         options ??= new HtmlPageOptions();
         if (!Enum.IsDefined(options.ScriptEngine)) throw new ArgumentOutOfRangeException(nameof(options.ScriptEngine));
         options.ValidateLimits();
-        var document = new HtmlParser().ParseDocument(html);
+        var document = ParseMarkup(html);
         HtmlShadowDom.ApplyDeclarativeRoots(document);
         var page = new HtmlPage(document, pageOptions: options);
         if (!options.EnableScripts) return page;
         try
         {
-            var scripts = page.Document.QuerySelectorAll("script");
-            for (var index = 0; index < scripts.Length; index++)
+            var scripts = HtmlScriptHost.DiscoverScripts(document, inlineOnly: true);
+            if (scripts.Length != 0)
             {
-                if (!HtmlScriptHost.IsInlineClassicScript(scripts[index]))
-                    continue;
-                page._scripts ??= new HtmlScriptHost(page, options);
-                page._scripts.RunInlineScript(scripts[index], scripts[index].TextContent, index + 1);
+                page._scripts = new HtmlScriptHost(page, options);
+                page._scripts.RunInlineScripts(scripts);
             }
-            page._scripts?.FinishParsing();
             page.PublishChanges();
         }
         catch
@@ -384,7 +384,7 @@ public sealed partial class HtmlPage : IDisposable
                     : "<!doctype html><title>Image unavailable</title><p>Unsupported or invalid image.</p>");
             var html = mediaType is null or "text/html" or "application/xhtml+xml";
             var text = resource.DecodeText(html);
-            return parser.ParseDocument(html ? text : "<!doctype html><pre>" + WebUtility.HtmlEncode(text) + "</pre>");
+            return html ? ParseMarkup(text) : parser.ParseDocument("<!doctype html><pre>" + WebUtility.HtmlEncode(text) + "</pre>");
         }, token);
         token.ThrowIfCancellationRequested();
         HtmlShadowDom.ApplyDeclarativeRoots(document, token);
@@ -410,6 +410,33 @@ public sealed partial class HtmlPage : IDisposable
         {
             page.Dispose();
             throw;
+        }
+    }
+
+    private static IDocument ParseMarkup(string html)
+    {
+        // AngleSharp normally treats unknown elements as markup. Only switch to raw text
+        // after the parser has recognized a real HTML start tag, never in comments or strings.
+        var source = new AngleSharp.Text.TextSource(html);
+        var parser = new HtmlParser(new HtmlParserOptions { OnCreated = ReadLanguageText });
+        return parser.ParseDocument(source);
+
+        void ReadLanguageText(IElement element, AngleSharp.Text.TextPosition position)
+        {
+            if (position.Index < 0 || element.NamespaceUri != "http://www.w3.org/1999/xhtml" ||
+                !HtmlScriptHost.IsLanguageTag(element.LocalName)) return;
+            var start = source.Index;
+            var closing = "</" + element.LocalName;
+            var end = start;
+            while ((end = html.IndexOf(closing, end, StringComparison.OrdinalIgnoreCase)) >= 0)
+            {
+                int next = end + closing.Length;
+                if (next < html.Length && html[next] is '>' or '/' or ' ' or '\t' or '\n' or '\r' or '\f') break;
+                end = next;
+            }
+            if (end < 0) end = html.Length;
+            element.TextContent = html[start..end];
+            source.Index = end;
         }
     }
 
@@ -706,6 +733,7 @@ public sealed partial class HtmlPage : IDisposable
             ScriptTimeout = options.ScriptTimeout,
             PageScriptTimeout = options.PageScriptTimeout,
             OnDomContentLoaded = options.OnDomContentLoaded,
+            OnConsoleOutput = options.OnConsoleOutput,
             OnScriptError = error =>
             {
                 Browser?.ReportScriptError(this, error);

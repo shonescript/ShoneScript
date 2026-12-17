@@ -6,6 +6,22 @@ namespace ShonePy.Tests;
 public sealed class PythonSourceImportTests
 {
     [Fact]
+    public void EmptySearchPathsPreventFileAccessEvenForCachedPackageDirectories()
+    {
+        using var root = new TempRoot();
+        root.Write("pkg/__init__.py", "pass\n");
+        root.Write("pkg/child.py", "value = 42\n");
+        var engine = new PythonEngine();
+        engine.Options.SearchPaths.Add(root.Path);
+        engine.Evaluate("import pkg");
+        engine.Options.SearchPaths.Clear();
+
+        var error = Assert.Throws<PythonException>(() => engine.Evaluate("import pkg.child"));
+        Assert.Equal("ModuleNotFoundError", error.ErrorName);
+        Assert.Equal("42", engine.Evaluate("import math\nint(math.sqrt(1764))").ToString());
+    }
+
+    [Fact]
     public void ImportsModuleFromExplicitSearchRootAndCachesIt()
     {
         using var root = new TempRoot();

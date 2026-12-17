@@ -137,6 +137,7 @@ internal sealed partial class HtmlScriptHost
 
     internal void QueueGeometryObservation()
     {
+        _dedicatedJs?.QueueGeometryObservation();
         if (_geometryQueued || _geometryObservers.Count == 0 || _page.Lifetime.IsCancellationRequested) return;
         _geometryQueued = true;
         PostTask("layout observers", () =>

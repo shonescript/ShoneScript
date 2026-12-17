@@ -53,6 +53,21 @@ public sealed class LispValue
     public LispValue Cdr => Get<(LispValue Car, LispValue Cdr)>(LispValueKind.Pair).Cdr;
 
     internal static LispValue FromProcedure(LispProcedure procedure) => new(LispValueKind.Procedure, procedure);
+    /// <summary>Creates a host procedure that receives arguments formatted using display-style notation.</summary>
+    public static LispValue CreateTextProcedure(string name, int minimum, int maximum,
+        Func<IReadOnlyList<string>, LispValue> invoke)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        ArgumentNullException.ThrowIfNull(invoke);
+        return FromProcedure(new Builtin(name, minimum, maximum, (site, values) =>
+        {
+            var textValues = new string[values.Length];
+            for (int i = 0; i < values.Length; i++)
+                textValues[i] = values[i].Format(false, site.Step);
+            return invoke(textValues);
+        }));
+    }
+
     internal LispProcedure AsProcedure() => Get<LispProcedure>(LispValueKind.Procedure);
     private T Get<T>(LispValueKind kind) => Kind == kind
         ? (T)_value!

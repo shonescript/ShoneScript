@@ -11,7 +11,9 @@ internal sealed partial class HtmlScriptHost
     private INode? _writeBefore;
     private (IElement Body, INode? Before)? _headInsertion;
     private readonly List<Script> _writtenScripts = [];
-    private int _scriptCount, _nextScriptIndex, _writeDepth;
+    private ref int _scriptCount => ref _budget.Count;
+    private ref int _nextScriptIndex => ref _budget.NextIndex;
+    private int _writeDepth;
 
     private JsValue WriteDocument(IDocument document, JsValue[] args, bool newline)
     {
@@ -48,30 +50,25 @@ internal sealed partial class HtmlScriptHost
         }
         CheckInsert(parent, fragment);
         AccountNode(fragment, includeRoot: false);
-        if (active && _loadCompletion is null && _nextScriptIndex == 0)
-        {
-            var initial = document.QuerySelectorAll("script");
-            _nextScriptIndex = initial.Length;
-            _scriptCount = initial.Count(IsInlineClassicScript);
-        }
         var scripts = active ? fragment.QuerySelectorAll("script").ToArray() : [];
         parent.InsertBefore(fragment, before?.Parent == parent ? before : null);
         MarkDomDirty(parent);
         foreach (var element in scripts)
         {
-            if (_loadCompletion is null && !IsInlineClassicScript(element)) continue;
-            if (DescribeScript(element, ++_nextScriptIndex) is not { } script) continue;
+            var parser = _primary ?? this;
+            if (parser._loadCompletion is null && !IsInlineClassicScript(element)) continue;
+            if (parser.DescribeScript(element, ++_nextScriptIndex) is not { } script) continue;
             if (++_scriptCount > MaximumScripts) throw BudgetError("Page script limit exceeded.");
             // Run nested inline code synchronously in the existing execution budget. Once
             // blocked on a download, resume subsequent scripts through AdvanceParser instead.
-            if (!script.External && !script.Module && !_writtenScripts.Any(s => s.External && !s.Async && !s.Deferred))
+            if (!script.External && !script.Module && !parser._writtenScripts.Any(s => s.External && !s.Async && !s.Deferred))
             {
                 var source = $"script[{script.Index}]";
                 _writeDepth++;
-                try { Run(source, () => ExecuteClassic(element, source, script.Text)); }
+                try { parser.Run(source, () => parser.ExecuteClassic(element, source, script.Text)); }
                 finally { _writeDepth--; }
             }
-            else _writtenScripts.Add(script with { Written = true });
+            else parser._writtenScripts.Add(script with { Written = true });
         }
         return JsValue.Undefined;
     }

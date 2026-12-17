@@ -30,7 +30,12 @@ internal sealed partial class HtmlScriptHost
     {
         var console = NewObject();
         foreach (var name in new[] { "log", "info", "debug", "warn", "error", "dir", "table", "trace", "group", "groupCollapsed", "groupEnd", "clear", "count", "countReset", "time", "timeEnd", "timeLog", "assert" })
-            Method(console, name, 0, (_, _) => JsValue.Undefined);
+            Method(console, name, 0, (_, args) =>
+            {
+                if (name is "log" or "info" or "warn" or "error")
+                    _options.OnConsoleOutput?.Invoke(name, string.Join(" ", args.Select(value => value.ToJsString())));
+                return JsValue.Undefined;
+            });
         Accessor(console, "memory", _ => JsValue.From(NewObject()));
         _engine.SetGlobal("console", JsValue.From(console));
     }

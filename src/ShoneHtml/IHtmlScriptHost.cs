@@ -13,8 +13,7 @@ public enum JsEngineEnum
 
 internal interface IHtmlScriptHost : IDisposable
 {
-    void RunInlineScript(IElement element, string text, int index);
-    void FinishParsing();
+    void RunInlineScripts(HtmlScriptHost.Script[] scripts);
     bool DispatchEvent(IElement target, string type, bool bubbles, bool cancelable, bool trustedUserActivation = false);
     void DispatchMouseBoundary(IElement target, string type, IElement? relatedTarget, double x, double y);
     void PumpTasks();

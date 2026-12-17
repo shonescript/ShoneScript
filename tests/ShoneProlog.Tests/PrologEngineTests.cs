@@ -109,6 +109,67 @@ public sealed class PrologEngineTests
     }
 
     [Fact]
+    public void IncrementalExecutionAccumulatesClausesAndSupportsNoQuery()
+    {
+        var engine = new PrologEngine();
+        Assert.Empty(engine.ExecuteIncremental("item(a).", "first.html", CancellationToken.None).Solutions);
+        var result = engine.ExecuteIncremental("item(b). ?- item(X).", "second.html", CancellationToken.None);
+        Assert.Equal(new[] { "a", "b" }, result.Solutions.Select(s => s.Bindings["X"]));
+        engine.ExecuteIncremental("item(c).", "third.html", CancellationToken.None);
+        Assert.Equal(new[] { "a", "b", "c" }, engine.Query("item(X).").Solutions.Select(s => s.Bindings["X"]));
+    }
+
+    [Fact]
+    public void RegisteredHostPredicatesAreArityLimitedAndActionsCommitOnce()
+    {
+        var engine = new PrologEngine();
+        var calls = new List<string>();
+        engine.RegisterReader("location_href", () => "https://example.test/");
+        engine.RegisterAction("console_log", calls.Add);
+        engine.Load("route(first). route(second).");
+
+        var result = engine.ExecuteIncremental(
+            "?- location_href(H), route(R), console_log(R).", "host.html", CancellationToken.None);
+
+        Assert.Single(result.Solutions);
+        Assert.Equal("'https://example.test/'", result.Solutions[0].Bindings["H"]);
+        Assert.Equal(new[] { "first" }, calls);
+        Assert.False(engine.Query("location_href.").Succeeded);
+    }
+
+    [Fact]
+    public void HostActionsAcceptOnlyAtomsAndNumbersAndReaderOutputIsAnAtom()
+    {
+        var engine = new PrologEngine();
+        string? actual = null;
+        engine.RegisterReader("document_title", () => "123");
+        engine.RegisterAction("set_document_title", value => actual = value);
+
+        var result = engine.ExecuteIncremental("?- document_title(T), set_document_title(T).", "title.html", CancellationToken.None);
+        Assert.Equal("'123'", result.Solutions.Single().Bindings["T"]);
+        Assert.Equal("123", actual);
+        Assert.Throws<PrologRuntimeException>(() => engine.ExecuteIncremental("?- set_document_title(hello(world)).", "bad.html", CancellationToken.None));
+        engine.ExecuteIncremental("?- set_document_title(42).", "number.html", CancellationToken.None);
+        Assert.Equal("42", actual);
+    }
+
+    [Fact]
+    public void ExecutionBudgetAndCancellationApplyToSearchAndHostCalls()
+    {
+        var bounded = new PrologEngine(new() { MaximumExecutionSteps = 20 });
+        bounded.Load("loop :- loop.");
+        var budgetError = Assert.Throws<PrologRuntimeException>(() => bounded.Query("loop."));
+        Assert.Contains("steps", budgetError.Message, StringComparison.OrdinalIgnoreCase);
+
+        using var canceled = new CancellationTokenSource();
+        canceled.Cancel();
+        var engine = new PrologEngine();
+        Assert.Throws<OperationCanceledException>(() => engine.ExecuteIncremental("p(a).", "cancel.html", canceled.Token));
+        engine.RegisterReader("read_value", () => "ok");
+        Assert.Throws<OperationCanceledException>(() => engine.ExecuteIncremental("?- read_value(X).", "cancel.html", canceled.Token));
+    }
+
+    [Fact]
     public void DepthAndSolutionLimitsAreEnforced()
     {
         var engine = new PrologEngine(new() { MaximumParseDepth = 2 });

@@ -12,6 +12,47 @@ internal sealed partial class HtmlScriptHost
     private bool _domContentLoaded;
     private int _asyncScripts;
 
+    internal static bool IsLanguageTag(string name) => name is "js" or "lua" or "py" or "lisp" or "prolog" or "cs";
+
+    internal static Script[] DiscoverScripts(IDocument document, bool inlineOnly, bool includeRms = true, bool isolated = false) =>
+        document.QuerySelectorAll("script, js, lua, py, lisp, prolog, cs")
+            .Select((element, index) => DescribeScript(element, index + 1, includeRms, isolated, inlineOnly))
+            .OfType<Script>().Take(MaximumScripts + 1).ToArray();
+
+    private Script[] ReserveScripts(Script[] scripts)
+    {
+        if (scripts.Length > MaximumScripts)
+        {
+            if (Renderer is not null) throw BudgetError("Page script limit exceeded.");
+            _report?.Invoke(new HtmlScriptError("document", new InvalidOperationException("Page script limit exceeded.")) { IsBudgetExceeded = true });
+            scripts = scripts[..MaximumScripts];
+        }
+        _scriptCount = scripts.Length;
+        _nextScriptIndex = scripts.LastOrDefault()?.Index ?? 0;
+        return scripts;
+    }
+
+    public void RunInlineScripts(Script[] scripts)
+    {
+        foreach (var script in ReserveScripts(scripts))
+        {
+            if (_page.Lifetime.IsCancellationRequested) return;
+            RunInlineScript(script.Element, script.Element.TextContent, script.Index, script.InvalidSource);
+        }
+        SetReadyState("interactive");
+        FireDomContentLoaded();
+        CompleteIfReady();
+    }
+
+    private void ConfigureImports()
+    {
+        if (!IsTrustedInProcess || _page.BaseAddress is not { } baseAddress) return;
+        _v8?.ConfigureImports((parent, specifier) => ResolveDynamicModule(parent ?? baseAddress, specifier));
+        if (_engine is HtmlShoneScriptRuntime runtime)
+            runtime.Engine.DynamicImport = (parent, specifier) =>
+                ImportModule(parent is null || parent.Scheme == "about" ? baseAddress : parent, specifier);
+    }
+
     public Task StartLoading()
     {
         if (_loadCompletion is { } pending) return pending.Task;
@@ -19,25 +60,10 @@ internal sealed partial class HtmlScriptHost
         var registration = _page.Lifetime.Register(() => completion.TrySetCanceled(_page.Lifetime));
         _ = completion.Task.ContinueWith(_ => registration.Dispose(), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         if (completion.Task.IsCompleted) return completion.Task;
-        if (IsTrustedInProcess && _page.BaseAddress is { } baseAddress)
-        {
-            _v8?.ConfigureImports((parent, specifier) => ResolveDynamicModule(parent ?? baseAddress, specifier));
-            if (_engine is HtmlShoneScriptRuntime runtime)
-                runtime.Engine.DynamicImport = (parent, specifier) =>
-                    ImportModule(parent is null || parent.Scheme == "about" ? baseAddress : parent, specifier);
-        }
+        ConfigureImports();
         Script[] scripts = Renderer is { } renderer && (renderer.HasCsp || _page.Document.QuerySelectorAll("meta[http-equiv]").Any(meta =>
             string.Equals(meta.GetAttribute("http-equiv")?.Trim(), "content-security-policy", StringComparison.OrdinalIgnoreCase)))
-            ? [] : _page.Document.QuerySelectorAll("script").Select((element, index) => DescribeScript(element, index + 1))
-                .OfType<Script>().Take(MaximumScripts + 1).ToArray();
-        if (scripts.Length > MaximumScripts)
-        {
-            if (Renderer is not null) throw BudgetError("Page script limit exceeded.");
-            _report?.Invoke(new HtmlScriptError("document", new InvalidOperationException("Page script limit exceeded.")));
-            scripts = scripts[..MaximumScripts];
-        }
-        _scriptCount = scripts.Length;
-        _nextScriptIndex = scripts.LastOrDefault()?.Index ?? 0;
+            ? [] : ReserveScripts(DiscoverScripts(_page.Document, false, IsTrustedInProcess, Renderer is not null));
         var parser = new Stack<Script>(scripts.Reverse());
         var deferred = new Queue<Script>();
         AdvanceParser();
@@ -64,7 +90,7 @@ internal sealed partial class HtmlScriptHost
                         BeginScript(script, AdvanceParser);
                         return;
                     }
-                    RunInlineScript(script.Element, script.Text, script.Index);
+                    RunInlineScript(script.Element, script.Text, script.Index, script.InvalidSource);
                 }
             }
             if (_page.Lifetime.IsCancellationRequested) return;
@@ -81,13 +107,6 @@ internal sealed partial class HtmlScriptHost
         }
     }
 
-    public void FinishParsing()
-    {
-        SetReadyState("interactive");
-        FireDomContentLoaded();
-        CompleteIfReady();
-    }
-
     public void NotifyHistory(Uri previous, bool traversing)
     {
         if (traversing) DispatchWindowEvent("popstate");
@@ -99,9 +118,10 @@ internal sealed partial class HtmlScriptHost
     private void FireDomContentLoaded()
     {
         _domContentLoaded = true;
-        _options.OnDomContentLoaded?.Invoke();
+        if (_primary is null) _options.OnDomContentLoaded?.Invoke();
         Dispatch(GetWrapper(_page.Document), NewEvent("DOMContentLoaded", true, false));
         DrainJobs("DOMContentLoaded");
+        _dedicatedJs?.FireDomContentLoaded();
     }
 
     private void SetReadyState(string value)
@@ -109,16 +129,23 @@ internal sealed partial class HtmlScriptHost
         _readyState = value;
         Dispatch(GetWrapper(_page.Document), NewEvent("readystatechange", false, false));
         DrainJobs("readystatechange");
+        _dedicatedJs?.SetReadyState(value);
     }
 
     private void CompleteIfReady()
     {
         if (!_domContentLoaded || _asyncScripts != 0 || _page.Lifetime.IsCancellationRequested || _readyState == "complete") return;
         SetReadyState("complete");
-        Dispatch(_window, NewEvent("load", false, false));
-        DrainJobs("load");
+        FireLoad();
+        _dedicatedJs?.FireLoad();
         _page.PublishChanges();
         _loadCompletion?.TrySetResult();
+    }
+
+    private void FireLoad()
+    {
+        Dispatch(_window, NewEvent("load", false, false));
+        DrainJobs("load");
     }
 
     internal static bool IsExecutableScript(IElement element) => IsExecutableScript(element, includeRms: false);
@@ -137,9 +164,17 @@ internal sealed partial class HtmlScriptHost
     private bool IsTrustedInProcess => Renderer is null && (_page.Browser is null ||
         _page.Browser.Options.ScriptMode == HtmlBrowserScriptMode.TrustedInProcess);
 
-    private Script? DescribeScript(IElement element, int index)
+    private Script? DescribeScript(IElement element, int index) => DescribeScript(element, index, IsTrustedInProcess, Renderer is not null, false);
+
+    private static Script? DescribeScript(IElement element, int index, bool includeRms, bool isolated, bool inlineOnly)
     {
-        if (!IsExecutableScript(element, IsTrustedInProcess) || Renderer is not null && element.HasAttribute("integrity")) return null;
+        if (element.NamespaceUri != "http://www.w3.org/1999/xhtml" || isolated && element.HasAttribute("integrity")) return null;
+        if (IsLanguageTag(element.LocalName))
+            return new(element, index, false, null, inlineOnly ? "" : element.TextContent, false, false)
+            { InvalidSource = element.HasAttribute("src") };
+        if (element.LocalName != "script") return null;
+        if (inlineOnly) return IsInlineClassicScript(element) ? new(element, index, false, null, "", false, false) : null;
+        if (!IsExecutableScript(element, includeRms)) return null;
         var module = IsModule(element);
         var src = element.GetAttribute("src");
         var async = (module || src is not null) && element.HasAttribute("async");
@@ -152,12 +187,14 @@ internal sealed partial class HtmlScriptHost
 
     private void TrackCreatedScript(IElement element)
     {
+        if (_primary is not null) { _primary.TrackCreatedScript(element); return; }
         if (_createdScripts.Count >= MaximumScripts) _createdScripts.RemoveAll(w => !w.TryGetTarget(out _));
         if (_createdScripts.Count < MaximumScripts) _createdScripts.Add(new(element));
     }
 
     private void PrepareInsertedScripts(INode? node)
     {
+        if (_primary is not null) { _primary.PrepareInsertedScripts(node); return; }
         if (_createdScripts.Count == 0 || node is null || !node.IsConnected()) return;
         foreach (var candidate in _createdScripts.ToArray())
         {
@@ -521,9 +558,10 @@ internal sealed partial class HtmlScriptHost
         if (!started) FinishScript(script, done, success: false);
     }
 
-    private sealed record Script(IElement Element, int Index, bool Module, string? Src, string Text, bool Async, bool Deferred)
+    internal sealed record Script(IElement Element, int Index, bool Module, string? Src, string Text, bool Async, bool Deferred)
     {
         public bool Written { get; init; }
+        public bool InvalidSource { get; init; }
         public bool External => Src is not null;
     }
     internal sealed record ModuleSource(Uri Address, JsParsedModule? Parsed, string? Text, long Size, Jaunt.JsModule? JauntModule = null);

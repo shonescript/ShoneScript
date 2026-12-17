@@ -31,9 +31,18 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     private bool _checkpointFailed;
     private readonly Action<HtmlScriptError>? _report;
     private readonly HtmlPageOptions _options;
-    private TimeSpan _remainingLoadTime;
+    // A second realm owns its bindings and jobs, but not a second page budget.
+    private readonly HtmlScriptHost? _primary;
+    private HtmlScriptHost? _dedicatedJs;
+    private HtmlLanguageScriptHost? _languages;
+    private readonly LoadBudget _budget;
     private CancellationToken _activeScript;
-    private bool _loadBudgetExceeded;
+    private sealed class LoadBudget(TimeSpan remaining)
+    {
+        public TimeSpan Remaining = remaining;
+        public bool Exceeded;
+        public int Count, NextIndex;
+    }
     private readonly ConditionalWeakTable<INode, NodeObject> _wrappers = new();
     private readonly JsObject _window;
     private readonly JsObject? _functionPrototype;
@@ -45,12 +54,13 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     private readonly JsObject _imagePrototype;
     private readonly JsObject _canvasPrototype;
 
-    public HtmlScriptHost(HtmlPage page, HtmlPageOptions options)
+    public HtmlScriptHost(HtmlPage page, HtmlPageOptions options, HtmlScriptHost? primary = null)
     {
         _page = page;
         _report = options.OnScriptError;
         _options = options;
-        _remainingLoadTime = options.PageScriptTimeout;
+        _primary = primary;
+        _budget = primary?._budget ?? new LoadBudget(options.PageScriptTimeout);
         var engineOptions = new JsEngineOptions
         {
             MaximumLoopIterations = options.MaximumLoopIterations,
@@ -71,7 +81,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             engineOptions.MaximumSourceLength = Math.Min(engineOptions.MaximumSourceLength, renderer.Options.MaximumResponseBytes);
             _createdNodes = Measure(page.Document, renderer.Options.MaximumDocumentDepth, renderer.Options.MaximumDocumentNodes, includeRoot: true);
         }
-        _engine = options.ScriptEngine switch
+        _engine = (primary is null ? options.ScriptEngine : JsEngineEnum.ShoneJs) switch
         {
             JsEngineEnum.ShoneJs => new HtmlShoneScriptRuntime(new JsEngine(engineOptions)),
             JsEngineEnum.ClearScriptV8 when Renderer is null => new HtmlV8ScriptHost(page.Lifetime),
@@ -144,12 +154,42 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     private static bool IsClassicType(string type, bool includeRms) =>
         ClassicTypes.Contains(type) || includeRms && type.Equals("text/rms", StringComparison.OrdinalIgnoreCase);
 
-    public void RunInlineScript(IElement element, string text, int index)
+    public void RunInlineScript(IElement element, string text, int index, bool invalidSource = false)
     {
-        var source = $"script[{index}]";
+        var tag = element.LocalName;
+        var source = $"{tag}[{index}]";
+        if (invalidSource || tag != "script" && element.HasAttribute("src"))
+        {
+            _report?.Invoke(new(source, new InvalidOperationException($"<{tag}> only supports inline text, not src.")));
+            return;
+        }
+        if (tag == "js" && _engine is not HtmlShoneScriptRuntime)
+        {
+            if (_dedicatedJs is null)
+            {
+                _dedicatedJs = new HtmlScriptHost(_page, _options, this);
+                _dedicatedJs.ConfigureImports();
+            }
+            _dedicatedJs.RunInlineScript(element, text, index);
+            return;
+        }
         _checkpointFailed = false;
-        Run(source, () => ExecuteClassic(element, source, text));
+        if (tag is "script" or "js") Run(source, () => ExecuteClassic(element, source, text));
+        else Run(source, () =>
+        {
+            if (tag == "cs" && Renderer is not null)
+                throw new InvalidOperationException("C# formulas require trusted in-process content.");
+            _languages ??= new HtmlLanguageScriptHost(_page, _options, SetTitle);
+            _languages.Execute(tag, text, source, _activeScript.CanBeCanceled ? _activeScript : _page.Lifetime);
+        });
         DrainJobs(source);
+
+        void SetTitle(string title)
+        {
+            if (Renderer is not null) CheckDomText(title, "Title");
+            _page.Document.Title = title;
+            MarkDomDirty(_page.Document);
+        }
     }
 
     private void ExecuteClassic(IElement element, string source, string text, bool parserBlocking = true, Uri? scriptUrl = null)
@@ -170,7 +210,8 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     public bool DispatchClick(IElement target) => DispatchEvent(target, "click");
 
     public bool DispatchEvent(IElement target, string type, bool bubbles = true, bool cancelable = true, bool trustedUserActivation = false) =>
-        DispatchHostEvent(GetWrapper(target), NewEvent(type, bubbles, cancelable, trustedUserActivation));
+        DispatchHostEvent(GetWrapper(target), NewEvent(type, bubbles, cancelable, trustedUserActivation)) &
+        (_dedicatedJs?.DispatchEvent(target, type, bubbles, cancelable, trustedUserActivation) ?? true);
 
     internal bool DispatchKeyboardEvent(IElement target, string type, string key, bool shiftKey, bool ctrlKey, bool altKey, bool metaKey, bool isComposing)
     {
@@ -191,7 +232,8 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         evt.DefineOwnProperty("ctrlKey", PropertyDescriptor.Data(JsValue.From(ctrlKey)));
         evt.DefineOwnProperty("altKey", PropertyDescriptor.Data(JsValue.From(altKey)));
         evt.DefineOwnProperty("metaKey", PropertyDescriptor.Data(JsValue.From(metaKey)));
-        return DispatchHostEvent(GetWrapper(target), evt);
+        return DispatchHostEvent(GetWrapper(target), evt) &
+            (_dedicatedJs?.DispatchKeyboardEvent(target, type, key, shiftKey, ctrlKey, altKey, metaKey, isComposing) ?? true);
     }
 
     private bool HasTrustedUserActivation => _trustedUserActivationDepth > 0;
@@ -210,6 +252,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         if (newUrl is not null) evt.DefineOwnProperty("newURL", PropertyDescriptor.Data(JsValue.From(newUrl)));
         if (type == "popstate") evt.DefineOwnProperty("state", PropertyDescriptor.Data(ReadHistoryState()));
         DispatchHostEvent(_window, evt);
+        _dedicatedJs?.DispatchWindowEvent(type, oldUrl, newUrl);
     }
 
     public void PumpTasks()
@@ -217,6 +260,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         ThrowIfRendererFailed();
         QueueGeometryObservation();
         _tasks.Pump();
+        _dedicatedJs?.PumpTasks();
     }
 
     // Stable host hook: one explicit pump is one task-queue turn.
@@ -267,6 +311,8 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
 
     public void Dispose()
     {
+        _dedicatedJs?.Dispose();
+        _languages = null;
         _tasks.Dispose();
         DisposeMutationObservers();
         _geometryObservers.Clear();
@@ -416,7 +462,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     private void DrainJobs(string source)
     {
         ThrowIfRendererFailed();
-        if (_checkpointFailed || _loadBudgetExceeded) return;
+        if (_checkpointFailed || _budget.Exceeded) return;
         var success = _projected is not null;
         if (_projected is null)
             Run($"{source} Promise jobs", () => { _engine.DrainJobs(); success = true; });
@@ -436,7 +482,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         {
             if (_page.Lifetime.IsCancellationRequested) return;
             if (!guard || Renderer is not null || _activeScript.CanBeCanceled) action();
-            else if (!_loadBudgetExceeded) RunWithDeadline(action);
+            else if (!_budget.Exceeded) RunWithDeadline(action);
         }
         catch (TimeoutException error)
         {
@@ -469,8 +515,13 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     private void RunWithDeadline(Action action)
     {
         var loading = _readyState != "complete";
-        var pageLimit = loading && _remainingLoadTime <= _options.ScriptTimeout;
-        var limit = pageLimit ? _remainingLoadTime : _options.ScriptTimeout;
+        var pageLimit = loading && _budget.Remaining <= _options.ScriptTimeout;
+        var limit = pageLimit ? _budget.Remaining : _options.ScriptTimeout;
+        if (limit <= TimeSpan.Zero)
+        {
+            _budget.Exceeded = true;
+            throw new TimeoutException("Page script time budget exceeded.");
+        }
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_page.Lifetime);
         _activeScript = deadline.Token;
         var start = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -482,7 +533,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         }
         catch (Exception error) when (deadline.IsCancellationRequested && !_page.Lifetime.IsCancellationRequested)
         {
-            _loadBudgetExceeded = pageLimit;
+            _budget.Exceeded = pageLimit;
             throw new TimeoutException(pageLimit ? "Page script time budget exceeded." : "Script execution time budget exceeded.", error);
         }
         finally
@@ -490,8 +541,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             _activeScript = default;
             if (loading)
             {
-                _remainingLoadTime -= System.Diagnostics.Stopwatch.GetElapsedTime(start);
-                if (_remainingLoadTime < TimeSpan.Zero) _remainingLoadTime = TimeSpan.Zero;
+                _budget.Remaining -= System.Diagnostics.Stopwatch.GetElapsedTime(start);
             }
         }
     }

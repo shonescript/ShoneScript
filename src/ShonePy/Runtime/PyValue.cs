@@ -8,7 +8,14 @@ using ShonePy.Runtime;
 
 namespace ShonePy;
 
-public enum PyType { None, Boolean, Integer, Float, String, List, Tuple, Dictionary, Callable, Iterator, ExceptionClass, Exception, Temporal, Range, Set, Bytes, Class, Instance, Descriptor, Super, Coroutine, BigFloat }
+public enum PyType { None, Boolean, Integer, Float, String, List, Tuple, Dictionary, Callable, Iterator, ExceptionClass, Exception, Temporal, Range, Set, Bytes, Class, Instance, Descriptor, Super, Coroutine, BigFloat, HostObject }
+
+/// <summary>Explicit member surface exposed to interpreted Python code.</summary>
+public interface IPyHostObject
+{
+    bool TryGetMember(string name, out PyValue value);
+    bool TrySetMember(string name, PyValue value);
+}
 
 /// <summary>A Python value in the supported first-milestone runtime.</summary>
 public readonly struct PyValue : IEquatable<PyValue>
@@ -51,6 +58,7 @@ public readonly struct PyValue : IEquatable<PyValue>
         double n => From(n), float n => From(n), BigFloat n => From(n), string s => From(s), PyList l => From(l), PyTuple t => From(t), PyDict d => From(d), PyCallable c => From(c), PyIterator iterator => From(iterator), PyCoroutine coroutine => From(coroutine),
         PyDateTimeModule.Value temporal => From(temporal), PyRange range => From(range), PySet set => From(set), PyBytes bytes => From(bytes),
         PyClass cls => From(cls), PyInstance instance => From(instance), PyDescriptor descriptor => From(descriptor), PySuper super => From(super),
+        IPyHostObject host => new PyValue(PyType.HostObject, host),
         _ => throw new ArgumentException($"Unsupported Python value: {value.GetType().Name}")
     };
 

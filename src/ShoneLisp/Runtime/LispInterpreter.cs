@@ -36,13 +36,14 @@ internal abstract record LispProcedure;
 internal sealed record Closure(string[] Parameters, LispExpression[] Body, LispEnvironment Environment, string? FileName) : LispProcedure;
 internal sealed record Builtin(string Name, int Minimum, int Maximum, Func<CallSite, LispValue[], LispValue> Invoke) : LispProcedure;
 
-internal sealed class EvaluationBudget(int remainingSteps, int maximumDepth, TextWriter output)
+internal sealed class EvaluationBudget(int remainingSteps, int maximumDepth, TextWriter output, CancellationToken cancellationToken)
 {
     private int _remainingSteps = remainingSteps;
     public TextWriter Output { get; } = output;
 
     public void Step(CallSite site)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (_remainingSteps == 0)
             throw site.Error("Maximum execution steps exceeded.");
         _remainingSteps--;
@@ -79,7 +80,7 @@ internal sealed class LispInterpreter
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(steps, nameof(options.MaximumSteps));
         int depth = options.MaximumEvaluationDepth;
         LispOptions.ValidateDepth(depth, nameof(options.MaximumEvaluationDepth));
-        var budget = new EvaluationBudget(steps, depth, options.Output);
+        var budget = new EvaluationBudget(steps, depth, options.Output, options.CancellationToken);
         return EvaluateSequence(script.Expressions, _globals, script.FileName, budget, 1);
     }
 

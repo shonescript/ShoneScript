@@ -11,6 +11,8 @@ public sealed class PythonOptions
     public TextWriter Output { get; set; } = TextWriter.Null;
     public int MaximumSteps { get; set; } = 1_000_000;
     public int MaximumCallDepth { get; set; } = 128;
+    public CancellationToken CancellationToken { get; set; }
+    /// <summary>Explicit source module roots. An empty list prevents filesystem lookups, including for package children.</summary>
     public IList<string> SearchPaths { get; } = new List<string>();
 }
 
@@ -35,6 +37,7 @@ public sealed class PythonEngine
     public ParsedPythonScript ParseScript(string source, string? fileName = null)
     {
         ArgumentNullException.ThrowIfNull(source);
+        Options.CancellationToken.ThrowIfCancellationRequested();
         return new ParsedPythonScript(Parser.Parse(source, fileName));
     }
 

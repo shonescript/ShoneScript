@@ -40,6 +40,8 @@ public sealed partial class PyInterpreter
 
     private PyValue RunWithBudget(Func<PyValue> execute, string? fileName = null)
     {
+        var token = _options.CancellationToken;
+        token.ThrowIfCancellationRequested();
         if (_executionActive) return execute();
 
         _steps = 0;
@@ -51,7 +53,12 @@ public sealed partial class PyInterpreter
                 throw new BudgetSignal(Error("RecursionError", "maximum iterator nesting depth exceeded"));
             Tick();
         };
-        try { return execute(); }
+        try
+        {
+            var result = execute();
+            token.ThrowIfCancellationRequested();
+            return result;
+        }
         catch (BudgetSignal limit) { throw AddFileName(limit.Error, fileName); }
         catch (PythonException error) when (error.FileName is null && fileName is not null)
         {
@@ -139,6 +146,7 @@ public sealed partial class PyInterpreter
             catch (BreakSignal) { throw; }
             catch (ContinueSignal) { throw; }
             catch (BudgetSignal limit) { limit.Error = AddLocation(limit.Error, statement); throw; }
+            catch (OperationCanceledException) { throw; }
             catch (Exception ex) { throw ChainExceptionContext(Error("RuntimeError", ex.Message, statement)); }
         }
         return result;
@@ -311,7 +319,7 @@ public sealed partial class PyInterpreter
     {
         PythonException? previous = _activeException;
         PythonException? pending = null;
-        bool budgetAborted = false;
+        bool interpreterAborted = false;
         try
         {
             try { ExecuteBlock(statement.Body); }
@@ -324,14 +332,15 @@ public sealed partial class PyInterpreter
             ExecuteBlock(statement.ElseBody);
         }
         catch (PythonException error) { pending = ChainExceptionContext(error); throw; }
-        catch (BudgetSignal) { budgetAborted = true; throw; }
+        catch (BudgetSignal) { interpreterAborted = true; throw; }
+        catch (OperationCanceledException) { interpreterAborted = true; throw; }
         finally
         {
             try
             {
                 _activeException = pending ?? previous;
-                // An interpreter limit stops all Python code, including cleanup suites.
-                if (!budgetAborted) ExecuteBlock(statement.FinallyBody);
+                // Interpreter aborts stop all Python code, including cleanup suites.
+                if (!interpreterAborted) ExecuteBlock(statement.FinallyBody);
             }
             finally { _activeException = previous; }
         }
@@ -368,6 +377,7 @@ public sealed partial class PyInterpreter
             ExecuteBlock(statement.Body);
         }
         catch (BudgetSignal) { throw; }
+        catch (OperationCanceledException) { throw; }
         catch (Exception error) { pending = CaptureWithException(error, statement); }
 
         while (exits.TryPop(out var exit))
@@ -390,6 +400,7 @@ public sealed partial class PyInterpreter
                 }
             }
             catch (BudgetSignal) { throw; }
+            catch (OperationCanceledException) { throw; }
             catch (Exception error) { pending = CaptureWithException(error, exit.Item); }
             finally { _activeException = previous; }
         }
@@ -636,6 +647,7 @@ public sealed partial class PyInterpreter
         catch (BreakSignal) { throw; }
         catch (ContinueSignal) { throw; }
         catch (BudgetSignal limit) { limit.Error = AddLocation(limit.Error, expression); throw; }
+        catch (OperationCanceledException) { throw; }
         catch (Exception ex) { throw Error("RuntimeError", ex.Message, expression); }
     }
 
@@ -972,6 +984,7 @@ public sealed partial class PyInterpreter
 
     private PyValue GetAttribute(PyValue target, string name)
     {
+        if (target.Data is IPyHostObject host && host.TryGetMember(name, out var hostValue)) return hostValue;
         if (target.Data is PyInstance instance) return instance.GetAttribute(name);
         if (target.Data is PyClass userClass) return userClass.GetAttribute(name);
         if (target.Data is PySuper proxy)
@@ -1024,6 +1037,7 @@ public sealed partial class PyInterpreter
 
     private void SetAttribute(PyValue receiver, string name, PyValue value)
     {
+        if (receiver.Data is IPyHostObject host && host.TrySetMember(name, value)) return;
         if (receiver.Data is PyInstance instance) instance.SetAttribute(name, value);
         else if (receiver.Data is PyClass cls) cls.SetAttribute(name, value);
         else throw Error("AttributeError", $"'{PyOperations.TypeName(receiver)}' object does not support assignment to '{name}'");
@@ -1257,6 +1271,7 @@ public sealed partial class PyInterpreter
 
     private void Tick(SyntaxNode? node = null)
     {
+        _options.CancellationToken.ThrowIfCancellationRequested();
         if (_steps >= _options.MaximumSteps) throw new BudgetSignal(Error("RuntimeError", "maximum execution steps exceeded", node));
         _steps++;
     }

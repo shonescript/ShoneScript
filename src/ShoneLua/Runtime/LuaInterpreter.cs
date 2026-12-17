@@ -36,7 +36,7 @@ internal sealed class LuaInterpreter
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(steps, nameof(_options.MaximumSteps));
         var depth = LuaOptions.ValidateDepth(_options.MaximumEvaluationDepth, nameof(_options.MaximumEvaluationDepth));
         var callDepth = LuaOptions.ValidateDepth(_options.MaximumCallDepth, nameof(_options.MaximumCallDepth));
-        return new Execution(_options.Output, script.FileName, steps, depth, callDepth).Run(script.Syntax, _globals);
+        return new Execution(_options.Output, script.FileName, steps, depth, callDepth, _options.CancellationToken).Run(script.Syntax, _globals);
     }
 
     private enum Flow { Continue, Break, Return }
@@ -44,7 +44,7 @@ internal sealed class LuaInterpreter
 
     private readonly record struct Destination(LuaScope? Scope, string? Name, LuaValue Target, LuaValue Key, SourceSpan Span);
 
-    private sealed class Execution(TextWriter output, string? fileName, int steps, int maximumDepth, int maximumCallDepth)
+    private sealed class Execution(TextWriter output, string? fileName, int steps, int maximumDepth, int maximumCallDepth, CancellationToken cancellationToken)
     {
         private int _remaining = steps;
         private int _depth;
@@ -322,6 +322,7 @@ internal sealed class LuaInterpreter
 
         private void Tick(SourceSpan span)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (_remaining <= 0) throw Error("Maximum Lua execution steps exceeded.", span);
             _remaining--;
         }

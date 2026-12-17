@@ -23,12 +23,17 @@ internal sealed class LuaScope(LuaScope? parent = null)
 internal sealed class LuaTable
 {
     private readonly Dictionary<LuaValue, LuaValue> _fields = new();
-    public LuaValue Get(LuaValue key) => _fields.GetValueOrDefault(key);
+    private Dictionary<LuaValue, (Func<LuaValue> Get, Action<LuaValue> Set)>? _accessors;
+    public LuaValue Get(LuaValue key) => _accessors is { } accessors && accessors.TryGetValue(key, out var accessor)
+        ? accessor.Get() : _fields.GetValueOrDefault(key);
     public void Set(LuaValue key, LuaValue value)
     {
+        if (_accessors is { } accessors && accessors.TryGetValue(key, out var accessor)) { accessor.Set(value); return; }
         if (value.Kind == LuaValueKind.Nil) _fields.Remove(key);
         else _fields[key] = value;
     }
+    public void SetAccessor(LuaValue key, Func<LuaValue> get, Action<LuaValue> set) =>
+        (_accessors ??= new())[key] = (get, set);
 }
 
 internal abstract class LuaFunction;

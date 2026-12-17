@@ -25,6 +25,26 @@ public readonly struct LuaValue : IEquatable<LuaValue>
     internal static LuaValue FromTable(LuaTable value) => new(LuaValueKind.Table, reference: value);
     internal static LuaValue FromFunction(LuaFunction value) => new(LuaValueKind.Function, reference: value);
 
+    public static LuaValue CreateTable() => FromTable(new LuaTable());
+    public static LuaValue CreateFunction(Func<IReadOnlyList<LuaValue>, LuaValue> function)
+    {
+        ArgumentNullException.ThrowIfNull(function);
+        return FromFunction(new LuaNativeFunction((_, values) => function(values)));
+    }
+    public void SetMember(string name, LuaValue value)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        if (Kind != LuaValueKind.Table) throw WrongKind("table");
+        AsTable().Set(FromString(name), value);
+    }
+    public void SetMemberAccessor(string name, Func<LuaValue> get, Action<LuaValue> set)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        ArgumentNullException.ThrowIfNull(get); ArgumentNullException.ThrowIfNull(set);
+        if (Kind != LuaValueKind.Table) throw WrongKind("table");
+        AsTable().SetAccessor(FromString(name), get, set);
+    }
+
     public bool IsTruthy => Kind != LuaValueKind.Nil && (Kind != LuaValueKind.Boolean || _number != 0);
     public bool AsBoolean() => Kind == LuaValueKind.Boolean ? _number != 0 : throw WrongKind("boolean");
     public double AsNumber() => Kind == LuaValueKind.Number ? _number : throw WrongKind("number");

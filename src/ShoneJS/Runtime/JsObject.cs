@@ -10,6 +10,7 @@ namespace ShoneJs.Runtime;
 public class JsObject
 {
     private readonly OrderedDictionary<JsPropertyKey, PropertyDescriptor> _properties = new();
+    internal void EnsurePropertyCapacity(int capacity) => _properties.EnsureCapacity(capacity);
     private Dictionary<PrivateNameSlot, JsValue>? _privateElements;
     private HashSet<PrivateNameSlot>? _immutablePrivateElements;
     private JsObject? _prototype;
@@ -269,7 +270,13 @@ internal sealed class PrivateNameSlot(string name) : JsObject
 /// <summary>An array-like object with indexed properties and a descriptor-controlled length.</summary>
 public sealed class JsArray : JsObject
 {
-    public JsArray() => base.DefineOwnProperty("length", PropertyDescriptor.Data(JsValue.From(0d), writable: true));
+    public JsArray() : this(0) { }
+
+    internal JsArray(int capacity)
+    {
+        if (capacity > 0) EnsurePropertyCapacity(capacity + 1); // Include the own length property.
+        base.DefineOwnProperty("length", PropertyDescriptor.Data(JsValue.From(0d), writable: true));
+    }
 
     public int Length => checked((int)ArrayLength);
     public uint ArrayLength => (uint)GetOwnProperty("length")!.Value!.Value.ToNumber();

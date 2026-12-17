@@ -50,11 +50,21 @@ public sealed class EnvironmentRecord(EnvironmentRecord? parent = null, JsObject
         }
     }
 
+    // A simple for-let iteration needs an independent captured binding, not a whole dictionary.
+    private readonly string? _iterationName;
+    private readonly Binding? _iterationBinding;
     private Dictionary<string, Binding>? _bindings;
+
+    internal EnvironmentRecord(EnvironmentRecord parent, string name, bool mutable, JsValue value) : this(parent)
+    {
+        _iterationName = name;
+        _iterationBinding = new Binding(mutable, lexical: true);
+        _iterationBinding.Initialize(value);
+    }
     public EnvironmentRecord? Parent { get; } = parent;
     internal JsObject? WithBindingObject { get; } = withBindingObject;
-    internal bool HasOwn(string name) => _bindings?.ContainsKey(name) == true;
-    internal bool HasLexical(string name) => _bindings?.TryGetValue(name, out var binding) == true && binding.Lexical;
+    internal bool HasOwn(string name) => name == _iterationName || _bindings?.ContainsKey(name) == true;
+    internal bool HasLexical(string name) => name == _iterationName || _bindings?.TryGetValue(name, out var binding) == true && binding.Lexical;
 
     /// <summary>Creates and initializes a mutable non-lexical binding.</summary>
     public void Declare(string name, JsValue value) => Create(name, mutable: true, lexical: false).Initialize(value);
@@ -62,7 +72,8 @@ public sealed class EnvironmentRecord(EnvironmentRecord? parent = null, JsObject
     internal Binding Create(string name, bool mutable, bool lexical)
     {
         var binding = new Binding(mutable, lexical);
-        if (!(_bindings ??= new(StringComparer.Ordinal)).TryAdd(name, binding))
+        ArgumentNullException.ThrowIfNull(name);
+        if (name == _iterationName || !(_bindings ??= new(StringComparer.Ordinal)).TryAdd(name, binding))
             throw new JsException(JsValue.From(new JsError("SyntaxError", $"Identifier '{name}' has already been declared")));
         return binding;
     }
@@ -79,12 +90,13 @@ public sealed class EnvironmentRecord(EnvironmentRecord? parent = null, JsObject
     internal bool HasParameter(string name) => HasOwn(name) && !(_implicitArguments && name == "arguments");
 
     internal void Initialize(string name, JsValue value) =>
-        (_bindings?[name] ?? throw new KeyNotFoundException()).Initialize(value);
+        ((name == _iterationName ? _iterationBinding : _bindings?[name]) ?? throw new KeyNotFoundException()).Initialize(value);
 
     internal Binding? ResolveBinding(string name, out EnvironmentRecord? environment)
     {
         for (environment = this; environment is not null; environment = environment.Parent)
         {
+            if (environment._iterationName == name) return environment._iterationBinding;
             if (environment._bindings?.TryGetValue(name, out var binding) == true) return binding;
             if (environment.WithBindingObject?.HasProperty(name) == true) return null;
         }

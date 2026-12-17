@@ -236,6 +236,33 @@ public sealed class LuaEngineTests
     }
 
     [Fact]
+    public void CancellationIsCheckedByExecutionTicksAndCanBeUpdatedForTheNextChunk()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var engine = new LuaEngine(new LuaOptions { CancellationToken = cancellation.Token });
+        engine.SetGlobal("cancel", LuaValue.CreateFunction(_ => { cancellation.Cancel(); return LuaValue.Nil; }));
+
+        var error = Assert.Throws<OperationCanceledException>(() => engine.Execute("while true do cancel() end"));
+        Assert.Equal(cancellation.Token, error.CancellationToken);
+
+        engine.Options.CancellationToken = CancellationToken.None;
+        Assert.Equal(7, engine.Execute("return 7").Value.AsNumber());
+    }
+
+    [Fact]
+    public void HostAccessorsCoexistWithOrdinaryFields()
+    {
+        var engine = new LuaEngine();
+        var table = LuaValue.CreateTable();
+        table.SetMember("offset", LuaValue.FromNumber(2));
+        var value = LuaValue.Nil;
+        table.SetMemberAccessor("value", () => value, v => value = v);
+        engine.SetGlobal("host", table);
+        Assert.Equal(42, engine.Execute("host.value = 40; return host.value + host.offset").Value.AsNumber());
+        Assert.Equal(40, value.AsNumber());
+    }
+
+    [Fact]
     public void RejectsNonPositiveStepBudget()
     {
         var engine = new LuaEngine(new LuaOptions { MaximumSteps = 0 });

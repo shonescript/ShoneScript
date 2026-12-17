@@ -305,6 +305,7 @@ internal sealed partial class HtmlStyles
         style.OverflowX = ComputeOverflow(overflowX, overflowY);
         style.OverflowY = ComputeOverflow(overflowY, overflowX);
         if (element.LocalName is "head" or "script" or "style" or "template" or "link" ||
+            element.NamespaceUri == "http://www.w3.org/1999/xhtml" && HtmlScriptHost.IsLanguageTag(element.LocalName) ||
             element is IHtmlInputElement { Type: "hidden" }) style.Display = HtmlDisplay.None;
         if (!forPaint) return style;
         style.Opacity *= parentStyle.Opacity;
