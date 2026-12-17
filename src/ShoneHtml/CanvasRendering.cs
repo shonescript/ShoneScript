@@ -142,6 +142,11 @@ internal sealed partial class HtmlCanvas
         using var temporary = cached is null ? Bitmap.FromRgbaUnpremultiplied(image.Rgba, new(image.Width, image.Height)) : null;
         var bitmap = cached ?? temporary!;
         var sampling = State.Smooth ? ImageSampling.Linear : ImageSampling.Nearest;
+        if (cached is not null && _rgba is null && !_gpuDisabled)
+        {
+            Render(dc => dc.DrawImage(bitmap, source, destination, sampling));
+            return;
+        }
         if (cached is not null && State.Transform.IsIdentity && State.Clip.Length == 0 && !State.HasEffects &&
             State.Composite is "source-over" or "lighter" or "source-atop" && CanAllocate(Width, Height) &&
             source == new Rect(0, 0, image.Width, image.Height) && destination.Width >= 128)
@@ -156,15 +161,42 @@ internal sealed partial class HtmlCanvas
             PixelsChanged();
             return;
         }
-        Render(dc => dc.DrawImage(bitmap, source, destination, sampling));
+        MaterializeGpuDisplayList();
+        Render(dc => dc.DrawImage(bitmap, source, destination, sampling), allowGpu: false);
     }
 
-    private void Render(Action<DrawingContext> draw, CanvasPattern? pattern = null, bool clear = false)
+    private void Render(Action<DrawingContext> draw, CanvasPattern? pattern = null, bool clear = false, bool allowGpu = true)
     {
         var (w, h) = (Width, Height);
         var state = State;
-        if (!CanAllocate(w, h) || !Matrix3x2.Invert(state.Transform, out _) || clear && _rgba is null) return;
+        if (!CanAllocate(w, h) || !Matrix3x2.Invert(state.Transform, out _)) return;
         var op = clear ? "destination-out" : state.Composite;
+        if (allowGpu && _rgba is null && !_gpuDisabled && pattern is null && TryGpuBlend(op, out var gpuBlend))
+        {
+            RecordGpu(dc =>
+            {
+                dc.Transform(state.Transform);
+                foreach (var clip in state.Clip) dc.ClipPath(clip);
+                var needsLayer = gpuBlend != BlendMode.SrcOver || state.Alpha < 1 || state.HasEffects;
+                if (needsLayer)
+                {
+                    Filter? filter = null;
+                    if (!clear && state.HasEffects)
+                    {
+                        var effects = new List<FilterOperation>(state.Filters);
+                        if (state.HasShadow) effects.Add(FilterOperation.DropShadow(state.ShadowX, state.ShadowY,
+                            state.Blur / 2, ToUi(state.Shadow)));
+                        filter = new Filter(effects);
+                    }
+                    dc.PushLayer(new LayerOptions(clear ? 1 : (float)state.Alpha, gpuBlend,
+                        new Rect(0, 0, w, h), filter));
+                }
+                draw(dc);
+                if (needsLayer) dc.PopLayer();
+            });
+            return;
+        }
+        MaterializeGpuDisplayList();
         // A small mark on a large canvas should only allocate and composite its own bounds.
         if (pattern == null && state.Clip.Length == 0 && (clear || !state.HasEffects) && op is "source-over" or "destination-out")
         {
@@ -225,6 +257,20 @@ internal sealed partial class HtmlCanvas
 
     // Porter-Duff operates over the entire clipped canvas, including transparent source pixels.
     // AwAUI 0.2.4 lacks several of these operators, so combine its rasterized layers here.
+    private static bool TryGpuBlend(string operation, out BlendMode blend)
+    {
+        blend = operation switch
+        {
+            "source-over" => BlendMode.SrcOver, "copy" => BlendMode.Src,
+            "destination-in" => BlendMode.DstIn, "destination-out" => BlendMode.DstOut,
+            "lighter" => BlendMode.Plus,
+            _ when Modes.TryGetValue(operation, out var mode) => mode,
+            _ => BlendMode.SrcOver
+        };
+        return operation is "source-over" or "copy" or "destination-in" or "destination-out" or "lighter" ||
+            Modes.ContainsKey(operation);
+    }
+
     private void Composite(byte[] source, byte[]? clip, string op, double alpha, int stride, int columns, int x, int y)
     {
         var dst = _rgba!;

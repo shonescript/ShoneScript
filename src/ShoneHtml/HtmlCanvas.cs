@@ -1,6 +1,10 @@
 using System.Globalization;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using AngleSharp.Dom;
+using AwAUI.Graphics;
+using AwAUI.Render;
+using Rect = AwAUI.Rect;
 using ShoneJs.Runtime;
 using ShoneJs.Runtime.Builtins;
 
@@ -16,6 +20,9 @@ internal sealed partial class HtmlCanvas(HtmlPage page, IElement element)
     internal CanvasPath Path { get; private set; } = new();
     private byte[]? _rgba;
     private HtmlRendererPixels? _published;
+    private DrawingContext? _gpuRecording;
+    private DisplayList? _gpuDisplayList;
+    private bool _gpuDisabled;
 
     internal bool Opaque { get; private set; }
     internal void MakeOpaque()
@@ -63,6 +70,8 @@ internal sealed partial class HtmlCanvas(HtmlPage page, IElement element)
 
     internal void ClearBitmap()
     {
+        ResetGpuRecording();
+        _gpuDisabled = false;
         _rgba = null;
         if (Opaque && CanAllocate(Width, Height)) EnsurePixels(Width, Height);
         PixelsChanged();
@@ -78,7 +87,61 @@ internal sealed partial class HtmlCanvas(HtmlPage page, IElement element)
         if (_saved.TryPop(out var state)) State = state;
     }
 
-    internal HtmlRendererPixels? GetPixels() => _rgba is null ? null : _published ??= new(Width, Height, (byte[])_rgba.Clone());
+    internal HtmlRendererPixels? GetPixels()
+    {
+        if (_rgba is null && _gpuDisplayList is not null) MaterializeGpuDisplayList();
+        return _rgba is null ? null : _published ??= new(Width, Height, (byte[])_rgba.Clone());
+    }
+
+    internal DisplayList? GetGpuDisplayList()
+    {
+        if (_gpuRecording is { } recording)
+        {
+            _gpuDisplayList = recording.Finish();
+            _gpuRecording = null;
+        }
+        return _gpuDisplayList;
+    }
+
+    private void RecordGpu(Action<DrawingContext> draw)
+    {
+        if (_gpuRecording is null)
+        {
+            _gpuRecording = new DrawingContext();
+            if (_gpuDisplayList is { IsEmpty: false } previous)
+                _gpuRecording.DrawDisplayList(previous);
+        }
+        draw(_gpuRecording);
+        page.MarkCanvasDirty();
+    }
+
+    private void ResetGpuRecording()
+    {
+        _gpuRecording?.Dispose();
+        _gpuRecording = null;
+        _gpuDisplayList = null;
+    }
+
+    private void MaterializeGpuDisplayList()
+    {
+        if (GetGpuDisplayList() is not { IsEmpty: false } list || !CanAllocate(Width, Height)) return;
+        using var backend = new SoftwareRenderBackend { RasterThreads = 1 };
+        using var target = (BitmapRenderTarget)backend.CreateOffscreenTarget(new AwAUI.PixelSize(Width, Height), 1);
+        target.Render(list, new RenderOptions(Opaque ? ToUi(Color.FromRgb(0, 0, 0)) : AwAUI.Color.Transparent));
+        _rgba = target.Bitmap.ToRgbaUnpremultiplied();
+        _gpuDisabled = true;
+        ResetGpuRecording();
+    }
+
+    internal void DrawGpu(DrawingContext target, Rect destination)
+    {
+        if (GetGpuDisplayList() is not { IsEmpty: false } list) return;
+        target.Save();
+        target.Transform(new Matrix3x2(destination.Width / Width, 0, 0, destination.Height / Height,
+            destination.X, destination.Y));
+        target.DrawDisplayList(list);
+        target.Restore();
+    }
 
     internal void DrawRect(double x, double y, double width, double height, bool clear)
     {
@@ -86,6 +149,25 @@ internal sealed partial class HtmlCanvas(HtmlPage page, IElement element)
         var canvasHeight = Height;
         if (!CanAllocate(canvasWidth, canvasHeight) || !double.IsFinite(x) || !double.IsFinite(y) ||
             !double.IsFinite(width) || !double.IsFinite(height) || width == 0 || height == 0) return;
+        if (_rgba is null && !_gpuDisabled && State.Transform.IsIdentity && State.Clip.Length == 0 &&
+            !State.HasEffects && State.Composite == "source-over" && State.Alpha == 1 && State.Fill is Color directFill)
+        {
+            if (clear && x <= 0 && y <= 0 && x + width >= canvasWidth && y + height >= canvasHeight)
+            {
+                ResetGpuRecording();
+                if (Opaque) RecordGpu(dc => dc.FillRect(new Rect(0, 0, canvasWidth, canvasHeight), ToUi(Color.FromRgb(0, 0, 0))));
+                else page.MarkCanvasDirty();
+                return;
+            }
+            if (!clear)
+            {
+                var directRect = new Rect((float)Math.Min(x, x + width), (float)Math.Min(y, y + height),
+                    (float)Math.Abs(width), (float)Math.Abs(height));
+                RecordGpu(dc => dc.FillRect(directRect, ToUi(directFill)));
+                return;
+            }
+        }
+        MaterializeGpuDisplayList();
         // Preserve unpremultiplied channel precision for the common solid, axis-aligned case.
         if (!State.Transform.IsIdentity || State.Clip.Length != 0 || !clear &&
             (State.Fill is not Color || State.Composite != "source-over" || State.HasEffects))
@@ -224,6 +306,12 @@ public sealed partial class HtmlPage
 
     internal HtmlCanvas GetCanvas(IElement element) => _canvases.GetValue(element, e => new(this, e));
     internal HtmlRendererPixels? GetCanvasPixels(IElement element) => _canvases.TryGetValue(element, out var canvas) ? canvas.GetPixels() : null;
+    internal bool DrawCanvasGpu(IElement element, DrawingContext target, Rect destination)
+    {
+        if (!_canvases.TryGetValue(element, out var canvas) || canvas.GetGpuDisplayList() is not { IsEmpty: false }) return false;
+        canvas.DrawGpu(target, destination);
+        return true;
+    }
     internal void ResetCanvas(IElement element)
     {
         if (_canvases.TryGetValue(element, out var canvas)) canvas.Reset();

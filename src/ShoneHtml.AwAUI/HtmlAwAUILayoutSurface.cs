@@ -433,6 +433,11 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
 
     private void PaintReplacedImage(DrawingContext dc, IElement element, UiRect box, string? fit)
     {
+        if (element.LocalName == "canvas" && _page.DrawCanvasGpu(element, dc, box))
+        {
+            if (_images.Remove(element, out var previous)) previous.Dispose();
+            return;
+        }
         var pixels = element.LocalName == "canvas" ? _page.GetCanvasPixels(element) : _page.GetPixels(element);
         if (fit is null or "fill" && pixels?.Svg is { } svg)
         {
