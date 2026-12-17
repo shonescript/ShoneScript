@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>ShoneHtml.JsDiff</RootNamespace>
+    <AssemblyName>ShoneHtml.JsDiff</AssemblyName>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <!-- Override when ShoneJs is consumed from a different location (e.g. a local package). -->
+    <ShoneJsAssembly Condition="'$(ShoneJsAssembly)' == ''">$(MSBuildThisFileDirectory)lib/ShoneJs.dll</ShoneJsAssembly>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.ClearScript.V8" Version="7.5.1.1" />
+    <PackageReference Include="Microsoft.ClearScript.V8.Native.$(NETCoreSdkRuntimeIdentifier)" Version="7.5.1.1" />
+    <PackageReference Include="Sdcb.Arithmetic" Version="2.0.0" />
+  </ItemGroup>
+
+  <ItemGroup Condition="Exists('$(ShoneJsAssembly)')">
+    <Reference Include="ShoneJs">
+      <HintPath>$(ShoneJsAssembly)</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="corpus/features.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="corpus/dom-shim.js" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>
