@@ -1,4 +1,4 @@
-# ShoneScript
+# ShoneScript（一站式脚本）
 
 ShoneScript 是基于 .NET 11 和 C# 编写的脚本解释器，支持 ShoneJs（面向AI、数据、文档节点的JavaScript/JSON/JSON5超集扩展语言，同时默认接受支持范围内的 TypeScript 语法）、Python (3.15)、Scheme 风格 Lisp、Lua 5.4 风格脚本和 Prolog 核心子集。可通过命令行运行，也可以嵌入 .NET 应用。TypeScript 类型语法只参与解析，不做静态类型检查，运行时按 JavaScript 语义执行。
 
