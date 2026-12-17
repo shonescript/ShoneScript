@@ -39,6 +39,7 @@ public sealed partial class Interpreter
         RegExpLiteralExpr { Definition: { } definition } => _regularExpressions.CreateLiteral(definition),
         RegExpLiteralExpr regex => _regularExpressions.CreateLiteral(regex.Pattern, regex.Flags),
         ThisExpr => GetThis(),
+        NewTargetExpr => JsValue.Undefined,
         PrivateNameExpr privateName => ResolvePrivateName(privateName.Name),
         SuperExpr => throw JsException.ReferenceError("super is not available here"),
         SuperCallExpr superCall => CallSuperConstructor(superCall),
@@ -291,9 +292,22 @@ public sealed partial class Interpreter
         {
             foreach (var (slot, method) in staticPrivateMethods)
                 classFunction.InitializePrivate(slot, method, writable: false);
-            foreach (var field in definition.Elements.Where(element => element.Method is null && element.IsStatic))
+            foreach (var field in definition.Elements.Where(element => element.IsStatic &&
+                         (element.StaticBlockBody is not null || element.Method is null)))
             {
                 ConsumeStep();
+                if (field.StaticBlockBody is { } staticBlock)
+                {
+                    var previousBlockEnv = _env;
+                    _env = new EnvironmentRecord(staticFieldScope);
+                    try
+                    {
+                        PrepareScope(staticBlock.Body, _env, functionScope: true);
+                        ExecuteList(staticBlock.Body);
+                    }
+                    finally { _env = previousBlockEnv; }
+                    continue;
+                }
                 var (key, privateSlot) = elementKeys[field];
                 if (privateSlot is not null) classFunction.InitializePrivate(privateSlot, JsValue.Undefined);
                 var value = field.Initializer is null ? JsValue.Undefined : Eval(field.Initializer);

@@ -558,12 +558,15 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             {
                 if (Match(TokenKind.Semicolon)) continue;
                 if (Current.Kind == TokenKind.Identifier && Current.Text == "static" && PeekToken(1).Kind == TokenKind.LeftBrace)
-                    throw Error("Static initialization blocks are not supported", Current);
+                {
+                    Take();
+                    elements.Add(new ClassElement(new LiteralExpr("<static-block>"), null, null, true, false,
+                        StaticBlockBody: Block()));
+                    continue;
+                }
                 var isStatic = Current.Kind == TokenKind.Identifier && Current.Text == "static" &&
                     PeekToken(1).Kind != TokenKind.LeftParen && PeekToken(1).Kind != TokenKind.Equal && PeekToken(1).Kind != TokenKind.Semicolon && PeekToken(1).Kind != TokenKind.RightBrace && PeekToken(1).Kind != TokenKind.LeftBrace;
                 if (isStatic) Take();
-                if (Current.Kind == TokenKind.Identifier && Current.Text == "static" && PeekToken(1).Kind == TokenKind.LeftBrace)
-                    throw Error("Static initialization blocks are not supported", Current);
                 var methodStart = Current.Start;
                 var accessorKind = ObjectPropertyKind.Data;
                 if (Current.Kind == TokenKind.Identifier && Current.Text is "get" or "set" &&
@@ -780,8 +783,19 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
     {
         if (Current.Kind == TokenKind.Identifier && Current.Text == "await")
         {
+            if (!_asyncFunction && !(goal == ParseGoal.Module && _functionDepth == 0))
+                throw Error("for await...of is only valid in an async function or module", Current);
             Take();
-            SkipBalanced(TokenKind.LeftParen);
+            Need(TokenKind.LeftParen);
+            if (Current.Kind is TokenKind.Var or TokenKind.Let or TokenKind.Const)
+                _ = VariableDeclaration(allowMissingConstInitializer: true);
+            else
+                _ = ExpressionStatementWithoutSemicolon();
+            if (Current.Kind != TokenKind.Identifier || Current.Text != "of")
+                throw Error("Expected 'of' in for await...of statement", Current);
+            Take();
+            _ = Expression(1);
+            Need(TokenKind.RightParen);
             _ = LoopBody();
             return new SyntaxOnlyStmt("for-await");
         }
@@ -1347,8 +1361,15 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         };
     }
 
-    private NewExpr NewExpression()
+    private Expr NewExpression()
     {
+        if (Current.Kind == TokenKind.Dot && PeekToken(1) is { Kind: TokenKind.Identifier, Text: "target" })
+        {
+            if (_functionDepth == 0) throw Error("new.target is only valid inside a function", Current);
+            Take();
+            Take();
+            return new NewTargetExpr();
+        }
         if (Current.Kind == TokenKind.Identifier && Current.Text == "import" && PeekToken(1).Kind == TokenKind.LeftParen)
             throw Error("Dynamic import cannot be a constructor target", Current);
         var target = Primary();

@@ -516,6 +516,47 @@ internal sealed class RegExpBuiltins
         return matches.Length == 0 ? JsValue.Null : JsValue.From(matches);
     }
 
+    internal JsValue StringMatchAll(JsValue receiver, JsValue[] args)
+    {
+        var input = ReceiverText(receiver);
+        var pattern = At(args, 0);
+        var original = pattern.Data as Instance ?? Require(Create(pattern.Type == JsType.Undefined ? "" : Text(pattern), ""));
+        if (!original.Definition.Global)
+            throw JsException.TypeError("String.prototype.matchAll requires a global RegExp");
+
+        var regex = (Instance)CloneInstance(original);
+        regex.Set("lastIndex", original.Get("lastIndex"), JsValue.From(regex));
+        var matches = AllMatches(regex, input, new ScanBudget(input)).GetEnumerator();
+        var iterator = new JsObject { Prototype = _prototype.Prototype };
+        var done = false;
+        var next = new JsFunction((callReceiver, _) =>
+        {
+            if (!ReferenceEquals(callReceiver.Data, iterator))
+                throw JsException.TypeError("RegExp String Iterator next called on an incompatible receiver");
+            ConsumeIteratorStep();
+            if (!done && matches.MoveNext())
+                return IteratorResult(ExecResult(matches.Current, input, regex.Definition.Names, regex.Definition.Flags.Contains('d')), false);
+            done = true;
+            matches.Dispose();
+            return IteratorResult(JsValue.Undefined, true);
+        }, 0) { Prototype = _prototype.Prototype };
+        next.DefineOwnProperty("name", PropertyDescriptor.Data(JsValue.From("next"), configurable: true));
+        iterator.DefineOwnProperty("next", PropertyDescriptor.Data(JsValue.From(next), writable: true, configurable: true));
+        var self = new JsFunction((callReceiver, _) => callReceiver, 0) { Prototype = _prototype.Prototype };
+        iterator.DefineOwnProperty(JsSymbol.Iterator, PropertyDescriptor.Data(JsValue.From(self), writable: true, configurable: true));
+        return JsValue.From(iterator);
+
+        JsValue IteratorResult(JsValue value, bool isDone)
+        {
+            var result = new JsObject { Prototype = _prototype.Prototype };
+            result.DefineOwnProperty("value", PropertyDescriptor.Data(value, writable: true, enumerable: true, configurable: true));
+            result.DefineOwnProperty("done", PropertyDescriptor.Data(JsValue.From(isDone), writable: true, enumerable: true, configurable: true));
+            return JsValue.From(result);
+        }
+
+        static void ConsumeIteratorStep() => Interpreter.ChargeNativeWork();
+    }
+
     internal JsValue StringSearch(JsValue receiver, JsValue[] args)
     {
         var input = ReceiverText(receiver);
