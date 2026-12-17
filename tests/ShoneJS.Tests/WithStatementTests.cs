@@ -39,7 +39,7 @@ public sealed class WithStatementTests
     {
         var engine = new JsEngine();
         Assert.Equal(4d, engine.Evaluate("var p={x:4}; var o=Object.create(p); with(o){ x }").ToNumber());
-        Assert.Equal(9d, engine.Evaluate("var p={x:4}; var o=Object.create(p); with(o){ x=9 }; o.x").ToNumber());
+        Assert.Equal(9d, engine.Evaluate("var p={x:4}; var o=Object.create(p); with(o){ x=9; }; o.x").ToNumber());
         Assert.False(engine.Evaluate("p.x===9").ToBoolean());
     }
 

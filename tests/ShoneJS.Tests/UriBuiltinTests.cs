@@ -19,7 +19,7 @@ public sealed class UriBuiltinTests
     [InlineData("encodeURI() + ':' + decodeURIComponent(null) + ':' + escape(42)", "undefined:null:42")]
     [InlineData("encodeURIComponent({toString(){return 'a+b'}})", "a%2Bb")]
     [InlineData("decodeURIComponent.name + ':' + escape.length", "decodeURIComponent:1")]
-    [InlineData("let result; try { unescape(Symbol()) } catch(e) { result = e.name } result", "TypeError")]
+    [InlineData("let result; try { unescape(Symbol()) } catch(e) { result = e.name; } result", "TypeError")]
     public void UsesJavaScriptEscapingAndCoercion(string source, string expected) =>
         Assert.Equal(expected, new JsEngine().Evaluate(source).ToJsString());
 

@@ -45,7 +45,7 @@ public sealed class BindingPatternExecutionTests
     [Theory]
     [InlineData("let [a=b,b=2]=[]", "ReferenceError")]
     [InlineData("let x=2; function f([a=x],x){return a;} f([],3)", "ReferenceError")]
-    [InlineData("const [a,b]=[1,2]; b=3", "TypeError")]
+    [InlineData("const [a,b]=[1,2]; b=3;", "TypeError")]
     [InlineData("let [] = {}", "TypeError")]
     [InlineData("let {} = null", "TypeError")]
     [InlineData("let [a] = missing", "ReferenceError")]

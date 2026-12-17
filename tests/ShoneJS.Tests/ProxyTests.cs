@@ -82,7 +82,7 @@ public class ProxyTests
     [InlineData("Reflect.preventExtensions(p)")]
     public void ThrowsForEveryRevokedInternalOperation(string operation)
     {
-        var script = $"let result = Proxy.revocable({{}}, {{}}); let p = result.proxy; result.revoke(); {operation}";
+        var script = $"let result = Proxy.revocable({{}}, {{}}); let p = result.proxy; result.revoke(); {operation};";
         Assert.Equal("TypeError", Assert.Throws<JsException>(() => new JsEngine().Evaluate(script)).ErrorName);
     }
 }

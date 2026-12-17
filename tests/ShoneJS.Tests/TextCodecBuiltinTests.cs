@@ -24,8 +24,8 @@ public sealed class TextCodecBuiltinTests
         Assert.Equal(expected, new JsEngine().Evaluate(script).ToJsString());
 
     [Theory]
-    [InlineData("let ok=false; try { new TextDecoder('not-an-encoding') } catch(e) { ok=e.name==='RangeError' } ok")]
-    [InlineData("let ok=false; try { new TextDecoder('utf-8',{fatal:true}).decode(new Uint8Array([255])) } catch(e) { ok=e.name==='TypeError' } ok")]
+    [InlineData("let ok=false; try { new TextDecoder('not-an-encoding') } catch(e) { ok=e.name==='RangeError'; } ok")]
+    [InlineData("let ok=false; try { new TextDecoder('utf-8',{fatal:true}).decode(new Uint8Array([255])) } catch(e) { ok=e.name==='TypeError'; } ok")]
     public void RejectsUnsupportedEncodingAndFatalMalformedUtf8(string script) =>
         Assert.True(new JsEngine().Evaluate(script).ToBoolean());
 }

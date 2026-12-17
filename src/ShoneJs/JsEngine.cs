@@ -129,7 +129,7 @@ public sealed class JsEngine : IJavaScriptEngine
         _interpreter.InitializeEval();
     }
 
-    /// <summary>Parses ShoneJS without executing it. Standard JavaScript and supported TypeScript syntax are accepted.</summary>
+    /// <summary>Parses ShoneJS without executing it. Supports standalone object roots and TypeScript syntax. Assignment statements require an explicit semicolon.</summary>
     public JsParsedScript ParseScript(string source) => ParseScript(source, cancellationToken: default);
 
     public JsParsedScript ParseScript(string source, CancellationToken cancellationToken) => ParseScript(source, forceStrict: false, cancellationToken);

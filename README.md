@@ -6,7 +6,7 @@ ShoneScript 是基于 .NET 11 和 C# 编写的脚本解释器，支持 ShoneJS�
 
 ## 快速开始 JavaScript
 
-在仓库根目录使用 [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0) 运行以下命令。ShoneJS 默认同时接受标准 JavaScript 和支持范围内的 TypeScript 语法。
+在仓库根目录使用 [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0) 运行以下命令。ShoneJS 在 JavaScript 基础上扩展文档语法，默认接受支持范围内的 TypeScript 语法。独立赋值语句必须以显式 `;` 结束。
 
 ```bash
 dotnet run --project samples/ShoneScript.Cli -- -e "const n = 6; n * 7"
@@ -24,7 +24,19 @@ dotnet run --project samples/ShoneScript.Cli < script.js
 
 ## ShoneJS 语言
 
-ShoneJS 以成为标准 JavaScript 的严格超集为目标。对象字面量保留标准的 `x: 1` 写法，也允许用 `x = 1` 初始化字段。后一种写法不会修改外部同名变量。解构赋值中的 `({ x = 1 } = source)` 仍按 JavaScript 规则指定默认值。
+ShoneJS 在 JavaScript 基础上扩展对象与文档语法。对象字面量保留标准的 `x: 1` 写法，也允许用 `x = 1` 初始化字段。后一种写法不会修改外部同名变量。解构赋值中的 `({ x = 1 } = source);` 仍按 JavaScript 规则指定默认值。
+
+### 赋值语句必须显式结束
+
+独立赋值语句，包括 `=`、`+=`、`??=` 等复合赋值和解构赋值，必须以 `;` 结束。换行、右花括号和文件结束均不能代替这个分号。此规则适用于函数体、控制流、模块和 `eval`.
+
+```js
+x = 3;                 // 合法赋值语句
+if (ready) { x += 1; }  // 控制流中的赋值也需要分号
+x = 3                  // 语法错误
+```
+
+对象字段初始化、箭头函数的表达式体、函数参数、`return` 的表达式和 `for` 头部仍按各自的表达式规则解析。普通表达式语句和变量声明保留原有的分号省略规则。这个要求与 JavaScript 自动分号插入存在兼容差异，因此当前 ShoneJS 并非标准 JavaScript 的完全兼容严格超集。
 
 ### JSON 对象与数组
 
@@ -37,7 +49,23 @@ const c = { x = 1, y = 2 };
 const d = { x = 1, "y": 2 };
 ```
 
-`JsEngine.Evaluate` 和 CLI 按脚本解析输入。根数组可以直接求值。单独求值根对象时请写成 `({"x": 3})`，因为脚本开头的 `{ ... }` 表示语句块。直接执行 `{"x": 3}` 会报语法错误，`{x: 3}` 则会作为带标签的语句返回数字 `3`。
+`JsEngine.Evaluate`、`EvaluateTypeScript`、`eval` 和 CLI 支持直接读取根对象及数组。整份输入为花括号包围的对象时，字段层没有分号就按对象解析，有分号就按语句块求值并返回计算结果。
+
+| 根输入 | 结果 |
+|---|---|
+| `{x=3}` | 对象 `{ x: 3 }` |
+| `{'x':3}` | 对象 `{ x: 3 }` |
+| `{x=3;}` | 数值 `3`，同时给变量 `x` 赋值 |
+| `{'x':3;}` | 数值 `3` |
+| `{}` | 空对象 |
+
+字符串、注释、正则表达式中的 `;` 不参与根对象判定。对象内方法或函数体的分号归属于该函数。显式表达式中的 `{x:3}`、函数体、控制流和多语句脚本继续按所在语法位置解析。
+
+```js
+{ "x": 1, "items": [2, 3] }
+```
+
+上面的完整 JSON 根对象可直接传给 `Evaluate`，无需额外括号。
 
 读取 JSON 字符串请用 `JSON.parse`。它严格遵循 JSON 语法，并将 `"__proto__"` 保留为普通数据字段。JavaScript 对象字面量中的 `"__proto__": null` 会设置对象原型。
 

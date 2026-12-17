@@ -93,16 +93,54 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
     public List<Stmt> Parse()
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var statements = goal == ParseGoal.Module ? ParseModule().Statements : StatementList(TokenKind.End, directives: true);
+        var statements = goal == ParseGoal.Module ? ParseModule().Statements : ScriptBody();
         ValidatePrivateNameReferences();
         return statements;
     }
 
-    // TypeScript declarations are accepted only through this explicit entrypoint/mode.
+    // A standalone braced object is an expression. An explicit field-level ';' ends
+    // the object grammar, so the normal statement parser handles the block instead.
+    private List<Stmt> ScriptBody()
+    {
+        if (Current.Kind == TokenKind.LeftBrace)
+        {
+            var rewind = BeginSpeculation();
+            var committed = false;
+            var savedStrict = _strict;
+            try
+            {
+                var root = Primary();
+                if (Current.Kind == TokenKind.End)
+                {
+                    committed = true;
+                    return [new ExprStmt(root) { Span = root.Span }];
+                }
+            }
+            catch (JsSyntaxException)
+            {
+                // A block can also start with an assignment, label or declaration.
+            }
+            finally
+            {
+                // Rewind while the original tokens are still pinned in the lexer.
+                if (!committed)
+                {
+                    _index = 0;
+                    _pendingTypeClosers = 0;
+                    _strict = savedStrict;
+                }
+                EndSpeculation(rewind);
+            }
+
+            _privateNameScopes.Clear();
+        }
+        return StatementList(TokenKind.End, directives: true);
+    }
+
     public List<Stmt> ParseTypeScript()
     {
         if (!typeScript) throw new InvalidOperationException("Parser was not created in TypeScript mode");
-        var statements = StatementList(TokenKind.End, directives: true);
+        var statements = ScriptBody();
         if (_pendingTypeClosers != 0) throw Error("Unmatched generic type closer", Current);
         ValidatePrivateNameReferences();
         return statements;
@@ -119,7 +157,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
 
     // Directive prologues must be handled before ordinary statements so "use strict"
     // can affect validation of the rest of the containing scope.
-    private List<Stmt> StatementList(TokenKind end, bool directives = false, bool rejectStrictDirective = false)
+    private List<Stmt> StatementList(TokenKind end, bool directives = false, bool rejectStrictDirective = false, bool rootBlock = false)
     {
         var statements = new List<Stmt>();
         var functionsAreLexical = end == TokenKind.End ? goal == ParseGoal.Module : !directives;
@@ -127,6 +165,16 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
         while (Current.Kind != end && Current.Kind != TokenKind.End)
         {
             var start = Current;
+            if (rootBlock && start.Kind == TokenKind.String && PeekToken(1).Kind == TokenKind.Colon)
+            {
+                ValidateString(Take());
+                Take(); // A quoted field in a root block contributes its expression's completion value.
+                var value = Expression();
+                if (IsAssignmentStatement(value)) Need(TokenKind.Semicolon);
+                else Semicolon();
+                statements.Add(new ExprStmt(value) { Span = SpanFrom(start.Start) });
+                continue;
+            }
             var statement = typeScript ? TypeScriptStatement() ?? Statement() : Statement();
             statements.Add(statement);
             if (!directives) continue;
@@ -278,17 +326,30 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
                 statement = LabelledStatement();
                 break;
             default:
-                statement = new ExprStmt(Expression());
-                Semicolon();
+                var expression = Expression();
+                statement = new ExprStmt(expression);
+                if (IsAssignmentStatement(expression)) Need(TokenKind.Semicolon);
+                else Semicolon();
                 break;
         }
         return statement with { Span = SpanFrom(start.Start) };
     }
 
+    private static bool IsAssignmentStatement(Expr expression) => expression switch
+    {
+        AssignExpr or CompoundAssignExpr or DestructuringAssignExpr => true,
+        SequenceExpr sequence => sequence.Expressions.Any(IsAssignmentStatement),
+        TypeAssertionExpr assertion => IsAssignmentStatement(assertion.Expression),
+        SatisfiesExpr satisfies => IsAssignmentStatement(satisfies.Expression),
+        NonNullExpr nonNull => IsAssignmentStatement(nonNull.Expression),
+        _ => false
+    };
+
     private BlockStmt Block(bool directives = false, bool rejectStrictDirective = false)
     {
+        var rootBlock = _index == 0 && goal == ParseGoal.Script;
         var start = Need(TokenKind.LeftBrace);
-        var body = StatementList(TokenKind.RightBrace, directives, rejectStrictDirective);
+        var body = StatementList(TokenKind.RightBrace, directives, rejectStrictDirective, rootBlock);
         Need(TokenKind.RightBrace);
         return new BlockStmt(body) { Span = SpanFrom(start.Start), IsStrict = _strict };
     }

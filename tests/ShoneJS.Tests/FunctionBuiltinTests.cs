@@ -85,7 +85,7 @@ public class FunctionBuiltinTests
     {
         var first = new JsEngine();
         var second = new JsEngine();
-        first.Evaluate("Function.prototype.call = () => 123");
+        first.Evaluate("Function.prototype.call = () => 123;");
         Assert.Equal(123, first.Evaluate("Math.round.call(null, 3.8)").ToNumber());
         Assert.Equal(4, second.Evaluate("Math.round.call(null, 3.8)").ToNumber());
     }

@@ -21,10 +21,10 @@ public class RuntimeTests
     public void ComparesValues(string script, bool expected) => Assert.Equal(expected, new JsEngine().Evaluate(script).Data);
 
     [Theory]
-    [InlineData("const x = 1; x = 2", "TypeError")]
+    [InlineData("const x = 1; x = 2;", "TypeError")]
     [InlineData("let x = x", "ReferenceError")]
     [InlineData("typeof x; let x", "ReferenceError")]
-    [InlineData("'use strict'; undeclared = 2", "ReferenceError")]
+    [InlineData("'use strict'; undeclared = 2;", "ReferenceError")]
     [InlineData("1n + 1", "TypeError")]
     [InlineData("1n / 0n", "RangeError")]
     [InlineData("1n >>> 0n", "TypeError")]

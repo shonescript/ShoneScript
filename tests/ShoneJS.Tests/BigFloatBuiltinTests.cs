@@ -19,7 +19,7 @@ public class BigFloatBuiltinTests
         Assert.True(disabled.Evaluate("typeof BigFloat === 'undefined' && !('BigFloat' in globalThis)").ToBoolean());
         Assert.True(enabled.Evaluate("typeof BigFloat === 'function' && BigFloat === globalThis.BigFloat").ToBoolean());
         Assert.NotSame(enabled.GetGlobal("BigFloat").Data, another.GetGlobal("BigFloat").Data);
-        enabled.Evaluate("BigFloat.pi = 0");
+        enabled.Evaluate("BigFloat.pi = 0;");
         Assert.Equal("function", another.Evaluate("typeof BigFloat.pi").ToString());
 
         var interpreter = new Interpreter();

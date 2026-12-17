@@ -24,13 +24,55 @@ public class JsonTests
     public void ObjectExpressionsProduceEquivalentData(string expression) =>
         Assert.Equal("{\"x\":1,\"y\":2}", new JsEngine().Evaluate($"JSON.stringify({expression})").ToJsString());
 
-    [Fact]
-    public void ScriptBlocksKeepJavaScriptSemantics()
+    [Theory]
+    [InlineData("{x=3}")]
+    [InlineData("{'x':3}")]
+    [InlineData("{\"x\":3}")]
+    [InlineData("{x:3}")]
+    [InlineData("/* ; */ {x=1+2, text:';', nested:{y:2},} // ;")]
+    [InlineData("{x=3, pattern:/;/, f(){return 1;}}")]
+    [InlineData("{x=3, format:`value;${1}`}")]
+    public void StandaloneObjectReturnsFieldsWithoutAssigningGlobals(string source)
     {
         var engine = new JsEngine();
-        Assert.Throws<Parsing.JsSyntaxException>(() => engine.ParseScript("{\"x\":3}"));
-        Assert.Equal(3d, engine.Evaluate("{x:3}").ToNumber());
-        Assert.Equal(3d, engine.Evaluate("let x; {x=3} x").ToNumber());
+        engine.SetGlobal("x", JsValue.From(9d));
+        var result = Assert.IsType<JsObject>(engine.Evaluate(source).Data);
+        Assert.Equal(3d, result.Get("x").ToNumber());
+        Assert.Equal(9d, engine.GetGlobal("x").ToNumber());
+    }
+
+    [Theory]
+    [InlineData("{x=3;}")]
+    [InlineData("{'x':3;}")]
+    [InlineData("{\"x\":1+2;}")]
+    [InlineData("{x:3;}")]
+    [InlineData("{let n: number = 1; 'x':n+2;}")]
+    [InlineData("{'first':0; 'second':3;}")]
+    public void RootBlockReturnsCompletionValue(string source) =>
+        Assert.Equal(3d, new JsEngine().Evaluate(source).Data);
+
+    [Fact]
+    public void RootRuleOnlyAppliesToStandaloneBraces()
+    {
+        var engine = new JsEngine();
+        Assert.IsType<JsObject>(engine.Evaluate("{}").Data);
+        Assert.Equal(3d, engine.Evaluate("{x=3;}").Data);
+        Assert.Equal(3d, engine.GetGlobal("x").Data);
+        Assert.Equal(4d, engine.Evaluate("{x=4;} x").Data);
+        Assert.Equal(5d, engine.Evaluate("if (true) {x=5;} x").Data);
+        Assert.Equal(6d, engine.Evaluate("eval(\"{'x':6}\").x").Data);
+        Assert.Equal(7d, engine.EvaluateTypeScript("{x=7 as number}").Data is JsObject obj ? obj.Get("x").Data : null);
+    }
+
+    [Fact]
+    public void LargeRootObjectsAndBlockRollbackPreserveTokens()
+    {
+        var engine = new JsEngine();
+        var fields = string.Join(",", Enumerable.Range(0, 256).Select(i => $"x{i}={i}"));
+        var root = Assert.IsType<JsObject>(engine.Evaluate("{" + fields + "}").Data);
+        Assert.Equal(255d, root.Get("x255").ToNumber());
+        Assert.Equal(255d, engine.Evaluate("{" + fields + ";}").ToNumber());
+        Assert.Equal(255d, engine.GetGlobal("x255").ToNumber());
     }
 
     [Fact]
@@ -38,7 +80,7 @@ public class JsonTests
     {
         var engine = new JsEngine();
         var value = Assert.IsType<JsObject>(engine.Evaluate("""
-            ({
+            {
                 // JSON5 comments, identifier keys, single-quoted strings, and trailing commas.
                 unquoted: 'text',
                 hex: 0x2a,
@@ -50,7 +92,7 @@ public class JsonTests
                 values: [1, 2,],
                 infinity: Infinity,
                 nan: NaN,
-            })
+            }
             """).Data);
 
         Assert.Equal("text", value.Get("unquoted").ToJsString());

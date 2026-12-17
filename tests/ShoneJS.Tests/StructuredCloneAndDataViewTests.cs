@@ -32,7 +32,7 @@ public class StructuredCloneAndDataViewTests
     [Fact]
     public void StructuredCloneEnforcesDepthLimit()
     {
-        var script = "let root={}, node=root; for(let i=0;i<513;i++){node.next={}; node=node.next} structuredClone(root)";
+        var script = "let root={}, node=root; for(let i=0;i<513;i++){node.next={}; node=node.next;} structuredClone(root)";
         var error = Assert.Throws<ShoneJs.Runtime.JsException>(() => new ShoneJs.JsEngine().Evaluate(script));
         Assert.Equal("RangeError", error.ErrorName);
     }
