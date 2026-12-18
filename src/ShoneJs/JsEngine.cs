@@ -67,6 +67,9 @@ public sealed class JsEngineOptions
         set { _cancellationToken = value; ExecutionRevision++; }
     }
 
+    /// <summary>Installs the HTML structuredClone global at construction. Disabled in a bare ECMAScript realm.</summary>
+    public bool EnableStructuredClone { get; set; }
+
     /// <summary>Installs the BigFloat global when the engine is created.</summary>
     public bool EnableBigFloat { get; set; }
 
@@ -125,7 +128,7 @@ public sealed class JsEngine : IJavaScriptEngine
     public JsEngine(JsEngineOptions? options = null)
     {
         Options = options ?? new JsEngineOptions();
-        _interpreter = new Interpreter(Options.EnableBigFloat, Options.IsolateSymbolRegistry);
+        _interpreter = new Interpreter(Options.EnableBigFloat, Options.IsolateSymbolRegistry, Options.EnableStructuredClone);
         _interpreter.InitializeEval();
     }
 

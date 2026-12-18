@@ -6,6 +6,17 @@ namespace ShoneJs.Tests;
 public class FunctionBuiltinTests
 {
     [Theory]
+    [InlineData("Function.prototype[Symbol.hasInstance].length === 1")]
+    [InlineData("class A{}; ({}) instanceof A === false")]
+    [InlineData("class A{}; new A() instanceof A")]
+    [InlineData("function A(){}; new A() instanceof A.bind(null)")]
+    [InlineData("const x = {[Symbol.hasInstance](v){return v === 7}}; 7 instanceof x")]
+    [InlineData("function A(){}; Object.defineProperty(A, Symbol.hasInstance, {value: x => x === 7}); 7 instanceof A.bind(null)")]
+    [InlineData("const x = {[Symbol.hasInstance]: 1}; try { 7 instanceof x; false } catch(e) { e instanceof TypeError }")]
+    public void ImplementsFunctionHasInstance(string script) =>
+        Assert.True(new JsEngine().Evaluate(script).ToBoolean(), script);
+
+    [Theory]
     [InlineData("let random = Math.random; let x = random(); random === Math.random && x >= 0 && x < 1 && random.length === 0")]
     [InlineData("let now = Date.now; now === Date.now && now.name === 'now' && now.call(null) > 0 && now.apply({}, []) > 0")]
     [InlineData("let tag = Object.prototype.toString; tag.call([]) === '[object Array]' && tag.apply(null) === '[object Null]' && tag.call() === '[object Undefined]'")]

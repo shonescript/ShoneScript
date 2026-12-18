@@ -19,7 +19,7 @@ public sealed class HtmlPageOptions
     /// <summary>ShoneJs interpreter work per script or job checkpoint. Isolated pages retain the stricter worker ceiling.</summary>
     public int MaximumExecutionSteps { get; init; } = 30_000_000;
     /// <summary>Wall-clock limit for one in-process script, callback or job checkpoint, including nested calls.</summary>
-    public TimeSpan ScriptTimeout { get; init; } = TimeSpan.FromSeconds(3);
+    public TimeSpan ScriptTimeout { get; init; } = TimeSpan.FromSeconds(6);
     /// <summary>Cumulative in-process script time during initial loading, excluding network waits and idle time.</summary>
     public TimeSpan PageScriptTimeout { get; init; } = TimeSpan.FromSeconds(60);
     public Action<HtmlScriptError>? OnScriptError { get; init; }

@@ -5,6 +5,15 @@ namespace ShoneJS.Tests;
 
 public class StructuredCloneAndDataViewTests
 {
+    private static ShoneJs.JsEngine CreateEngine() => new(new() { EnableStructuredClone = true });
+
+    [Fact]
+    public void BareEngineOmitsHtmlCloneButRetainsStackCapture()
+    {
+        var engine = new ShoneJs.JsEngine();
+        Assert.True(engine.Evaluate("!('structuredClone' in globalThis) && typeof Error.captureStackTrace === 'function'").ToBoolean());
+    }
+
     [Theory]
     [InlineData("let b=new ArrayBuffer(8); let u=new Uint8Array(b,2,4); let d=new DataView(b,2,4); d.setUint16(0,258,true); d.getUint16(0,true)===258 && u[0]===2 && u[1]===1 && u.byteOffset===2 && d.byteLength===4 && b.byteLength===8")]
     [InlineData("let b=new ArrayBuffer(4); let d=new DataView(b); d.setInt32(0,-123456); d.getInt32(0)===-123456 && new Uint8Array(b)[0]===255")]
@@ -19,7 +28,7 @@ public class StructuredCloneAndDataViewTests
     [InlineData("let n=0; let o={get x(){n++;return 4}}; let c=structuredClone(o); c.x===4 && n===1 && Object.keys(c).join()==='x'")]
     [InlineData("function capture(){let e={}; Error.captureStackTrace(e); return e.stack} capture().includes('capture')")]
     public void SupportsSharedDataViewsAndStructuredClone(string script) =>
-        Assert.True(new ShoneJs.JsEngine().Evaluate(script).ToBoolean());
+        Assert.True(CreateEngine().Evaluate(script).ToBoolean());
 
     [Theory]
     [InlineData("structuredClone(function(){})")]
@@ -27,13 +36,13 @@ public class StructuredCloneAndDataViewTests
     [InlineData("new DataView(new ArrayBuffer(4)).getUint32(1)")]
     [InlineData("new DataView(new ArrayBuffer(4),5)")]
     public void RejectsUncloneableAndOutOfBoundsInputs(string script) =>
-        Assert.Throws<ShoneJs.Runtime.JsException>(() => new ShoneJs.JsEngine().Evaluate(script));
+        Assert.Throws<ShoneJs.Runtime.JsException>(() => CreateEngine().Evaluate(script));
 
     [Fact]
     public void StructuredCloneEnforcesDepthLimit()
     {
         var script = "let root={}, node=root; for(let i=0;i<513;i++){node.next={}; node=node.next;} structuredClone(root)";
-        var error = Assert.Throws<ShoneJs.Runtime.JsException>(() => new ShoneJs.JsEngine().Evaluate(script));
+        var error = Assert.Throws<ShoneJs.Runtime.JsException>(() => CreateEngine().Evaluate(script));
         Assert.Equal("RangeError", error.ErrorName);
     }
 }

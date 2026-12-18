@@ -50,6 +50,10 @@ public static class ObjectBuiltins
             function.DefineOwnProperty("name", PropertyDescriptor.Data(JsValue.From("Function"), configurable: true));
             function.DefineOwnProperty("prototype", PropertyDescriptor.Data(JsValue.From(FunctionPrototype)));
             FunctionPrototype.DefineOwnProperty("constructor", PropertyDescriptor.Data(JsValue.From(function), writable: true, configurable: true));
+            var hasInstance = new JsFunction((receiver, args) =>
+                JsValue.From(Interpreter.OrdinaryHasInstance(receiver, Argument(args, 0))), 1) { Prototype = FunctionPrototype };
+            hasInstance.DefineOwnProperty("name", PropertyDescriptor.Data(JsValue.From("[Symbol.hasInstance]"), configurable: true));
+            FunctionPrototype.DefineOwnProperty(JsSymbol.HasInstance, PropertyDescriptor.Data(JsValue.From(hasInstance)));
             DefineMethod(FunctionPrototype, "toString", 0, (receiver, _) =>
             {
                 var target = RequireCallable(receiver);

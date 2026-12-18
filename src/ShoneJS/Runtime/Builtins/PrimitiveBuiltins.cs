@@ -165,8 +165,8 @@ internal sealed class PrimitiveBuiltins
         InstallMethod(_stringPrototype, "normalize", 0, Normalize);
         InstallMethod(_stringPrototype, "padStart", 1, (receiver, args) => Pad(receiver, args, atStart: true));
         InstallMethod(_stringPrototype, "padEnd", 1, (receiver, args) => Pad(receiver, args, atStart: false));
-        InstallMethod(_stringPrototype, "replace", 2, RegExpBuiltins.StringReplace);
-        InstallMethod(_stringPrototype, "replaceAll", 2, RegExpBuiltins.StringReplaceAll);
+        InstallMethod(_stringPrototype, "replace", 2, regex.StringReplace);
+        InstallMethod(_stringPrototype, "replaceAll", 2, regex.StringReplaceAll);
         InstallMethod(_stringPrototype, "match", 1, regex.StringMatch);
         InstallMethod(_stringPrototype, "matchAll", 1, regex.StringMatchAll);
         InstallMethod(_stringPrototype, "split", 2, (receiver, args) =>

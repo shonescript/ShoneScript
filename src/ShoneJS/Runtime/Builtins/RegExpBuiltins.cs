@@ -50,6 +50,10 @@ internal sealed class RegExpBuiltins
 
     private readonly JsObject _prototype;
     private readonly JsArray _arrayPrototype;
+    // Match state belongs to this realm, never to the shared compiled pattern. Writing
+    // RegExp.input does not change the subject used for leftContext/rightContext.
+    private string _input = "", _subject = "";
+    private Match? _lastMatch;
 
     internal RegExpBuiltins(Action<string, JsValue> setGlobal, JsObject objectPrototype, JsArray arrayPrototype)
     {
@@ -63,6 +67,7 @@ internal sealed class RegExpBuiltins
         };
         constructor.DefineOwnProperty("name", PropertyDescriptor.Data(JsValue.From("RegExp"), configurable: true));
         constructor.DefineOwnProperty("prototype", PropertyDescriptor.Data(JsValue.From(_prototype)));
+        InstallLegacyStatics(constructor);
         var escape = new JsFunction((_, args) => Escape(At(args, 0)), 1) { Prototype = objectPrototype };
         escape.DefineOwnProperty("name", PropertyDescriptor.Data(JsValue.From("escape"), configurable: true));
         constructor.DefineOwnProperty("escape", PropertyDescriptor.Data(JsValue.From(escape), writable: true, configurable: true));
@@ -115,6 +120,52 @@ internal sealed class RegExpBuiltins
             return Create(pattern.Data is Instance regex ? regex.Definition.Pattern : pattern.Type == JsType.Undefined ? "" : Text(pattern),
                 flags.Type == JsType.Undefined ? "" : Text(flags));
         }
+    }
+
+    private void InstallLegacyStatics(JsFunction constructor)
+    {
+        Define("input", () => _input, "$_", writable: true);
+        Define("lastMatch", () => CaptureText(0), "$&");
+        Define("lastParen", () => _lastMatch is { Groups.Count: > 1 } m ? CaptureText(m.Groups.Count - 1) : "", "$+");
+        Define("leftContext", () => _lastMatch is { } m ? Slice(0, m.Index) : "", "$`");
+        Define("rightContext", () => _lastMatch is { } m ? Slice(m.Index + m.Length, _subject.Length) : "", "$'");
+        for (int i = 1; i <= 9; i++)
+        {
+            int index = i;
+            Define($"${i}", () => CaptureText(index));
+        }
+
+        string Slice(int start, int end)
+        {
+            Interpreter.ChargeNativeWork(end - start);
+            return _subject[start..end];
+        }
+
+        string CaptureText(int index)
+        {
+            if (_lastMatch is not { } match || index >= match.Groups.Count) return "";
+            var group = match.Groups[index];
+            return Slice(group.Index, group.Index + group.Length);
+        }
+
+        void Define(string name, Func<string> read, string? alias = null, bool writable = false)
+        {
+            var getter = new JsFunction((_, _) => JsValue.From(read()));
+            var setter = new JsFunction((_, args) =>
+            {
+                if (writable) _input = Text(At(args, 0));
+                return JsValue.Undefined;
+            }, 1);
+            var descriptor = PropertyDescriptor.Accessor(JsValue.From(getter), JsValue.From(setter), configurable: true);
+            constructor.DefineOwnProperty(name, descriptor);
+            if (alias != null) constructor.DefineOwnProperty(alias, descriptor);
+        }
+    }
+
+    private void RememberMatch(string input, Match match)
+    {
+        _input = _subject = input;
+        _lastMatch = match;
     }
 
     private static JsValue Escape(JsValue value)
@@ -428,7 +479,7 @@ internal sealed class RegExpBuiltins
         }
     }
 
-    private static Match? Find(Instance regex, string input, ScanBudget budget)
+    private Match? Find(Instance regex, string input, ScanBudget budget)
     {
         var definition = regex.Definition;
         var stateful = definition.Global || definition.Sticky;
@@ -454,6 +505,7 @@ internal sealed class RegExpBuiltins
             return null;
         }
         if (stateful) SetIndex(regex, match.Index + match.Length);
+        RememberMatch(input, match);
         return match;
     }
 
@@ -587,7 +639,8 @@ internal sealed class RegExpBuiltins
             budget.BeforeSearch();
             var emptyMatch = regex.Definition.Regex.Match(input);
             budget.AfterSearch(emptyMatch.Success ? emptyMatch.Length : input.Length);
-            if (!emptyMatch.Success) result.Add(JsValue.From(""));
+            if (emptyMatch.Success) RememberMatch(input, emptyMatch);
+            else result.Add(JsValue.From(""));
             return JsValue.From(result);
         }
         var lastEnd = 0;
@@ -615,6 +668,7 @@ internal sealed class RegExpBuiltins
                 break;
             }
             if (match.Length == 0 && match.Index == input.Length) break;
+            RememberMatch(input, match);
             var end = match.Index + match.Length;
             if (end == lastEnd && match.Length == 0)
             {
@@ -645,11 +699,11 @@ internal sealed class RegExpBuiltins
     private static int AdvanceStringIndex(string input, int index, bool unicode) =>
         unicode && index + 1 < input.Length && char.IsSurrogatePair(input[index], input[index + 1]) ? index + 2 : index + 1;
 
-    internal static JsValue StringReplace(JsValue receiver, JsValue[] args) => Replace(receiver, args, all: false);
+    internal JsValue StringReplace(JsValue receiver, JsValue[] args) => Replace(receiver, args, all: false);
 
-    internal static JsValue StringReplaceAll(JsValue receiver, JsValue[] args) => Replace(receiver, args, all: true);
+    internal JsValue StringReplaceAll(JsValue receiver, JsValue[] args) => Replace(receiver, args, all: true);
 
-    private static JsValue Replace(JsValue receiver, JsValue[] args, bool all)
+    private JsValue Replace(JsValue receiver, JsValue[] args, bool all)
     {
         var search = At(args, 0);
         var regex = search.Data as Instance;
@@ -764,7 +818,7 @@ internal sealed class RegExpBuiltins
         }
     }
 
-    private static IEnumerable<Match> AllMatches(Instance regex, string input, ScanBudget budget)
+    private IEnumerable<Match> AllMatches(Instance regex, string input, ScanBudget budget)
     {
         SetIndex(regex, 0);
         var count = 0;

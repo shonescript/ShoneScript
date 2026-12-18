@@ -8,6 +8,24 @@ namespace ShoneJs.Tests;
 
 public class RegExpTests
 {
+    [Theory]
+    [InlineData("/(y+)/i.test('yyyy-MM'); RegExp.$1.length", "4")]
+    [InlineData("/(a)/.exec('a'); /z/.test('b'); RegExp.$1", "a")]
+    [InlineData("'ab'.match(/(a)|(b)/g); RegExp.$1 + RegExp.$2 + RegExp.$9", "b")]
+    [InlineData("'x-y'.split(/(-)/); RegExp.$1", "-")]
+    [InlineData("/(b)/.test('abc'); RegExp.input = ''; RegExp.leftContext + RegExp.lastParen + RegExp.rightContext", "abc")]
+    public void LegacyCapturesTrackTheLastSuccessfulMatch(string script, string expected) =>
+        Assert.Equal(expected, new JsEngine().Evaluate(script).ToString());
+
+    [Fact]
+    public void LegacyRegExpStaticsExposeRealmSpecificCaptures()
+    {
+        var first = new JsEngine();
+        var second = new JsEngine();
+        Assert.Equal("abc:tail:", first.Evaluate("'abc-tail'.replace(/(abc)-(\\w+)/, () => RegExp.$1 + ':' + RegExp.$2 + ':' + RegExp.rightContext)").ToString());
+        Assert.Equal(":", second.Evaluate("RegExp.$1 + ':' + RegExp.lastMatch").ToString());
+    }
+
     [Fact]
     public void NamedCapturesPreserveSourceOrderAndReplacementSemantics()
     {

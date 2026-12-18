@@ -13,6 +13,8 @@
     <ProjectReference Include="../ShoneProlog/ShoneProlog.csproj" />
     <ProjectReference Include="../ShoneSharp/ShoneCs.csproj" />
     <ProjectReference Include="..\..\..\Jaunt\src\Jaunt\Jaunt.csproj" />
+    <!-- Jaunt's Intl requires ICU APIs not exported by every Windows system ICU. -->
+    <PackageReference Include="Microsoft.ICU.ICU4C.Runtime" Version="72.1.0.3" Condition="'$(OS)' == 'Windows_NT'" />
     <PackageReference Include="AngleSharp" Version="1.11.1" />
     <PackageReference Include="Markdig" Version="1.6.0" />
     <PackageReference Include="Microsoft.ClearScript.V8" Version="7.5.1.1" />

@@ -86,7 +86,7 @@ public sealed partial class Interpreter
 
     public Interpreter() : this(enableBigFloat: false) { }
 
-    internal Interpreter(bool enableBigFloat, bool isolateSymbolRegistry = false)
+    internal Interpreter(bool enableBigFloat, bool isolateSymbolRegistry = false, bool enableStructuredClone = false)
     {
         _env = _varEnv = _global;
         _objectPrototype = Builtins.ObjectBuiltins.Install(SetGlobal, () => _arrayPrototype, out var symbolPrototype, out _functionPrototype,
@@ -149,7 +149,8 @@ public sealed partial class Interpreter
             prototype.DefineOwnProperty("message", PropertyDescriptor.Data(JsValue.From(""), writable: true, configurable: true));
             SetGlobal(name, JsValue.From(constructor));
         }
-        Builtins.StructuredCloneBuiltins.Install(SetGlobal, (JsFunction)GetGlobal("Error").ObjectValue!, _objectPrototype, _arrayPrototype);
+        Builtins.StructuredCloneBuiltins.InstallCaptureStackTrace((JsFunction)GetGlobal("Error").ObjectValue!);
+        if (enableStructuredClone) Builtins.StructuredCloneBuiltins.Install(SetGlobal, _objectPrototype, _arrayPrototype);
         _promises = new Builtins.PromiseBuiltins(_objectPrototype, _arrayPrototype, AttachErrorPrototype, ConsumeStep);
         _promises.Install(SetGlobal);
         LinkIntrinsicFunctions();

@@ -11,6 +11,8 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
     private readonly Jaunt.JsEngine _engine;
     private readonly CancellationToken _lifetime;
     private readonly long _maxInstructions;
+    private readonly Jaunt.JsCompileOptions _compileOptions;
+    internal bool IsFaulted => _engine.IsFaulted;
     private CancellationToken _executionToken;
     private bool _disposePending;
     private readonly Jaunt.JsFunction _bridge;
@@ -65,6 +67,7 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
     {
         _lifetime = lifetime;
         _maxInstructions = maxInstructions;
+        _compileOptions = options?.CompileOptions ?? Jaunt.JsCompileOptions.Default;
         _engine = new Jaunt.JsEngine(options);
         try
         {
@@ -178,7 +181,12 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
         else
         {
             using var execution = _engine.BeginExecution(new Jaunt.JsExecutionOptions { MaxInstructions = _maxInstructions }, _executionToken);
-            execution.Evaluate(Jaunt.JsCompiler.CompileScript(source, new() { SourceName = documentName }, _executionToken));
+            execution.Evaluate(Jaunt.JsCompiler.CompileScript(source, new()
+            {
+                SourceName = documentName,
+                Timeout = _compileOptions.Timeout,
+                MaxSourceLength = _compileOptions.MaxSourceLength
+            }, _executionToken));
             execution.Complete();
         }
     }
@@ -188,7 +196,7 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
     public void UpgradeElement(JsObject element, JsFunction constructor, JsObject prototype)
     {
         try { Bridge("upgradeElement", ExportObject(element), ExportObject(constructor), ExportObject(prototype)); }
-        catch (Jaunt.JsException error) { throw new JsException(Import(error.ThrownValue)); }
+        catch (Jaunt.JsException error) { throw new JsException(Import(error.ThrownValue), error.Message); }
     }
 
     public JsValue CreatePromise(out Action<JsValue> resolve, out Action<JsValue> reject)
@@ -304,9 +312,13 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
         // Capture them inside the realm so host APIs can reject promises with the original error.
         Value[] call = [function, Export(receiver), .. args.Select(Export)];
         var result = Bridge("invoke", call);
-        var value = Import(Bridge("get", result, "value"));
-        if (Bridge("get", result, "failed").AsBoolean()) throw new JsException(value);
-        return value;
+        var raw = Bridge("get", result, "value");
+        if (Bridge("get", result, "failed").AsBoolean())
+        {
+            var error = Jaunt.JsException.FromThrownValue(raw);
+            throw new JsException(Import(raw), error.Message);
+        }
+        return Import(raw);
     }
 
     private sealed class ScriptRecord(HtmlJauntScriptHost runtime, Value source) : JsObject

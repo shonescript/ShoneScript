@@ -285,7 +285,8 @@ internal sealed partial class HtmlScriptHost
             reader.DefineOwnProperty("result", PropertyDescriptor.Data(JsValue.Null, configurable: true));
         }
 
-        Global("structuredClone", 1, (_, _) => throw new JsException(Error("DataCloneError", "structuredClone is not available")));
+        if (_engine is not HtmlShoneScriptRuntime)
+            Global("structuredClone", 1, (_, _) => throw new JsException(Error("DataCloneError", "structuredClone is not available")));
         _window.DefineOwnProperty("crossOriginIsolated", PropertyDescriptor.Data(JsValue.From(false), configurable: true));
         _window.DefineOwnProperty("originAgentCluster", PropertyDescriptor.Data(JsValue.From(false), configurable: true));
     }

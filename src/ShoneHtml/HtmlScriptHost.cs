@@ -64,6 +64,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         _budget = primary?._budget ?? new LoadBudget(options.PageScriptTimeout);
         var engineOptions = new JsEngineOptions
         {
+            EnableStructuredClone = true,
             MaximumLoopIterations = options.MaximumLoopIterations,
             MaximumExecutionSteps = options.MaximumExecutionSteps,
             CancellationToken = page.Lifetime
@@ -93,6 +94,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             {
                 Limits = new Jaunt.JsLimits
                 {
+                    Timeout = options.ScriptTimeout,
                     MaxPendingJobs = Renderer is null ? 1_000_000 : 1024,
                     MaxOutputBytes = Renderer?.Options.MaximumResponseBytes ?? 64L * 1024 * 1024
                 },
@@ -499,6 +501,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         try
         {
             if (_page.Lifetime.IsCancellationRequested) return;
+            if (guard && _engine is HtmlJauntScriptHost { IsFaulted: true }) return;
             if (!guard || Renderer is not null || _activeScript.CanBeCanceled) action();
             else if (!_budget.Exceeded) RunWithDeadline(action);
         }
@@ -523,7 +526,8 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             // later scripts, timers, and DOM updates continue through the page pump.
             _report?.Invoke(new HtmlScriptError(source, error)
             {
-                IsBudgetExceeded = error is Jaunt.JsLimitExceededException || error is JsException { IsBudgetExceeded: true } ||
+                IsBudgetExceeded = error is Jaunt.JsLimitExceededException or Jaunt.JsCompileException { Code: "CompileTimeout" } ||
+                    error is JsException { IsBudgetExceeded: true } ||
                     error is InvalidOperationException failure && IsEngineBudgetError(failure)
             });
         }
@@ -549,7 +553,8 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             _engine.RunWithCancellation(action, _activeScript);
             _activeScript.ThrowIfCancellationRequested();
         }
-        catch (Exception error) when (deadline.IsCancellationRequested && !_page.Lifetime.IsCancellationRequested)
+        catch (Exception error) when (!_page.Lifetime.IsCancellationRequested && (deadline.IsCancellationRequested ||
+            error is Jaunt.JsLimitExceededException { Kind: Jaunt.JsLimitKind.Timeout } or Jaunt.JsCompileException { Code: "CompileTimeout" }))
         {
             _budget.Exceeded = pageLimit;
             throw new TimeoutException(pageLimit ? "Page script time budget exceeded." : "Script execution time budget exceeded.", error);
@@ -557,6 +562,9 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         finally
         {
             _activeScript = default;
+            // Jaunt permanently faults the realm on VM termination. Finish parser continuations,
+            // but never send further scripts, event handlers or checkpoints into a faulted VM.
+            if (_engine is HtmlJauntScriptHost { IsFaulted: true }) _budget.Exceeded = true;
             if (loading)
             {
                 _budget.Remaining -= System.Diagnostics.Stopwatch.GetElapsedTime(start);

@@ -732,12 +732,28 @@ public sealed partial class Interpreter
 
     private static bool InstanceOf(JsValue left, JsValue right)
     {
-        if (right.Data is not JsFunction function) throw JsException.TypeError("Right operand of 'instanceof' is not callable");
-        if (left.Data is not JsObject instance) return false;
-        function = function.BoundTarget ?? function;
+        if (right.Data is not JsObject callable) throw JsException.TypeError("Right operand of 'instanceof' is not callable");
+        var method = callable.Get(new JsPropertyKey(JsSymbol.HasInstance), right);
+        if (!AbstractOperations.IsNullish(method))
+        {
+            if (method.Data is not JsFunction { IsCallable: true } hasInstance) throw JsException.TypeError("@@hasInstance is not callable");
+            return hasInstance.Call(right, [left]).ToBoolean();
+        }
+        if (right.Data is not JsFunction) throw JsException.TypeError("Right operand of 'instanceof' is not callable");
+        return OrdinaryHasInstance(right, left);
+    }
+
+    internal static bool OrdinaryHasInstance(JsValue functionValue, JsValue value)
+    {
+        if (functionValue.Data is not JsFunction function) return false;
+        if (function.BoundTarget is { } bound) return InstanceOf(value, JsValue.From(bound));
+        if (value.Data is not JsObject instance) return false;
         if (function.Get("prototype").Data is not JsObject prototype) throw JsException.TypeError("Function prototype is not an object");
         for (var current = instance.GetPrototypeOf(); current is not null; current = current.GetPrototypeOf())
+        {
+            ChargeNativeWork();
             if (ReferenceEquals(current, prototype)) return true;
+        }
         return false;
     }
 

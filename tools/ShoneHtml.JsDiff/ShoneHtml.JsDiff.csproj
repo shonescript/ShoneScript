@@ -21,13 +21,10 @@
   <!-- Jaunt is the fully managed third engine under comparison; same source reference as ShoneHtml. -->
   <ItemGroup Condition="Exists('..\..\..\Jaunt\src\Jaunt\Jaunt.csproj')">
     <ProjectReference Include="..\..\..\Jaunt\src\Jaunt\Jaunt.csproj" />
+    <PackageReference Include="Microsoft.ICU.ICU4C.Runtime" Version="72.1.0.3" Condition="'$(OS)' == 'Windows_NT'" />
   </ItemGroup>
-
-  <ItemGroup Condition="Exists('$(ShoneJsAssembly)')">
-    <Reference Include="ShoneJs">
-      <HintPath>$(ShoneJsAssembly)</HintPath>
-      <Private>true</Private>
-    </Reference>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\ShoneJs\ShoneJs.csproj" />
   </ItemGroup>
 
   <ItemGroup>

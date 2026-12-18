@@ -9,7 +9,7 @@ internal static class StructuredCloneBuiltins
     private const int MaximumDepth = 512;
     private const int MaximumBytes = 64 * 1024 * 1024;
 
-    internal static void Install(Action<string, JsValue> setGlobal, JsFunction errorConstructor, JsObject objectPrototype, JsArray arrayPrototype)
+    internal static void InstallCaptureStackTrace(JsFunction errorConstructor)
     {
         var capture = new JsFunction((_, args) =>
         {
@@ -21,7 +21,10 @@ internal static class StructuredCloneBuiltins
             return JsValue.Undefined;
         }, 2);
         errorConstructor.DefineOwnProperty("captureStackTrace", PropertyDescriptor.Data(JsValue.From(capture), writable: true, configurable: true));
+    }
 
+    internal static void Install(Action<string, JsValue> setGlobal, JsObject objectPrototype, JsArray arrayPrototype)
+    {
         setGlobal("structuredClone", JsValue.From(new JsFunction((_, args) =>
         {
             if (args.Length == 0) return JsValue.Undefined;
