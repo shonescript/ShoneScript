@@ -25,12 +25,12 @@ if (selected.Count == 0)
 }
 
 Console.WriteLine($"Loaded {selected.Count}/{corpus.Cases.Count} probes from {corpusPath}");
-Console.WriteLine("Engines: ClearScript V8 vs ShoneJs");
+Console.WriteLine("Engines: ClearScript V8 / ShoneJs / Jaunt (V8 is the reference)");
 
 if (!options.Quiet)
     Console.WriteLine("Running (fresh engine instance per probe)...");
 
-var report = new DiffRunner(() => new V8EngineAdapter(), () => new ShoneJsEngineAdapter())
+var report = new DiffRunner(() => new V8EngineAdapter(), () => new ShoneJsEngineAdapter(), () => new JauntEngineAdapter())
     .Run(selected, shim, result =>
     {
         if (!options.Quiet && result.IsDivergence)
@@ -90,7 +90,7 @@ static CliOptions ParseOptions(string[] argv)
 static void PrintUsage()
 {
     Console.WriteLine("""
-        ShoneHtml.JsDiff — compare ClearScriptV8 and ShoneJs JavaScript support.
+        ShoneHtml.JsDiff — compare ClearScriptV8, ShoneJs and Jaunt JavaScript support.
 
         Usage:
           dotnet run -c Release -- [options]

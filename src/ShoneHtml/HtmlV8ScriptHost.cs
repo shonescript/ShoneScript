@@ -401,6 +401,14 @@ internal static class BrowserScriptBindings
                         define(NodeList.prototype, name, {value: Array.prototype[name], writable: true, configurable: true});
                 },
                 descriptor: (value, enumerable, writable) => ({value, enumerable, writable, configurable: true}),
+                preventExtensions: obj => Object.preventExtensions(obj),
+                isExtensible: obj => Object.isExtensible(obj),
+                ownDescriptor: (obj, key) => Object.getOwnPropertyDescriptor(obj, key),
+                hasOwn: (obj, key) => Object.hasOwn(obj, key),
+                getPrototypeOf: obj => Object.getPrototypeOf(obj),
+                setPrototypeOf: (obj, prototype) => Reflect.setPrototypeOf(obj, prototype),
+                ownKeys: obj => Object.getOwnPropertyNames(obj),
+                defineProperty: (obj, key, descriptor) => Reflect.defineProperty(obj, key, descriptor),
                 object(host, prototype, live, tag) {
                     const obj = create(prototype ?? Object.prototype);
                     if (tag) define(obj, Symbol.toStringTag, {value: tag, configurable: true});

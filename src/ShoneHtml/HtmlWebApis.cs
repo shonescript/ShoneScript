@@ -27,12 +27,13 @@ internal sealed partial class HtmlScriptHost
         Global("setInterval", 2, (_, args) => ScheduleTimer(args, repeat: true));
         Global("clearTimeout", 1, (_, args) => { ClearTimer((int)Arg(args, 0).ToNumber()); return JsValue.Undefined; });
         Global("clearInterval", 1, (_, args) => { ClearTimer((int)Arg(args, 0).ToNumber()); return JsValue.Undefined; });
-        Global("queueMicrotask", 1, (_, args) =>
-        {
-            if (Arg(args, 0).Data is not JsFunction callback) throw TypeError("Expected a function");
-            _engine.EnqueueMicrotask(() => Run("queueMicrotask", () => _engine.Invoke(callback, JsValue.Undefined, [])));
-            return JsValue.Undefined;
-        });
+        if (_engine is not HtmlJauntScriptHost)
+            Global("queueMicrotask", 1, (_, args) =>
+            {
+                if (Arg(args, 0).Data is not JsFunction callback) throw TypeError("Expected a function");
+                _engine.EnqueueMicrotask(() => Run("queueMicrotask", () => _engine.Invoke(callback, JsValue.Undefined, [])));
+                return JsValue.Undefined;
+            });
     }
 
     private void BindEnvironment()

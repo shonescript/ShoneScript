@@ -198,7 +198,7 @@ public sealed class HtmlCompatibilityReportTests
     private static HtmlBrowser CreateTrustedBrowser(ConcurrentQueue<HtmlScriptError> errors) => new(new HtmlBrowserOptions
     {
         EnableTrustedScripts = true,
-        ScriptOptions = new() { MaximumLoopIterations = 128, OnScriptError = errors.Enqueue }
+        ScriptOptions = new() { ScriptEngine = JsEngineEnum.ShoneJs, MaximumLoopIterations = 128, OnScriptError = errors.Enqueue }
     });
 
     private static void AssertNoErrors(ConcurrentQueue<HtmlScriptError> errors) =>

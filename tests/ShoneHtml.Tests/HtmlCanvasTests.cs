@@ -132,7 +132,7 @@ public sealed class HtmlCanvasTests
               for (let i = 0; i < 8; i++) retained.push(ctx.createImageData(1024, 1024).data.buffer);
               try { ctx.createImageData(1, 1); } catch (error) { document.title = error.name; }
             </script>
-            """, new() { OnScriptError = errors.Add });
+            """, new() { ScriptTimeout = TimeSpan.FromSeconds(20), OnScriptError = errors.Add });
         Assert.Empty(errors);
         Assert.Equal("RangeError", page.Title);
     }

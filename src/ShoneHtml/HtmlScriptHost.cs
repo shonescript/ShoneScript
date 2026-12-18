@@ -34,6 +34,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     // A second realm owns its bindings and jobs, but not a second page budget.
     private readonly HtmlScriptHost? _primary;
     private HtmlScriptHost? _dedicatedJs;
+    private HtmlScriptHost? _asyncModuleFallback;
     private HtmlLanguageScriptHost? _languages;
     private readonly LoadBudget _budget;
     private CancellationToken _activeScript;
@@ -54,7 +55,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     private readonly JsObject _imagePrototype;
     private readonly JsObject _canvasPrototype;
 
-    public HtmlScriptHost(HtmlPage page, HtmlPageOptions options, HtmlScriptHost? primary = null)
+    public HtmlScriptHost(HtmlPage page, HtmlPageOptions options, HtmlScriptHost? primary = null, JsEngineEnum? engineOverride = null)
     {
         _page = page;
         _report = options.OnScriptError;
@@ -81,11 +82,26 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             engineOptions.MaximumSourceLength = Math.Min(engineOptions.MaximumSourceLength, renderer.Options.MaximumResponseBytes);
             _createdNodes = Measure(page.Document, renderer.Options.MaximumDocumentDepth, renderer.Options.MaximumDocumentNodes, includeRoot: true);
         }
-        _engine = (primary is null ? options.ScriptEngine : JsEngineEnum.ShoneJs) switch
+        var requestedEngine = engineOverride ?? (primary is null ? options.ScriptEngine : JsEngineEnum.ShoneJs);
+        // The isolated renderer keeps its restricted ShoneJs realm; Jaunt's projected host is for trusted in-process pages.
+        var effectiveEngine = Renderer is not null && requestedEngine == JsEngineEnum.Jaunt ? JsEngineEnum.ShoneJs : requestedEngine;
+        _engine = effectiveEngine switch
         {
             JsEngineEnum.ShoneJs => new HtmlShoneScriptRuntime(new JsEngine(engineOptions)),
             JsEngineEnum.ClearScriptV8 when Renderer is null => new HtmlV8ScriptHost(page.Lifetime),
-            JsEngineEnum.Jaunt when Renderer is null => new HtmlJauntScriptHost(page.Lifetime),
+            JsEngineEnum.Jaunt => new HtmlJauntScriptHost(page.Lifetime, new Jaunt.JsEngineOptions
+            {
+                Limits = new Jaunt.JsLimits
+                {
+                    MaxPendingJobs = Renderer is null ? 1_000_000 : 1024,
+                    MaxOutputBytes = Renderer?.Options.MaximumResponseBytes ?? 64L * 1024 * 1024
+                },
+                CompileOptions = new Jaunt.JsCompileOptions
+                {
+                    MaxSourceLength = Renderer?.Options.MaximumResponseBytes ?? 16 * 1024 * 1024,
+                    Timeout = options.ScriptTimeout
+                }
+            }, options.MaximumExecutionSteps),
             _ => throw new NotSupportedException("Unsupported JavaScript engine for this document.")
         };
         _tasks = new HtmlTaskQueue(page.Context, page.Lifetime, RunTask);
@@ -163,11 +179,11 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             _report?.Invoke(new(source, new InvalidOperationException($"<{tag}> only supports inline text, not src.")));
             return;
         }
-        if (tag == "js" && _engine is not HtmlShoneScriptRuntime)
+        if (tag == "js" && Renderer is null && _engine is not HtmlJauntScriptHost)
         {
             if (_dedicatedJs is null)
             {
-                _dedicatedJs = new HtmlScriptHost(_page, _options, this);
+                _dedicatedJs = new HtmlScriptHost(_page, _options, this, JsEngineEnum.Jaunt);
                 _dedicatedJs.ConfigureImports();
             }
             _dedicatedJs.RunInlineScript(element, text, index);
@@ -312,6 +328,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     public void Dispose()
     {
         _dedicatedJs?.Dispose();
+        _asyncModuleFallback?.Dispose();
         _languages = null;
         _tasks.Dispose();
         DisposeMutationObservers();
@@ -463,9 +480,10 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     {
         ThrowIfRendererFailed();
         if (_checkpointFailed || _budget.Exceeded) return;
-        var success = _projected is not null;
-        if (_projected is null)
-            Run($"{source} Promise jobs", () => { _engine.DrainJobs(); success = true; });
+        var success = false;
+        Run($"{source} Promise jobs", () => { _engine.DrainJobs(); _projected?.DrainJobs(); success = true; });
+        if (_asyncModuleFallback is { } asyncModuleHost)
+            asyncModuleHost.DrainJobs(source);
         if (success)
             FlushMutationObservers(source);
         _checkpointFailed = !success;

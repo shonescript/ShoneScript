@@ -208,7 +208,7 @@ public sealed class HtmlLightweightTests
                 """)
         });
         List<HtmlScriptError> errors = [];
-        using var browser = new HtmlBrowser(new() { ScriptMode = HtmlBrowserScriptMode.TrustedInProcess, ScriptOptions = new() { OnScriptError = errors.Add } });
+        using var browser = new HtmlBrowser(new() { ScriptMode = HtmlBrowserScriptMode.TrustedInProcess, ScriptOptions = new() { ScriptEngine = JsEngineEnum.ShoneJs, OnScriptError = errors.Add } });
         await browser.NavigateAsync(server.Root);
         Assert.Equal("ABLCE", browser.Page!.Title);
         Assert.Contains("404", Assert.Single(errors).Exception.Message);
@@ -226,7 +226,7 @@ public sealed class HtmlLightweightTests
             document.getElementById('go').onclick = function(){document.title += 'B'};
             document.querySelector('form').onsubmit = function(e){document.title += 'S';e.preventDefault()};
             </script>
-            """);
+            """, new() { ScriptEngine = JsEngineEnum.ShoneJs });
         var q = page.Document.GetElementById("q")!;
         page.FocusElement(q);
         page.SetElementValue(q, "hello");

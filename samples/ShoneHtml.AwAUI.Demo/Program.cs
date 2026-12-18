@@ -23,8 +23,8 @@ internal static class Program
         ShoneBrowserApp.StartupEngine = ArgumentValue(args, "--engine")?.ToLowerInvariant() switch
         {
             "shone" => JsEngineEnum.ShoneJs,
-            "jaunt" => JsEngineEnum.Jaunt,
-            _ => JsEngineEnum.ClearScriptV8
+            "v8" or "clearscript" => JsEngineEnum.ClearScriptV8,
+            _ => JsEngineEnum.Jaunt
         };
         ShoneBrowserApp.StartupSystemKernel = Array.IndexOf(args, "--system") >= 0;
 

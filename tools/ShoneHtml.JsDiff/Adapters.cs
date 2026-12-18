@@ -125,3 +125,56 @@ public sealed class ShoneJsEngineAdapter : IJsEngineAdapter
 
     public void Dispose() { }
 }
+
+/// <summary>Jaunt adapter: CompileScript = parse check, Evaluate(precompiled) = runtime check.</summary>
+public sealed class JauntEngineAdapter : IJsEngineAdapter
+{
+    private readonly Jaunt.JsEngine _engine = new(new Jaunt.JsEngineOptions
+    {
+        Limits = new Jaunt.JsLimits
+        {
+            Timeout = TimeSpan.FromSeconds(20),
+            MaxInstructions = 20_000_000
+        }
+    });
+
+    public string Name => "Jaunt";
+    public string Version => typeof(Jaunt.JsEngine).Assembly.GetName().Version?.ToString() ?? "unknown";
+
+    public EngineOutcome Probe(FeatureCase feature, string source)
+    {
+        Jaunt.JsScript parsed;
+        try
+        {
+            parsed = Jaunt.JsCompiler.CompileScript(source,
+                new Jaunt.JsCompileOptions { SourceName = feature.Id });
+        }
+        catch (Exception error)
+        {
+            return EngineOutcome.ParseFailure(ErrorSupport.Classify(error), ErrorSupport.Message(error));
+        }
+
+        var outcome = EngineOutcome.Parsed(feature.IsRun);
+        if (!feature.IsRun) return outcome;
+
+        try
+        {
+            var value = _engine.Evaluate(parsed);
+            return outcome with { ExecOk = true, Result = Canonicalize(value) };
+        }
+        catch (Exception error)
+        {
+            return outcome with
+            {
+                ExecOk = false,
+                ExecErrorClass = ErrorSupport.Classify(error),
+                ExecError = ErrorSupport.Message(error)
+            };
+        }
+    }
+
+    // Jaunt renders primitives like JS String(v) and objects as "[object X]" without running JS.
+    private static string Canonicalize(Jaunt.JsValue value) => value.ToString();
+
+    public void Dispose() => _engine.Dispose();
+}

@@ -144,7 +144,7 @@ public sealed class HtmlScriptDeadlineTests
     public void InterpreterStepLimitIsReportedAsBudget()
     {
         var errors = new List<HtmlScriptError>();
-        using var page = HtmlPage.Parse("<script>while(true){}</script>", new() { MaximumExecutionSteps = 30, OnScriptError = errors.Add });
+        using var page = HtmlPage.Parse("<script>while(true){}</script>", new() { ScriptEngine = JsEngineEnum.ShoneJs, MaximumExecutionSteps = 30, OnScriptError = errors.Add });
         Assert.True(Assert.Single(errors).IsBudgetExceeded);
     }
 }

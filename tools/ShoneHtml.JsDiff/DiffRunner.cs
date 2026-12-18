@@ -1,13 +1,17 @@
 namespace ShoneHtml.JsDiff;
 
-/// <summary>Runs every probe on both engines and classifies the difference.</summary>
-public sealed class DiffRunner(Func<IJsEngineAdapter> v8Factory, Func<IJsEngineAdapter> shoneFactory)
+/// <summary>Runs every probe on V8, ShoneJs and Jaunt; each alternative is compared against V8 as reference.</summary>
+public sealed class DiffRunner(
+    Func<IJsEngineAdapter> v8Factory,
+    Func<IJsEngineAdapter> shoneFactory,
+    Func<IJsEngineAdapter> jauntFactory)
 {
     public DiffReport Run(IEnumerable<FeatureCase> cases, string shim, Action<CaseResult>? onCase = null)
     {
         var report = new DiffReport { GeneratedAtUtc = DateTime.UtcNow };
         using (var probe = v8Factory()) report.V8Version = probe.Version;
         using (var probe = shoneFactory()) report.ShoneJsVersion = probe.Version;
+        using (var probe = jauntFactory()) report.JauntVersion = probe.Version;
 
         foreach (var feature in cases)
         {
@@ -19,8 +23,14 @@ public sealed class DiffRunner(Func<IJsEngineAdapter> v8Factory, Func<IJsEngineA
             EngineOutcome shone;
             using (var adapter = shoneFactory()) shone = adapter.Probe(feature, source);
 
-            var (kind, summary) = Compare(feature, v8, shone);
-            var result = new CaseResult(feature, v8, shone, kind, summary);
+            EngineOutcome jaunt;
+            using (var adapter = jauntFactory()) jaunt = adapter.Probe(feature, source);
+
+            var (shoneKind, shoneSummary) = Compare(feature, v8, shone, "V8", "ShoneJs");
+            var (jauntKind, jauntSummary) = Compare(feature, v8, jaunt, "V8", "Jaunt");
+            var (kind, summary) = Merge(shoneKind, shoneSummary, jauntKind, jauntSummary);
+
+            var result = new CaseResult(feature, v8, shone, jaunt, kind, shoneKind, jauntKind, summary);
             report.Results.Add(result);
             onCase?.Invoke(result);
         }
@@ -28,47 +38,72 @@ public sealed class DiffRunner(Func<IJsEngineAdapter> v8Factory, Func<IJsEngineA
         return report;
     }
 
-    private static (DivergenceKind Kind, string Summary) Compare(
-        FeatureCase feature, EngineOutcome v8, EngineOutcome shone)
+    /// <summary>Combine the two reference comparisons into one overall verdict for the probe.</summary>
+    private static (DivergenceKind Kind, string Summary) Merge(
+        DivergenceKind shoneKind, string shoneSummary, DivergenceKind jauntKind, string jauntSummary)
     {
-        if (!v8.ParseOk && !shone.ParseOk)
+        var shoneDivergent = CaseResult.IsDivergent(shoneKind);
+        var jauntDivergent = CaseResult.IsDivergent(jauntKind);
+        if (shoneDivergent && jauntDivergent)
+            return (Severity(shoneKind) >= Severity(jauntKind) ? shoneKind : jauntKind,
+                $"ShoneJs: {shoneSummary} | Jaunt: {jauntSummary}");
+        if (shoneDivergent) return (shoneKind, "ShoneJs: " + shoneSummary);
+        if (jauntDivergent) return (jauntKind, "Jaunt: " + jauntSummary);
+        return (shoneKind == DivergenceKind.ExpectationMiss ? shoneKind : jauntKind, shoneSummary);
+    }
+
+    private static int Severity(DivergenceKind kind) => kind switch
+    {
+        DivergenceKind.ParseDivergence => 4,
+        DivergenceKind.RuntimeDivergence => 3,
+        DivergenceKind.ResultDivergence => 2,
+        DivergenceKind.ErrorClassDivergence => 1,
+        _ => 0
+    };
+
+    public static (DivergenceKind Kind, string Summary) Compare(
+        FeatureCase feature, EngineOutcome reference, EngineOutcome candidate,
+        string referenceName = "V8", string candidateName = "ShoneJs")
+    {
+        if (!reference.ParseOk && !candidate.ParseOk)
         {
             var kind = BothAgreeWithSpec(feature, null) ? DivergenceKind.BothReject : DivergenceKind.ExpectationMiss;
-            return (kind, $"both reject — V8 {v8.ParseErrorClass}, ShoneJs {shone.ParseErrorClass}");
+            return (kind, $"both reject — {referenceName} {reference.ParseErrorClass}, {candidateName} {candidate.ParseErrorClass}");
         }
 
-        if (v8.ParseOk != shone.ParseOk)
+        if (reference.ParseOk != candidate.ParseOk)
         {
-            var accepted = v8.ParseOk ? "V8" : "ShoneJs";
-            var rejected = v8.ParseOk ? "ShoneJs" : "V8";
-            var detail = v8.ParseOk ? shone.ParseError : v8.ParseError;
+            var accepted = reference.ParseOk ? referenceName : candidateName;
+            var rejected = reference.ParseOk ? candidateName : referenceName;
+            var detail = reference.ParseOk ? candidate.ParseError : reference.ParseError;
             return (DivergenceKind.ParseDivergence, $"{accepted} parses, {rejected} rejects: {detail}");
         }
 
         if (!feature.IsRun) return (DivergenceKind.Match, "both parse");
 
-        if (!v8.ExecOk && !shone.ExecOk)
+        if (!reference.ExecOk && !candidate.ExecOk)
         {
-            var sameClass = string.Equals(v8.ExecErrorClass, shone.ExecErrorClass, StringComparison.Ordinal);
+            var sameClass = string.Equals(reference.ExecErrorClass, candidate.ExecErrorClass, StringComparison.Ordinal);
             var kind = sameClass ? DivergenceKind.Match : DivergenceKind.ErrorClassDivergence;
-            return (kind, $"both throw — V8 {v8.ExecErrorClass}, ShoneJs {shone.ExecErrorClass}");
+            return (kind, $"both throw — {referenceName} {reference.ExecErrorClass}, {candidateName} {candidate.ExecErrorClass}");
         }
 
-        if (v8.ExecOk != shone.ExecOk)
+        if (reference.ExecOk != candidate.ExecOk)
         {
-            var thrower = v8.ExecOk ? "ShoneJs" : "V8";
-            var detail = v8.ExecOk ? shone.ExecError : v8.ExecError;
+            var thrower = reference.ExecOk ? candidateName : referenceName;
+            var detail = reference.ExecOk ? candidate.ExecError : reference.ExecError;
             return (DivergenceKind.RuntimeDivergence, $"{thrower} throws at runtime: {detail}");
         }
 
-        if (!string.Equals(v8.Result, shone.Result, StringComparison.Ordinal))
-            return (DivergenceKind.ResultDivergence, $"result differs — V8 '{v8.Result}', ShoneJs '{shone.Result}'");
+        if (!string.Equals(reference.Result, candidate.Result, StringComparison.Ordinal))
+            return (DivergenceKind.ResultDivergence,
+                $"result differs — {referenceName} '{reference.Result}', {candidateName} '{candidate.Result}'");
 
-        if (!BothAgreeWithSpec(feature, v8.Result))
+        if (!BothAgreeWithSpec(feature, reference.Result))
             return (DivergenceKind.ExpectationMiss,
-                $"engines agree but differ from spec — expected '{feature.Expected}', got '{v8.Result}'");
+                $"engines agree but differ from spec — expected '{feature.Expected}', got '{reference.Result}'");
 
-        return (DivergenceKind.Match, $"same result '{v8.Result}'");
+        return (DivergenceKind.Match, $"same result '{reference.Result}'");
     }
 
     private static bool BothAgreeWithSpec(FeatureCase feature, string? result) =>

@@ -81,7 +81,7 @@ public sealed class HtmlJauntModuleTests
         Assert.Equal(7, errors.Count);
         Assert.All(errors.Take(3), error => Assert.IsType<HttpRequestException>(error.Exception));
         Assert.DoesNotContain("/unchecked.js", requests);
-        Assert.Equal("ML", browser.Page!.Title);
+        Assert.Equal("XML", browser.Page!.Title);
     }
 
     private static HtmlBrowser TrustedJaunt(ConcurrentQueue<HtmlScriptError> errors) => new(new()

@@ -27,7 +27,7 @@ public sealed class BrowserEngineSwitchTests
         await browser.GoBackAsync();
         browser.UpdateScroll(7, 42);
         var original = view.Page;
-        Assert.Equal("initial:shone", Result(original));
+        Assert.Equal("initial:jaunt", Result(original));
 
         await view.SwitchScriptEngineAsync(JsEngineEnum.ClearScriptV8);
         Assert.True(original.Lifetime.IsCancellationRequested);
@@ -106,7 +106,7 @@ public sealed class BrowserEngineSwitchTests
         var page = view.Page;
         await Assert.ThrowsAsync<NotSupportedException>(() => view.SwitchScriptEngineAsync(JsEngineEnum.ClearScriptV8));
         await Assert.ThrowsAsync<NotSupportedException>(() => view.SwitchScriptEngineAsync(JsEngineEnum.Jaunt));
-        Assert.Equal(JsEngineEnum.ShoneJs, browser.ScriptEngine);
+        Assert.Equal(JsEngineEnum.Jaunt, browser.ScriptEngine);
         Assert.Same(page, view.Page);
         Assert.Equal("initial", Result(page));
         Assert.False(page.Lifetime.IsCancellationRequested);
@@ -147,7 +147,7 @@ public sealed class BrowserEngineSwitchTests
         Assert.Null(view.ScriptEngine);
         Assert.Same(page, view.Page);
         Assert.False(page.Lifetime.IsCancellationRequested);
-        Assert.Equal("initial:shone", Result(page));
+        Assert.Equal("initial:jaunt", Result(page));
     }
 
     private static string Result(HtmlPage page) => page.Document.GetElementById("result")!.TextContent;

@@ -7,9 +7,12 @@ internal sealed partial class HtmlJauntScriptHost
 {
     internal void EvaluateModule(Uri root, IReadOnlyDictionary<Uri, ModuleEntry> sources)
     {
-        // A pending async root would keep the engine busy while page callbacks need to enter it.
-        // LoadModule rejects top-level await before executing any module in the graph.
         _engine.LoadModule(sources[root].Source.JauntModule!, new ModuleResolver(sources), root.AbsoluteUri, _executionToken);
+    }
+
+    internal async Task EvaluateModuleAsync(Uri root, IReadOnlyDictionary<Uri, ModuleEntry> sources, CancellationToken token)
+    {
+        await _engine.LoadModuleAsync(sources[root].Source.JauntModule!, new ModuleResolver(sources), root.AbsoluteUri, token).ConfigureAwait(false);
     }
 
     private sealed class ModuleResolver(IReadOnlyDictionary<Uri, ModuleEntry> sources) : IJsModuleResolver

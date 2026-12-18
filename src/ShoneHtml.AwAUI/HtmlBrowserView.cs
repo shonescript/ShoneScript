@@ -16,7 +16,7 @@ public sealed class HtmlBrowserView : Component
     private readonly Action<HtmlScriptError>? _report;
 
     /// <summary>Creates an owned, trusted inline page using the shared drawing surface.</summary>
-    public HtmlBrowserView(string html, JsEngineEnum engine = JsEngineEnum.ShoneJs, Action<HtmlScriptError>? onScriptError = null)
+    public HtmlBrowserView(string html, JsEngineEnum engine = JsEngineEnum.Jaunt, Action<HtmlScriptError>? onScriptError = null)
     {
         _inlineHtml = html ?? throw new ArgumentNullException(nameof(html));
         _report = onScriptError;

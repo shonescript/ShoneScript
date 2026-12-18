@@ -60,7 +60,7 @@ public sealed class HtmlLanguageScriptTests
         page.DispatchEvent(page.Document.GetElementById("target")!, "click");
         Assert.Empty(errors);
         Assert.Equal(1, ready);
-        Assert.Equal(engine == JsEngineEnum.ShoneJs ? "jsnumberPDL7" : "jsundefinedPDL7", page.Title);
+        Assert.Equal(engine == JsEngineEnum.Jaunt ? "jsnumberPDL7" : "jsundefinedPDL7", page.Title);
     }
 
     [Fact]
@@ -142,7 +142,7 @@ public sealed class HtmlLanguageScriptTests
             <prolog>again :- again. ?- again.</prolog>
             <lisp>(define (f) (f)) (f)</lisp>
             <js>document.title='ok'</js>
-            """, new() { MaximumExecutionSteps = 64, OnScriptError = errors.Add });
+            """, new() { ScriptEngine = JsEngineEnum.ShoneJs, MaximumExecutionSteps = 64, OnScriptError = errors.Add });
         Assert.Equal(4, errors.Count);
         Assert.All(errors, error => Assert.True(error.IsBudgetExceeded, error.Exception.ToString()));
         Assert.Equal("ok", page.Title);

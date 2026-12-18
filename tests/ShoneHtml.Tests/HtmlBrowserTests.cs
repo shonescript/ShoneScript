@@ -390,7 +390,7 @@ public sealed class HtmlBrowserTests
         using var browser = new HtmlBrowser(new HtmlBrowserOptions
         {
             EnableTrustedScripts = true,
-            ScriptOptions = new() { OnScriptError = errors.Enqueue }
+            ScriptOptions = new() { ScriptEngine = JsEngineEnum.ShoneJs, OnScriptError = errors.Enqueue }
         });
         await browser.NavigateAsync(server.Root).WaitAsync(TimeSpan.FromSeconds(8));
         await browser.RunAsync(async () =>

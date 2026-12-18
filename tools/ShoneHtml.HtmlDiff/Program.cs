@@ -100,7 +100,7 @@ internal sealed class CommandLine
     public int ViewportHeight { get; private set; } = 880;
     public int SettleMs { get; private set; } = 1200;
     public int? MaxSegments { get; private set; }
-    public JsEngineEnum Engine { get; private set; } = JsEngineEnum.ShoneJs;
+    public JsEngineEnum Engine { get; private set; } = JsEngineEnum.Jaunt;
     public string OutputDirectory { get; private set; } = "out";
     public string HtmlPath { get; private set; } = "";
     public string CaseId { get; private set; } = "";
@@ -145,9 +145,12 @@ internal sealed class CommandLine
                     i++;
                     break;
                 case "--engine":
-                    result.Engine = value.ToLowerInvariant() is "v8" or "clearscript"
-                        ? JsEngineEnum.ClearScriptV8
-                        : JsEngineEnum.ShoneJs;
+                    result.Engine = value.ToLowerInvariant() switch
+                    {
+                        "v8" or "clearscript" => JsEngineEnum.ClearScriptV8,
+                        "shone" => JsEngineEnum.ShoneJs,
+                        _ => JsEngineEnum.Jaunt
+                    };
                     i++;
                     break;
                 case "--out":
@@ -194,10 +197,10 @@ internal sealed class CommandLine
         Console.WriteLine(@"ShoneHtml 轻量化 HTML 专项一致性测试
 
 用法：
-  ShoneHtml.HtmlDiff lightweight [--engine shone|v8] [--out DIR]
+  ShoneHtml.HtmlDiff lightweight [--engine jaunt|shone|v8] [--out DIR]
   ShoneHtml.HtmlDiff webview      [--out DIR]
   ShoneHtml.HtmlDiff diff         [--out DIR]
-  ShoneHtml.HtmlDiff all          [--engine shone|v8] [--out DIR]
+  ShoneHtml.HtmlDiff all          [--engine jaunt|shone|v8] [--out DIR]
   ShoneHtml.HtmlDiff crop         --case ID [--out DIR]
   ShoneHtml.HtmlDiff selftest
 

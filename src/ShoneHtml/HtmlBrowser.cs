@@ -93,7 +93,7 @@ public sealed class HtmlBrowser : IDisposable
         if (Options.RequestTimeout <= TimeSpan.Zero || Options.RequestTimeout.TotalMilliseconds > int.MaxValue)
             throw new ArgumentOutOfRangeException(nameof(options), "Request timeout must be positive and finite.");
         ArgumentNullException.ThrowIfNull(Options.ScriptOptions);
-        ValidateScriptEngine(Options.ScriptOptions.ScriptEngine);
+        ValidateScriptEngine(Options.ScriptOptions.ScriptEngine, requireRunnable: false);
         ScriptEngine = Options.ScriptOptions.ScriptEngine;
         Options.ScriptOptions.ValidateLimits();
         ArgumentException.ThrowIfNullOrWhiteSpace(Options.UserAgent);
@@ -177,7 +177,7 @@ public sealed class HtmlBrowser : IDisposable
     /// Subresources and scripts load normally. The selection also applies to future navigations.</summary>
     public Task SwitchScriptEngineAsync(JsEngineEnum engine)
     {
-        ValidateScriptEngine(engine);
+        ValidateScriptEngine(engine, requireRunnable: true);
         return RunAsync(() =>
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -195,10 +195,10 @@ public sealed class HtmlBrowser : IDisposable
         });
     }
 
-    private void ValidateScriptEngine(JsEngineEnum engine)
+    private void ValidateScriptEngine(JsEngineEnum engine, bool requireRunnable)
     {
         if (!Enum.IsDefined(engine)) throw new ArgumentOutOfRangeException(nameof(engine));
-        if (engine != JsEngineEnum.ShoneJs && !RunsScripts)
+        if (requireRunnable && engine != JsEngineEnum.ShoneJs && !RunsScripts)
             throw new NotSupportedException($"{engine} requires enabled, trusted in-process scripts.");
     }
 

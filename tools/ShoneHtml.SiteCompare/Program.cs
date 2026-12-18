@@ -52,7 +52,7 @@ internal static class Program
             // script cannot stall the rest of the matrix.
             var only = SiteCatalog.AllSites.FirstOrDefault(site => string.Equals(site.Key, options.Sites?[0], StringComparison.OrdinalIgnoreCase))
                        ?? throw new ArgumentException($"Unknown site key '{options.Sites?[0]}'.");
-            var onlyEngine = options.Engine == "shone" ? JsEngineEnum.ShoneJs : JsEngineEnum.ClearScriptV8;
+            var onlyEngine = EngineFromSwitch(options.Engine);
             var single = await RunSiteAsync(only, onlyEngine, options);
             var singleJson = JsonSerializer.Serialize(new List<SiteMetrics> { single }, JsonContext.Default.ListSiteMetrics);
             if (options.Output is { Length: > 0 } singleOutput) File.WriteAllText(singleOutput, singleJson);
@@ -69,12 +69,7 @@ internal static class Program
             return 2;
         }
 
-        JsEngineEnum[] engines = options.Engine switch
-        {
-            "v8" => [JsEngineEnum.ClearScriptV8],
-            "shone" => [JsEngineEnum.ShoneJs],
-            _ => [JsEngineEnum.ClearScriptV8, JsEngineEnum.ShoneJs]
-        };
+        var engines = EnginesFor(options.Engine);
 
         var results = new List<SiteMetrics>();
         foreach (var site in sites)
@@ -115,6 +110,29 @@ internal static class Program
         }
         return 0;
     }
+
+    private static string EngineSwitch(JsEngineEnum engine) => engine switch
+    {
+        JsEngineEnum.ShoneJs => "shone",
+        JsEngineEnum.Jaunt => "jaunt",
+        _ => "v8"
+    };
+
+    private static JsEngineEnum EngineFromSwitch(string value) => value switch
+    {
+        "shone" => JsEngineEnum.ShoneJs,
+        "jaunt" => JsEngineEnum.Jaunt,
+        _ => JsEngineEnum.ClearScriptV8
+    };
+
+    private static JsEngineEnum[] EnginesFor(string selection) => selection switch
+    {
+        "v8" => [JsEngineEnum.ClearScriptV8],
+        "shone" => [JsEngineEnum.ShoneJs],
+        "jaunt" => [JsEngineEnum.Jaunt],
+        "both" => [JsEngineEnum.ClearScriptV8, JsEngineEnum.ShoneJs],
+        _ => [JsEngineEnum.ClearScriptV8, JsEngineEnum.ShoneJs, JsEngineEnum.Jaunt]
+    };
 
     private static async Task<SiteMetrics> RunSiteAsync(Site site, JsEngineEnum engine, Options options)
     {
@@ -219,7 +237,7 @@ internal static class Program
     {
         var first = await RunIsolatedAsync(site, engine, options);
         first.BudgetAttempts = 1;
-        if (!options.RetryOnBudget || engine != JsEngineEnum.ShoneJs ||
+        if (!options.RetryOnBudget || engine == JsEngineEnum.ClearScriptV8 ||
             first.ScriptBudgetExceeded == 0 && first.ResourceBudgetFailures == 0) return first;
 
         var retry = await RunIsolatedAsync(site, engine, options.WithEscalatedBudgets());
@@ -254,7 +272,7 @@ internal static class Program
         };
         foreach (var argument in new[]
                  {
-                     "once", "--site", site.Key, "--engine", engine == JsEngineEnum.ShoneJs ? "shone" : "v8",
+                     "once", "--site", site.Key, "--engine", EngineSwitch(engine),
                      "--timeout-seconds", ((int)options.Timeout.TotalSeconds).ToString(CultureInfo.InvariantCulture),
                      "--settle-ms", options.SettleMilliseconds.ToString(CultureInfo.InvariantCulture),
                      "--script-timeout-seconds", ((int)options.ScriptTimeout.TotalSeconds).ToString(CultureInfo.InvariantCulture),
@@ -499,7 +517,7 @@ internal static class Program
     private static async Task RunProbeAsync(Options options)
     {
         var expected = ProbePage.Tests.Select(test => test.Name).ToArray();
-        foreach (var engine in new[] { JsEngineEnum.ShoneJs, JsEngineEnum.ClearScriptV8 })
+        foreach (var engine in EnginesFor(options.Engine))
         {
             var errors = new List<HtmlScriptError>();
             using var context = new PumpContext();
@@ -566,10 +584,10 @@ internal static class Program
 internal sealed class Options
 {
     public const string Usage =
-        "Usage: ShoneHtml.SiteCompare [sites|probe|verify-verdict] [--engine v8|shone|both] [--isolate] [--site key]... [--timeout-seconds N] [--settle-ms N] [--script-timeout-seconds N] [--page-script-timeout-seconds N] [--max-execution-steps N] [--max-loop-iterations N] [--max-page-resources N] [--max-page-resource-bytes N] [--retry-on-budget] [--profile file.json] [--out file.json]";
+        "Usage: ShoneHtml.SiteCompare [sites|probe|verify-verdict|once] [--engine v8|shone|jaunt|both|all] [--isolate] [--site key]... [--timeout-seconds N] [--settle-ms N] [--script-timeout-seconds N] [--page-script-timeout-seconds N] [--max-execution-steps N] [--max-loop-iterations N] [--max-page-resources N] [--max-page-resource-bytes N] [--retry-on-budget] [--profile file.json] [--out file.json]";
 
     public string Mode { get; private set; } = "sites";
-    public string Engine { get; private set; } = "both";
+    public string Engine { get; private set; } = "all";
     public bool Isolate { get; private set; }
     public List<string>? Sites { get; private set; }
     public TimeSpan Timeout { get; private set; } = TimeSpan.FromSeconds(12);
@@ -685,8 +703,8 @@ internal sealed class Options
                     break;
                 case "--engine" when index + 1 < args.Length:
                     options.Engine = args[++index].ToLowerInvariant();
-                    if (options.Engine is not ("v8" or "shone" or "both"))
-                        throw new ArgumentException($"--engine must be v8|shone|both, got '{options.Engine}'.");
+                    if (options.Engine is not ("v8" or "shone" or "jaunt" or "both" or "all"))
+                        throw new ArgumentException($"--engine must be v8|shone|jaunt|both|all, got '{options.Engine}'.");
                     break;
                 case "--site" when index + 1 < args.Length:
                     (options.Sites ??= []).Add(args[++index]);

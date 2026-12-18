@@ -162,7 +162,7 @@ public sealed class HtmlPageTests
             <output id="log"></output>
             <script>
               const child = document.getElementById('child');
-              const parent = document.getElementById('parent');
+              const parentElement = document.getElementById('parent');
               const newParent = document.getElementById('new-parent');
               const log = document.getElementById('log');
               function record(label, e, receiver, expected) {
@@ -183,12 +183,12 @@ public sealed class HtmlPageTests
               child.addEventListener('click', first);
               child.addEventListener('click', first);
               child.addEventListener('click', removed);
-              parent.addEventListener('click', function(e) { record('old;', e, this, parent); });
+              parentElement.addEventListener('click', function(e) { record('old;', e, this, parentElement); });
               newParent.addEventListener('click', function(e) { record('new;', e, this, newParent); });
               document.addEventListener('click', function(e) { record('document;', e, this, document); });
               window.addEventListener('click', function(e) { record('window;', e, this, window); });
             </script>
-            """, new HtmlPageOptions { OnScriptError = errors.Add });
+            """, new HtmlPageOptions { ScriptEngine = JsEngineEnum.ShoneJs, OnScriptError = errors.Add });
         var child = Element(page, "child");
         var log = Element(page, "log");
 
@@ -238,7 +238,7 @@ public sealed class HtmlPageTests
               button.addEventListener('click', function() { this.textContent = 'Started'; throw new Error('click failed'); });
               button.addEventListener('click', function() { this.textContent += ' and finished'; });
             </script>
-            """, new HtmlPageOptions { OnScriptError = errors.Add });
+            """, new HtmlPageOptions { ScriptEngine = JsEngineEnum.ShoneJs, OnScriptError = errors.Add });
 
         var button = Element(page, "go");
         page.Click(button);
@@ -269,7 +269,7 @@ public sealed class HtmlPageTests
               });
               button.addEventListener('click', function() { button.textContent += '!'; });
             </script>
-            """, new HtmlPageOptions { MaximumLoopIterations = 8, OnScriptError = errors.Add });
+            """, new HtmlPageOptions { ScriptEngine = JsEngineEnum.ShoneJs, MaximumLoopIterations = 8, OnScriptError = errors.Add });
 
         var button = Element(page, "go");
         page.Click(button);
@@ -294,7 +294,7 @@ public sealed class HtmlPageTests
               }
               Promise.resolve().then(again);
             </script>
-            """, new HtmlPageOptions { MaximumLoopIterations = 8, OnScriptError = errors.Add });
+            """, new HtmlPageOptions { ScriptEngine = JsEngineEnum.ShoneJs, MaximumLoopIterations = 8, OnScriptError = errors.Add });
 
         Assert.Equal("8", page.Title);
         Assert.Equal(1, page.Version);

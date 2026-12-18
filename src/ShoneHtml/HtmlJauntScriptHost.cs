@@ -8,15 +8,18 @@ namespace ShoneHtml;
 /// <summary>One managed Jaunt realm per trusted page. Only opaque handles cross into the binding factory.</summary>
 internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
 {
-    private readonly Jaunt.JsEngine _engine = new();
+    private readonly Jaunt.JsEngine _engine;
     private readonly CancellationToken _lifetime;
+    private readonly long _maxInstructions;
     private CancellationToken _executionToken;
     private bool _disposePending;
     private readonly Jaunt.JsFunction _bridge;
+    private readonly Jaunt.JsFunction _queueMicrotask;
     private readonly Dictionary<string, JsObject> _prototypes = [];
     private readonly Dictionary<JsFunction, Func<JsValue[], JsValue>> _constructors = [];
     private readonly Dictionary<int, JsObject> _hosts = [];
     private readonly Dictionary<int, WeakReference<JsObject>> _records = [];
+    private readonly Queue<Action> _microtasks = new();
     private readonly ConditionalWeakTable<JsObject, Binding> _bindings = new();
     private sealed record Binding(Value Script, bool Weak = false);
     private int _nextId;
@@ -30,7 +33,6 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
             const cleanup = new FinalizationRegistry(id => send(id, 'release'));
             const register = cleanup.register.bind(cleanup);
             const deref = WeakRef.prototype.deref, keys = Object.keys, apply = Reflect.apply;
-            const fromCode = String.fromCharCode, codeAt = String.prototype.charCodeAt;
             const Uint8 = Uint8Array, Buffer = ArrayBuffer, isView = Buffer.isView;
             const helpers = {
                 byteView(value) {
@@ -46,27 +48,30 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
                     try { return {value: apply(fn, receiver, args), failed: false}; }
                     catch (value) { return {value, failed: true}; }
                 },
-                writeBytes: (data, offset, text) => {
-                    for (let i = 0; i < text.length; i++) data[offset+i] = apply(codeAt, text, [i]);
-                },
-                readBytes: (data, offset, length) => {
-                    let text = '';
-                    for (let i = 0; i < length; i++) text += fromCode(data[offset+i]);
-                    return text;
-                }
+                writeBytes: (data, offset, encoded) => data.set(Uint8.fromBase64(encoded), offset),
+                readBytes: (data, offset, length) => new Uint8(data.buffer, data.byteOffset + offset, length).toBase64(),
+                preventExtensions: obj => Object.preventExtensions(obj),
+                isExtensible: obj => Object.isExtensible(obj),
+                ownDescriptor: (obj, key) => Object.getOwnPropertyDescriptor(obj, key),
+                hasOwn: (obj, key) => Object.hasOwn(obj, key),
+                getPrototypeOf: obj => Object.getPrototypeOf(obj)
             };
             const methods = {...api, ...helpers};
             return (name, ...args) => apply(methods[name], undefined, args);
         })(
         """ + BrowserScriptBindings.Bootstrap + ")");
 
-    public HtmlJauntScriptHost(CancellationToken lifetime)
+    public HtmlJauntScriptHost(CancellationToken lifetime, Jaunt.JsEngineOptions? options = null, long maxInstructions = 0)
     {
         _lifetime = lifetime;
+        _maxInstructions = maxInstructions;
+        _engine = new Jaunt.JsEngine(options);
         try
         {
             _engine.SetFunction("__bind", Dispatch);
             _bridge = Jaunt.JsFunction.FromValue(_engine, _engine.Evaluate(Bootstrap, lifetime));
+            _engine.Evaluate("globalThis.queueMicrotask = callback => { if (typeof callback !== 'function') throw new TypeError('Expected a function'); Promise.resolve().then(callback); };", lifetime);
+            _queueMicrotask = _engine.GetFunction("queueMicrotask");
             _bindings.Add(Window, new(Bridge("window", 0)));
             _hosts.Add(0, Window);
         }
@@ -170,7 +175,12 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
     public void Execute(string documentName, string source)
     {
         if (_callback != 0) Callback.EvaluateScript(source);
-        else _engine.Evaluate(Jaunt.JsCompiler.CompileScript(source, new() { SourceName = documentName }, _executionToken), _executionToken);
+        else
+        {
+            using var execution = _engine.BeginExecution(new Jaunt.JsExecutionOptions { MaxInstructions = _maxInstructions }, _executionToken);
+            execution.Evaluate(Jaunt.JsCompiler.CompileScript(source, new() { SourceName = documentName }, _executionToken));
+            execution.Complete();
+        }
     }
 
     public JsValue Invoke(JsFunction function, JsValue receiver, JsValue[] arguments) => function.Call(receiver, arguments);
@@ -191,12 +201,21 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
         return Import(Bridge("get", deferred, "promise"));
     }
 
-    public void EnqueueMicrotask(Action action) => Bridge("enqueue", ExportObject(new JsFunction((_, _) =>
+    public void EnqueueMicrotask(Action action)
     {
-        action();
-        return JsValue.Undefined;
-    })));
-    public void DrainJobs() { } // Jaunt drains jobs at the end of each root execution.
+        if (_microtasks.Count >= 1024) throw new InvalidOperationException("Microtask queue limit exceeded.");
+        _microtasks.Enqueue(action);
+    }
+
+    public void DrainJobs()
+    {
+        int count = 0;
+        while (_microtasks.TryDequeue(out var action))
+        {
+            if (++count > 1024) throw new InvalidOperationException("Microtask checkpoint limit exceeded.");
+            action();
+        }
+    }
 
     private Value Export(JsValue value) => value.Type switch
     {
@@ -232,6 +251,7 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
         _bindings.AddOrUpdate(obj, new(Bridge("remember", result, id), Weak: true));
         if (obj is JsFunction { Prototype: JsFunction parent }) Bridge("setPrototype", result, ExportObject(parent));
         if (obj is not (TypedArrayBuiltins.ViewObject or JsError or ILiveScriptObject)) DefineProperties(obj, result);
+        if (!obj.IsExtensible) Bridge("preventExtensions", result);
         return result;
     }
 
@@ -247,6 +267,8 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
                     p.Enumerable == true, p.Configurable == true);
         }
     }
+
+    internal JsValue ImportThrownValue(Jaunt.JsException error) => Import(error.ThrownValue);
 
     private JsValue Import(Value value)
     {
@@ -289,14 +311,55 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
 
     private sealed class ScriptRecord(HtmlJauntScriptHost runtime, Value source) : JsObject
     {
+        public override JsObject? GetPrototypeOf()
+        {
+            var prototype = runtime.Bridge("getPrototypeOf", source);
+            return prototype.IsNull ? null : runtime.Import(prototype).Data as JsObject;
+        }
+
+        public override bool SetPrototypeOf(JsObject? prototype) =>
+            runtime.Bridge("setPrototypeOf", source, prototype is null ? Value.Null : runtime.ExportObject(prototype)).AsBoolean();
+
+        public override bool IsExtensible => runtime.Bridge("isExtensible", source).AsBoolean();
+        public override bool PreventExtensions() => runtime.Bridge("preventExtensions", source).AsBoolean();
+        public override bool HasProperty(string key) => runtime.Bridge("has", source, key).AsBoolean();
         public override JsValue Get(string key, JsValue receiver) => runtime.Import(runtime.Bridge("get", source, key));
+        public override bool Set(string key, JsValue value, JsValue receiver) =>
+            runtime.Bridge("set", source, key, runtime.Export(value)).AsBoolean();
+        public override bool Delete(string key) => runtime.Bridge("delete", source, key).AsBoolean();
         public override IEnumerable<string> OwnPropertyKeys()
         {
-            var keys = runtime.Bridge("keys", source);
+            var keys = runtime.Bridge("ownKeys", source);
             var count = runtime.Bridge("get", keys, "length").AsInt32();
             for (int i = 0; i < count; i++) yield return runtime.Bridge("get", keys, i).AsString();
         }
-        public override PropertyDescriptor? GetOwnProperty(string key) => PropertyDescriptor.Data(JsValue.Undefined, enumerable: true);
+        public override PropertyDescriptor? GetOwnProperty(string key)
+        {
+            var descriptor = runtime.Bridge("ownDescriptor", source, key);
+            if (descriptor.IsUndefined) return null;
+            bool enumerable = runtime.Bridge("get", descriptor, "enumerable").AsBoolean();
+            bool configurable = runtime.Bridge("get", descriptor, "configurable").AsBoolean();
+            if (runtime.Bridge("hasOwn", descriptor, "get").AsBoolean())
+            {
+                var get = runtime.Import(runtime.Bridge("get", descriptor, "get"));
+                var set = runtime.Import(runtime.Bridge("get", descriptor, "set"));
+                return PropertyDescriptor.Accessor(get, set, enumerable, configurable);
+            }
+            var value = runtime.Import(runtime.Bridge("get", descriptor, "value"));
+            var writable = runtime.Bridge("get", descriptor, "writable").AsBoolean();
+            return PropertyDescriptor.Data(value, writable, enumerable, configurable);
+        }
+        public override bool DefineOwnProperty(string key, PropertyDescriptor descriptor)
+        {
+            var value = new JsObject();
+            if (descriptor.Value is { } propertyValue) value.DefineOwnProperty("value", PropertyDescriptor.Data(propertyValue));
+            if (descriptor.Writable is { } writable) value.DefineOwnProperty("writable", PropertyDescriptor.Data(JsValue.From(writable)));
+            if (descriptor.Get is { } getter) value.DefineOwnProperty("get", PropertyDescriptor.Data(getter));
+            if (descriptor.Set is { } setter) value.DefineOwnProperty("set", PropertyDescriptor.Data(setter));
+            if (descriptor.Enumerable is { } enumerable) value.DefineOwnProperty("enumerable", PropertyDescriptor.Data(JsValue.From(enumerable)));
+            if (descriptor.Configurable is { } configurable) value.DefineOwnProperty("configurable", PropertyDescriptor.Data(JsValue.From(configurable)));
+            return runtime.Bridge("defineProperty", source, key, runtime.ExportObject(value)).AsBoolean();
+        }
     }
 
     public bool BindClampedPixels(JsObject source, TypedArrayBuiltins.ViewObject view)
@@ -308,7 +371,7 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
     }
 
     // Jaunt does not expose a raw typed-array span. Batch bytes across the host boundary.
-    private const int ChunkSize = 4096;
+    private const int ChunkSize = 4_194_304;
     public JsValue CreateUint8Array(byte[] bytes)
     {
         var data = Bridge("bytes", bytes.Length);
@@ -347,7 +410,7 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
     private void WriteBytes(Value data, ReadOnlySpan<byte> bytes)
     {
         for (int i = 0; i < bytes.Length; i += ChunkSize)
-            Bridge("writeBytes", data, i, System.Text.Encoding.Latin1.GetString(bytes.Slice(i, Math.Min(ChunkSize, bytes.Length - i))));
+            Bridge("writeBytes", data, i, Convert.ToBase64String(bytes.Slice(i, Math.Min(ChunkSize, bytes.Length - i))));
     }
 
     public void ReadPixels(JsValue data, Span<byte> bytes) => ReadBytes(Export(data), bytes);
@@ -357,7 +420,7 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
         for (int i = 0; i < bytes.Length; i += ChunkSize)
         {
             var chunk = Bridge("readBytes", script, i, Math.Min(ChunkSize, bytes.Length - i)).AsString();
-            System.Text.Encoding.Latin1.GetBytes(chunk, bytes[i..]);
+            Convert.FromBase64String(chunk).CopyTo(bytes[i..]);
         }
     }
 }

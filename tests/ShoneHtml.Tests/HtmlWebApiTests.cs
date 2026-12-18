@@ -172,25 +172,25 @@ public sealed class HtmlWebApiTests
         using var page = HtmlPage.Parse("""
             <div id=parent><input id=child type=checkbox></div>
             <script>
-              let parent = document.getElementById('parent');
-              let child = parent.firstElementChild;
+              let parentElement = document.getElementById('parent');
+              let child = parentElement.firstElementChild;
               let selected = document.querySelectorAll('input');
-              let children = parent.children;
+              let children = parentElement.children;
               child.dataset.itemId = '42';
               child.style.backgroundColor = 'red';
               child.classList.add('ready');
               child.value = 'new';
-              parent.append(document.createElement('input'));
+              parentElement.append(document.createElement('input'));
               if (selected.length === 1 && children.length === 2 && child === selected[0] &&
-                  child.closest('div') === parent && child.value === 'new' && child.dataset.itemId === '42') document.title = '';
+                  child.closest('div') === parentElement && child.value === 'new' && child.dataset.itemId === '42') document.title = '';
               else document.title = 'failed:';
               window.addEventListener('click', e => document.title += e.eventPhase, true);
-              parent.addEventListener('click', e => document.title += e.eventPhase, true);
+              parentElement.addEventListener('click', e => document.title += e.eventPhase, true);
               child.addEventListener('click', e => { document.title += e.eventPhase; e.preventDefault(); }, {once:true});
-              parent.addEventListener('click', e => document.title += e.eventPhase);
+              parentElement.addEventListener('click', e => document.title += e.eventPhase);
               window.addEventListener('click', e => document.title += e.eventPhase);
             </script>
-            """);
+            """, new() { ScriptEngine = JsEngineEnum.ShoneJs });
         var child = page.Document.GetElementById("child")!;
         Assert.Equal("ready", child.ClassName);
         Assert.Equal("42", child.GetAttribute("data-item-id"));
@@ -242,7 +242,7 @@ public sealed class HtmlWebApiTests
                 default: return new("text/plain", [], "404 Not Found");
             }
         });
-        using var browser = Trusted(errors);
+        using var browser = Trusted(errors, JsEngineEnum.ShoneJs);
         await browser.NavigateAsync(server.Root).WaitAsync(TimeSpan.FromSeconds(8));
         Assert.Empty(errors);
         Assert.Equal("AmBCdMMDXL", browser.Page!.Title);
@@ -489,10 +489,10 @@ public sealed class HtmlWebApiTests
         Assert.Empty(errors);
     }
 
-    private static HtmlBrowser Trusted(ConcurrentQueue<HtmlScriptError> errors) => new(new HtmlBrowserOptions
+    private static HtmlBrowser Trusted(ConcurrentQueue<HtmlScriptError> errors, JsEngineEnum engine = JsEngineEnum.Jaunt) => new(new HtmlBrowserOptions
     {
         EnableTrustedScripts = true,
-        ScriptOptions = new HtmlPageOptions { OnScriptError = errors.Enqueue }
+        ScriptOptions = new HtmlPageOptions { ScriptEngine = engine, OnScriptError = errors.Enqueue }
     });
 
     private static Response Js(string source) => Response.Text(source, "text/javascript");

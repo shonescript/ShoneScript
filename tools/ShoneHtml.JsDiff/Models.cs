@@ -57,17 +57,24 @@ public enum DivergenceKind
     ExpectationMiss
 }
 
+/// <summary>One probe measured on all three engines, with each alternative compared against V8.</summary>
 public sealed record CaseResult(
     FeatureCase Case,
     EngineOutcome V8,
     EngineOutcome ShoneJs,
+    EngineOutcome Jaunt,
     DivergenceKind Kind,
+    DivergenceKind ShoneJsVsV8,
+    DivergenceKind JauntVsV8,
     string Summary)
 {
-    public bool IsDivergence => Kind is DivergenceKind.ParseDivergence
-        or DivergenceKind.RuntimeDivergence
-        or DivergenceKind.ResultDivergence
-        or DivergenceKind.ErrorClassDivergence;
+    public bool IsDivergence => IsDivergent(Kind);
+    public bool ShoneJsDiverges => IsDivergent(ShoneJsVsV8);
+    public bool JauntDiverges => IsDivergent(JauntVsV8);
+
+    public static bool IsDivergent(DivergenceKind kind) => kind is
+        DivergenceKind.ParseDivergence or DivergenceKind.RuntimeDivergence
+        or DivergenceKind.ResultDivergence or DivergenceKind.ErrorClassDivergence;
 }
 
 public sealed class DiffReport
@@ -75,6 +82,7 @@ public sealed class DiffReport
     public DateTime GeneratedAtUtc { get; set; }
     public string V8Version { get; set; } = "";
     public string ShoneJsVersion { get; set; } = "";
+    public string JauntVersion { get; set; } = "";
     public string CorpusDescription { get; set; } = "";
     public List<CaseResult> Results { get; } = [];
 
@@ -84,7 +92,22 @@ public sealed class DiffReport
     public int Matches => Results.Count(r => r.Kind == DivergenceKind.Match);
     public int BothRejects => Results.Count(r => r.Kind == DivergenceKind.BothReject);
 
+    public int ShoneJsDivergences => Results.Count(r => r.ShoneJsDiverges);
+    public int JauntDivergences => Results.Count(r => r.JauntDiverges);
+    public int JauntParseDivergences => Results.Count(r => r.JauntVsV8 == DivergenceKind.ParseDivergence);
+    public int JauntRuntimeDivergences => Results.Count(r => r.JauntVsV8 == DivergenceKind.RuntimeDivergence);
+    public int JauntResultDivergences => Results.Count(r => r.JauntVsV8 == DivergenceKind.ResultDivergence);
+    public int JauntErrorClassDivergences => Results.Count(r => r.JauntVsV8 == DivergenceKind.ErrorClassDivergence);
+
     public IReadOnlyDictionary<DivergenceKind, int> Counts => Results
         .GroupBy(r => r.Kind)
+        .ToDictionary(g => g.Key, g => g.Count());
+
+    public IReadOnlyDictionary<DivergenceKind, int> JauntVsV8Counts => Results
+        .GroupBy(r => r.JauntVsV8)
+        .ToDictionary(g => g.Key, g => g.Count());
+
+    public IReadOnlyDictionary<DivergenceKind, int> ShoneJsVsV8Counts => Results
+        .GroupBy(r => r.ShoneJsVsV8)
         .ToDictionary(g => g.Key, g => g.Count());
 }

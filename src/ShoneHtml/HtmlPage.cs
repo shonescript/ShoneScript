@@ -12,7 +12,7 @@ namespace ShoneHtml;
 /// <summary>Settings for application-supplied HTML and JavaScript.</summary>
 public sealed class HtmlPageOptions
 {
-    public JsEngineEnum ScriptEngine { get; init; } = JsEngineEnum.ShoneJs;
+    public JsEngineEnum ScriptEngine { get; init; } = JsEngineEnum.Jaunt;
     public bool EnableScripts { get; init; } = true;
     /// <summary>ShoneJs only. V8 does not count loop iterations.</summary>
     public int MaximumLoopIterations { get; init; } = 5_000_000;

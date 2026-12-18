@@ -412,7 +412,7 @@ internal sealed partial class HtmlScriptHost
     private ModuleSource CreateModule(Uri address, string text, long size)
     {
         if (_engine is HtmlJauntScriptHost)
-            return new(address, null, null, size, Jaunt.JsCompiler.CompileModule(text, new() { SourceName = address.AbsoluteUri }, _page.Lifetime));
+            return new(address, null, text, size, Jaunt.JsCompiler.CompileModule(text, new() { SourceName = address.AbsoluteUri }, _page.Lifetime));
         if (_v8 is not null) return new(address, null, text, size);
         return new(address, _shoneJs.ParseModule(text, _page.Lifetime), null, size);
     }
@@ -498,7 +498,12 @@ internal sealed partial class HtmlScriptHost
     private JsValue EvaluateShoneGraph(ModuleGraph graph)
     {
         foreach (var (id, entry) in graph.Sources)
-            if (_registeredModules.Add(id)) _shoneJs.RegisterModule(id, entry.Source.Parsed!, entry.Resolutions);
+            if (_registeredModules.Add(id))
+            {
+                var parsed = entry.Source.Parsed ?? _shoneJs.ParseModule(entry.Source.Text ??
+                    throw new InvalidOperationException($"Module source '{id}' is not available for async fallback."), _page.Lifetime);
+                _shoneJs.RegisterModule(id, parsed, entry.Resolutions);
+            }
         return _shoneJs.EvaluateModule(graph.Root, _activeScript);
     }
 
@@ -512,12 +517,22 @@ internal sealed partial class HtmlScriptHost
     {
         var source = script.External ? graph.Root.AbsoluteUri : $"script[{script.Index}]";
         var started = false;
+        var settled = 0;
+        CancellationTokenSource? moduleDeadline = null;
+        var requiresAsyncFallback = false;
         Run(source, () =>
         {
             if (_engine is HtmlJauntScriptHost jaunt)
             {
-                jaunt.EvaluateModule(graph.Root, graph.Sources);
-                PostFinish(true, JsValue.Undefined);
+                try
+                {
+                    jaunt.EvaluateModule(graph.Root, graph.Sources);
+                    PostFinish(true, JsValue.Undefined);
+                }
+                catch (Jaunt.JsAsyncRequiredException)
+                {
+                    requiresAsyncFallback = true;
+                }
                 started = true;
                 return;
             }
@@ -538,24 +553,55 @@ internal sealed partial class HtmlScriptHost
                     return;
                 }
             }
-            else
-            {
-                promise = EvaluateShoneGraph(graph);
-            }
-            var then = (promise.Data as JsObject)?.Get("then").Data as JsFunction ?? throw new InvalidOperationException("Module did not return a promise.");
-            void PostFinish(bool success, JsValue reason)
-            {
-                if (!PostLoadingTask(source, () =>
-                {
-                    if (!success) _report?.Invoke(new HtmlScriptError(source, new JsException(reason)));
-                    FinishScript(script, done, success);
-                })) FailToSchedule();
-            }
-            then.Call(promise, [HostFunction((_, _) => { PostFinish(true, JsValue.Undefined); return JsValue.Undefined; }, 1),
-                HostFunction((_, args) => { PostFinish(false, Arg(args, 0)); return JsValue.Undefined; }, 1)]);
+            else promise = EvaluateShoneGraph(graph);
+            AttachModulePromise(this, promise);
             started = true;
         });
+        if (requiresAsyncFallback)
+        {
+            // Jaunt's async host bridging cannot resume browser callbacks while a top-level-await
+            // module is suspended. Use the async-capable Shone module loader for that graph only.
+            var fallback = _asyncModuleFallback ??= new HtmlScriptHost(_page, _options, this, JsEngineEnum.ShoneJs);
+            fallback.ConfigureImports();
+            fallback.Run(source, () =>
+            {
+                AttachModulePromise(fallback, fallback.EvaluateShoneGraph(graph));
+                started = true;
+            });
+            if (!started) FinishScript(script, done, success: false);
+            return;
+        }
         if (!started) FinishScript(script, done, success: false);
+
+        void PostFinish(bool success, JsValue reason)
+        {
+            if (Interlocked.Exchange(ref settled, 1) != 0) return;
+            moduleDeadline?.Cancel();
+            if (!PostLoadingTask(source, () =>
+            {
+                moduleDeadline?.Dispose();
+                if (!success) _report?.Invoke(new HtmlScriptError(source, new JsException(reason)));
+                FinishScript(script, done, success);
+            }))
+            {
+                moduleDeadline?.Dispose();
+                FailToSchedule();
+            }
+        }
+
+        void AttachModulePromise(HtmlScriptHost host, JsValue promise)
+        {
+            moduleDeadline = CancellationTokenSource.CreateLinkedTokenSource(_page.Lifetime);
+            moduleDeadline.CancelAfter(_options.ScriptTimeout);
+            _ = moduleDeadline.Token.Register(() =>
+            {
+                if (!_page.Lifetime.IsCancellationRequested)
+                    PostFinish(false, JsValue.From(new JsError("TimeoutError", "Module evaluation timed out.")));
+            });
+            var then = (promise.Data as JsObject)?.Get("then").Data as JsFunction ?? throw new InvalidOperationException("Module did not return a promise.");
+            then.Call(promise, [host.HostFunction((_, _) => { PostFinish(true, JsValue.Undefined); return JsValue.Undefined; }, 1),
+                host.HostFunction((_, args) => { PostFinish(false, Arg(args, 0)); return JsValue.Undefined; }, 1)]);
+        }
     }
 
     internal sealed record Script(IElement Element, int Index, bool Module, string? Src, string Text, bool Async, bool Deferred)

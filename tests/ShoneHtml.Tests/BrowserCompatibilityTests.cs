@@ -159,7 +159,7 @@ public sealed class BrowserCompatibilityTests
     {
         var errors = new List<HtmlScriptError>();
         using var page = HtmlPage.Parse("<script>var a=1; a+=1; a+=2; a+=3;</script>",
-            new() { MaximumExecutionSteps = 3, OnScriptError = errors.Add });
+            new() { ScriptEngine = JsEngineEnum.ShoneJs, MaximumExecutionSteps = 3, OnScriptError = errors.Add });
         Assert.Contains(errors, error => error.Exception.Message.Contains("Execution step limit exceeded"));
     }
 
@@ -168,7 +168,7 @@ public sealed class BrowserCompatibilityTests
     {
         var errors = new List<HtmlScriptError>();
         using var page = HtmlPage.Parse("<script>var client = {api:{}};\nclient.api.read();</script>",
-            new() { OnScriptError = errors.Add });
+            new() { ScriptEngine = JsEngineEnum.ShoneJs, OnScriptError = errors.Add });
         var error = Assert.Single(errors);
         Assert.Contains("client.api.read is not callable", error.Exception.Message);
         Assert.Contains("2:1", error.Exception.Message);

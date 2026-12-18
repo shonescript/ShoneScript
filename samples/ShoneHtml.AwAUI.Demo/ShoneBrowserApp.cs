@@ -10,7 +10,7 @@ public sealed class ShoneBrowserApp : Application
     /// <summary>Optional start address supplied by <c>--url</c>.</summary>
     public static string? StartupUrl { get; set; }
     /// <summary>Script engine used by the lightweight renderer.</summary>
-    public static JsEngineEnum StartupEngine { get; set; } = JsEngineEnum.ClearScriptV8;
+    public static JsEngineEnum StartupEngine { get; set; } = JsEngineEnum.Jaunt;
     /// <summary>Starts in the native WebView system kernel instead of the lightweight renderer.</summary>
     public static bool StartupSystemKernel { get; set; }
 
