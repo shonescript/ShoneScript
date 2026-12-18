@@ -220,6 +220,8 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         {
             if (_engine is HtmlShoneScriptRuntime runtime)
                 runtime.Engine.EvaluateScript(text, scriptUrl ?? _page.BaseAddress, runtime.ExecutionToken);
+            else if (_engine is HtmlJauntScriptHost jaunt)
+                jaunt.ExecuteWithReferrer(source, text, scriptUrl ?? _page.BaseAddress);
             else _engine.Execute(source, text);
         }
         finally { (_currentScript, _writeParent, _writeBefore) = previous; }

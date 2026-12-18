@@ -51,6 +51,13 @@ internal sealed partial class HtmlScriptHost
         if (_engine is HtmlShoneScriptRuntime runtime)
             runtime.Engine.DynamicImport = (parent, specifier) =>
                 ImportModule(parent is null || parent.Scheme == "about" ? baseAddress : parent, specifier);
+        if (_engine is HtmlJauntScriptHost jaunt)
+            jaunt.ConfigureDynamicModuleImport((parentId, specifier, attributes, phase, cancellationToken, merge, complete) =>
+            {
+                var parent = Uri.TryCreate(parentId ?? jaunt.CurrentScriptAddress, UriKind.Absolute, out var scriptAddress)
+                    ? scriptAddress : baseAddress;
+                _ = LoadDynamicModuleAsync(jaunt, parent, specifier, phase, merge, complete);
+            });
     }
 
     public Task StartLoading()
@@ -419,6 +426,40 @@ internal sealed partial class HtmlScriptHost
 
     private Task<ModuleSource> ResolveDynamicModule(Uri parent, string specifier) =>
         GetModuleSourceAsync(DynamicModuleAddress(parent, specifier));
+
+    private async Task LoadDynamicModuleAsync(HtmlJauntScriptHost jaunt, Uri parent, string specifier, Jaunt.JsDynamicImportPhase phase,
+        Action<IReadOnlyDictionary<Uri, ModuleEntry>> merge, Action<Jaunt.JsModuleSource?, Exception?> complete)
+    {
+        try
+        {
+            var address = DynamicModuleAddress(parent, specifier);
+            IReadOnlyDictionary<Uri, ModuleEntry> sources;
+            ModuleSource root;
+            if (phase == Jaunt.JsDynamicImportPhase.Source)
+            {
+                root = await GetModuleSourceAsync(address).ConfigureAwait(false);
+                sources = new Dictionary<Uri, ModuleEntry> { [root.Address] = new(root, new(StringComparer.Ordinal)) };
+            }
+            else
+            {
+                var graph = await DownloadGraphAsync(address).ConfigureAwait(false);
+                sources = graph.Sources;
+                root = graph.Sources[graph.Root].Source;
+            }
+            if (root.JauntModule is null) throw new InvalidOperationException("Dynamic module was not compiled by Jaunt.");
+            if (!PostTask("import()", () => jaunt.RunContinuation(() =>
+            {
+                merge(sources);
+                complete(new Jaunt.JsModuleSource(root.Address.AbsoluteUri, root.JauntModule), null);
+            }))) FailToSchedule();
+        }
+        catch (OperationCanceledException) when (_page.Lifetime.IsCancellationRequested) { }
+        catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException or
+            InvalidOperationException or FormatException or ArgumentException or Jaunt.JsCompileException)
+        {
+            if (!PostTask("import()", () => jaunt.RunContinuation(() => complete(null, error)))) FailToSchedule();
+        }
+    }
 
     private bool TryResolveModuleAddress(Uri? parent, string specifier, out Uri address)
     {

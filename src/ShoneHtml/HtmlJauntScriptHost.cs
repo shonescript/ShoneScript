@@ -15,6 +15,7 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
     internal bool IsFaulted => _engine.IsFaulted;
     private CancellationToken _executionToken;
     private bool _disposePending;
+    private string? _currentScriptAddress;
     private readonly Jaunt.JsFunction _bridge;
     private readonly Jaunt.JsFunction _queueMicrotask;
     private readonly Dictionary<string, JsObject> _prototypes = [];
@@ -175,20 +176,37 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
         return result;
     }
 
-    public void Execute(string documentName, string source)
+    public void Execute(string documentName, string source) => ExecuteWithReferrer(documentName, source, null);
+
+    internal void ExecuteWithReferrer(string documentName, string source, Uri? referrer)
     {
         if (_callback != 0) Callback.EvaluateScript(source);
         else
         {
-            using var execution = _engine.BeginExecution(new Jaunt.JsExecutionOptions { MaxInstructions = _maxInstructions }, _executionToken);
-            execution.Evaluate(Jaunt.JsCompiler.CompileScript(source, new()
+            var previousReferrer = _currentScriptAddress;
+            _currentScriptAddress = referrer?.AbsoluteUri;
+            try
             {
-                SourceName = documentName,
-                Timeout = _compileOptions.Timeout,
-                MaxSourceLength = _compileOptions.MaxSourceLength
-            }, _executionToken));
-            execution.Complete();
+                using var execution = _engine.BeginExecution(new Jaunt.JsExecutionOptions { MaxInstructions = _maxInstructions }, _executionToken);
+                execution.Evaluate(Jaunt.JsCompiler.CompileScript(source, new()
+                {
+                    SourceName = documentName,
+                    Timeout = _compileOptions.Timeout,
+                    MaxSourceLength = _compileOptions.MaxSourceLength
+                }, _executionToken));
+                execution.Complete();
+            }
+            finally { _currentScriptAddress = previousReferrer; }
         }
+    }
+
+    internal string? CurrentScriptAddress => _currentScriptAddress;
+
+    internal void RunContinuation(Action action)
+    {
+        using var execution = _engine.BeginExecution(new Jaunt.JsExecutionOptions { MaxInstructions = _maxInstructions }, _lifetime);
+        action();
+        execution.Complete();
     }
 
     public JsValue Invoke(JsFunction function, JsValue receiver, JsValue[] arguments) => function.Call(receiver, arguments);

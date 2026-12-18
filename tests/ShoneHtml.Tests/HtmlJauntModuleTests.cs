@@ -50,6 +50,41 @@ public sealed class HtmlJauntModuleTests
     }
 
     [Fact]
+    public async Task ClassicExternalScriptCanDynamicallyImportRelativeModuleGraph()
+    {
+        var errors = new ConcurrentQueue<HtmlScriptError>();
+        var requests = new ConcurrentQueue<string>();
+        await using var server = new BrowserHttpFixture(request =>
+        {
+            requests.Enqueue(request.Target);
+            return request.Target switch
+            {
+                "/" => Response.Text("<title></title><script src='/scripts/entry.js'></script>"),
+                "/scripts/entry.js" => Response.Text("document.title = 'started'; import('./chunk.js').then(module => document.title = module.message, error => document.title = 'rejected:' + error);", "text/javascript"),
+                "/scripts/chunk.js" => Response.Text("export { message } from './dependency.js'; await Promise.resolve();", "application/javascript"),
+                "/scripts/dependency.js" => Response.Text("export const message = 'loaded';", "text/javascript"),
+                _ => new("text/plain", [], "404 Not Found")
+            };
+        });
+        using var browser = TrustedJaunt(errors);
+        await browser.NavigateAsync(server.Root).WaitAsync(TimeSpan.FromSeconds(8));
+        await browser.RunAsync(async () =>
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            while (browser.Page!.Title == "started" && !timeout.IsCancellationRequested)
+            {
+                browser.Page.PumpTasks();
+                await Task.Delay(10);
+            }
+        });
+
+        Assert.True(browser.Page!.Title == "loaded", $"title='{browser.Page.Title}', requests={string.Join(',', requests)}, errors={string.Join(" | ", errors.Select(error => error.Exception.Message))}");
+        Assert.Empty(errors);
+        Assert.Contains(requests, path => path == "/scripts/chunk.js");
+        Assert.Contains(requests, path => path == "/scripts/dependency.js");
+    }
+
+    [Fact]
     public async Task FailedModulesDoNotBlockLaterScriptsOrAllowUncheckedDownloads()
     {
         var errors = new ConcurrentQueue<HtmlScriptError>();
