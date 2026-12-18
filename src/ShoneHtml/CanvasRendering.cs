@@ -83,6 +83,7 @@ internal sealed partial class HtmlCanvas
     };
 
     internal static UiColor ToUi(Color c) => UiColor.FromRgba(c.R, c.G, c.B, c.A);
+    private static UiColor ToUi(Color c, float alpha) => new(c.R / 255f, c.G / 255f, c.B / 255f, c.A / 255f * alpha);
     private static Paint Brush(object style) => style switch
     {
         Color c => ToUi(c), CanvasGradient g => g.Paint(), _ => UiColor.White
@@ -142,7 +143,14 @@ internal sealed partial class HtmlCanvas
         using var temporary = cached is null ? Bitmap.FromRgbaUnpremultiplied(image.Rgba, new(image.Width, image.Height)) : null;
         var bitmap = cached ?? temporary!;
         var sampling = State.Smooth ? ImageSampling.Linear : ImageSampling.Nearest;
-        if (cached is not null && _rgba is null && !_gpuDisabled)
+        if (cached is not null && _rgba is null && !_gpuDisabled &&
+            State.Composite == "source-over" && !State.HasEffects)
+        {
+            if (State.Alpha <= 0) return;
+            RecordGpuImage(bitmap, source, destination, sampling, State);
+            return;
+        }
+        if (cached is not null && _rgba is null && !_gpuDisabled && TryGpuBlend(State.Composite, out _))
         {
             Render(dc => dc.DrawImage(bitmap, source, destination, sampling));
             return;
@@ -264,12 +272,13 @@ internal sealed partial class HtmlCanvas
         blend = operation switch
         {
             "source-over" => BlendMode.SrcOver, "copy" => BlendMode.Src,
+            "source-atop" => BlendMode.SrcAtop,
             "destination-in" => BlendMode.DstIn, "destination-out" => BlendMode.DstOut,
             "lighter" => BlendMode.Plus,
             _ when Modes.TryGetValue(operation, out var mode) => mode,
             _ => BlendMode.SrcOver
         };
-        return operation is "source-over" or "copy" or "destination-in" or "destination-out" or "lighter" ||
+        return operation is "source-over" or "copy" or "source-atop" or "destination-in" or "destination-out" or "lighter" ||
             Modes.ContainsKey(operation);
     }
 

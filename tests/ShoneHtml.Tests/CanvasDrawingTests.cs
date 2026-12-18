@@ -23,6 +23,83 @@ public sealed class CanvasDrawingTests
     private static byte[] Pixel(HtmlRendererPixels image, int x, int y) => image.Rgba.AsSpan(4 * (y * image.Width + x), 4).ToArray();
 
     [Fact]
+    public void FullCanvasClearResetsGpuFrameAndIgnoresPersistentCompositeState()
+    {
+        var errors = new List<HtmlScriptError>();
+        using var page = HtmlPage.Parse("""
+            <canvas id="surface" width="64" height="32"></canvas>
+            <script>
+              const canvas = document.getElementById('surface');
+              const ctx = canvas.getContext('2d');
+              for (let i = 0; i < 20; i++) {
+                ctx.fillStyle = 'red';
+                ctx.fillRect(i, 0, 1, 1);
+              }
+              ctx.globalAlpha = 0.42;
+              ctx.globalCompositeOperation = 'source-atop';
+              ctx.clearRect(0, 0, 64, 32);
+              ctx.fillStyle = 'blue';
+              ctx.fillRect(2, 2, 4, 4);
+              ctx.globalCompositeOperation = 'source-over';
+              ctx.fillStyle = 'lime';
+              ctx.fillRect(10, 10, 4, 4);
+            </script>
+            """, new() { OnScriptError = errors.Add });
+
+        Assert.Empty(errors);
+        var element = page.Document.GetElementById("surface")!;
+        var canvas = page.GetCanvas(element);
+        Assert.False(canvas.HasSoftwarePixels);
+        Assert.NotNull(canvas.GetGpuDisplayList());
+        Assert.False(canvas.HasSoftwarePixels);
+
+        var image = Assert.IsType<HtmlRendererPixels>(page.GetCanvasSnapshot(element));
+        Assert.Equal(new byte[4], Pixel(image, 0, 0));
+        Assert.Equal(new byte[4], Pixel(image, 3, 3)); // source-atop on the cleared transparent frame
+        Assert.Equal(new byte[] { 0, 255, 0, 107 }, Pixel(image, 11, 11));
+    }
+
+    [Fact]
+    public async Task CachedWideSourceAtopImageDoesNotMaterializeTheCanvas()
+    {
+        using var browser = new HtmlBrowser(new HtmlBrowserOptions
+        {
+            ScriptMode = HtmlBrowserScriptMode.TrustedInProcess,
+            ScriptOptions = new HtmlPageOptions { EnableScripts = false }
+        });
+        await browser.LoadHtmlAsync("<canvas id='surface' width='320' height='80'></canvas>");
+        HtmlRendererPixels? snapshot = null;
+        await browser.RunAsync(() =>
+        {
+            var page = browser.Page!;
+            var element = page.Document.GetElementById("surface")!;
+            var canvas = page.GetCanvas(element);
+            canvas.State = canvas.State with { Fill = new HtmlColor(255, 255, 0, 0) };
+            canvas.DrawRect(0, 0, 320, 80, clear: false);
+
+            var spritePixels = new byte[2 * 2 * 4];
+            for (var i = 0; i < spritePixels.Length; i += 4)
+            {
+                spritePixels[i + 2] = 255;
+                spritePixels[i + 3] = 128;
+            }
+            var sprite = new HtmlRendererPixels(2, 2, spritePixels);
+            Assert.NotNull(page.GetDrawingBitmap(sprite));
+            canvas.State = canvas.State with { Alpha = 0.5, Composite = "source-atop" };
+            canvas.DrawImage(sprite, new AwAUI.Rect(0, 0, 2, 2), new AwAUI.Rect(8, 8, 300, 60));
+
+            Assert.False(canvas.HasSoftwarePixels);
+            Assert.NotNull(canvas.GetGpuDisplayList());
+            Assert.False(canvas.HasSoftwarePixels);
+            snapshot = page.GetCanvasSnapshot(element);
+            return Task.CompletedTask;
+        });
+
+        var image = Assert.IsType<HtmlRendererPixels>(snapshot);
+        Assert.Equal(new byte[] { 191, 0, 64, 255 }, Pixel(image, 120, 40));
+    }
+
+    [Fact]
     public void PathCoordinatesAreCapturedAtConstructionAndClipIsSaved()
     {
         var image = Run("""

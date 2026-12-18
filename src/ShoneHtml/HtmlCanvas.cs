@@ -34,6 +34,7 @@ internal sealed partial class HtmlCanvas(HtmlPage page, IElement element)
     internal int Width => GetWidth(element);
     internal int Height => GetHeight(element);
     internal int RetainedBytes => _rgba?.Length ?? 0;
+    internal bool HasSoftwarePixels => _rgba is not null;
     internal static string CssColor(Color c) => c.A == 255
         ? $"#{c.R:x2}{c.G:x2}{c.B:x2}"
         : FormattableString.Invariant($"rgba({c.R}, {c.G}, {c.B}, {c.A / 255d:0.###})");
@@ -103,7 +104,7 @@ internal sealed partial class HtmlCanvas(HtmlPage page, IElement element)
         return _gpuDisplayList;
     }
 
-    private void RecordGpu(Action<DrawingContext> draw)
+    private DrawingContext GetGpuRecording()
     {
         if (_gpuRecording is null)
         {
@@ -111,7 +112,30 @@ internal sealed partial class HtmlCanvas(HtmlPage page, IElement element)
             if (_gpuDisplayList is { IsEmpty: false } previous)
                 _gpuRecording.DrawDisplayList(previous);
         }
-        draw(_gpuRecording);
+        return _gpuRecording;
+    }
+
+    private void RecordGpu(Action<DrawingContext> draw)
+    {
+        draw(GetGpuRecording());
+        page.MarkCanvasDirty();
+    }
+
+    private void RecordGpuImage(Bitmap bitmap, Rect source, Rect destination, ImageSampling sampling, DrawState state)
+    {
+        var dc = GetGpuRecording();
+        if (state.Transform.IsIdentity && state.Clip.Length == 0)
+        {
+            dc.DrawImage(bitmap, source, destination, sampling, (float)state.Alpha);
+        }
+        else
+        {
+            dc.Save();
+            dc.Transform(state.Transform);
+            foreach (var clip in state.Clip) dc.ClipPath(clip);
+            dc.DrawImage(bitmap, source, destination, sampling, (float)state.Alpha);
+            dc.Restore();
+        }
         page.MarkCanvasDirty();
     }
 
@@ -149,32 +173,44 @@ internal sealed partial class HtmlCanvas(HtmlPage page, IElement element)
         var canvasHeight = Height;
         if (!CanAllocate(canvasWidth, canvasHeight) || !double.IsFinite(x) || !double.IsFinite(y) ||
             !double.IsFinite(width) || !double.IsFinite(height) || width == 0 || height == 0) return;
-        if (_rgba is null && !_gpuDisabled && State.Transform.IsIdentity && State.Clip.Length == 0 &&
-            !State.HasEffects && State.Composite == "source-over" && State.Alpha == 1 && State.Fill is Color directFill)
+        if (clear && _rgba is null && !_gpuDisabled && State.Transform.IsIdentity && State.Clip.Length == 0 &&
+            x <= 0 && y <= 0 && x + width >= canvasWidth && y + height >= canvasHeight)
         {
-            if (clear && x <= 0 && y <= 0 && x + width >= canvasWidth && y + height >= canvasHeight)
-            {
-                ResetGpuRecording();
-                if (Opaque) RecordGpu(dc => dc.FillRect(new Rect(0, 0, canvasWidth, canvasHeight), ToUi(Color.FromRgb(0, 0, 0))));
-                else page.MarkCanvasDirty();
-                return;
-            }
-            if (!clear)
-            {
-                var directRect = new Rect((float)Math.Min(x, x + width), (float)Math.Min(y, y + height),
-                    (float)Math.Abs(width), (float)Math.Abs(height));
-                RecordGpu(dc => dc.FillRect(directRect, ToUi(directFill)));
-                return;
-            }
+            // Canvas clearRect ignores alpha, compositing and paint effects. Starting a new
+            // transparent frame is a command-list reset, not a destination-out software pass.
+            ResetGpuRecording();
+            if (Opaque)
+                RecordGpu(dc => dc.FillRect(new Rect(0, 0, canvasWidth, canvasHeight), ToUi(Color.FromRgb(0, 0, 0))));
+            else
+                page.MarkCanvasDirty();
+            return;
         }
-        MaterializeGpuDisplayList();
-        // Preserve unpremultiplied channel precision for the common solid, axis-aligned case.
+        if (!clear && _rgba is null && !_gpuDisabled && State.Transform.IsIdentity && State.Clip.Length == 0 &&
+            !State.HasEffects && State.Composite == "source-over" && State.Fill is Color directFill)
+        {
+            if (State.Alpha <= 0 || directFill.A == 0) return;
+            var directRect = new Rect((float)Math.Min(x, x + width), (float)Math.Min(y, y + height),
+                (float)Math.Abs(width), (float)Math.Abs(height));
+            var paint = ToUi(directFill, (float)State.Alpha);
+            RecordGpu(dc => dc.FillRect(directRect, paint));
+            return;
+        }
+        if (clear && !Opaque && _rgba is null && !_gpuDisabled && State.Transform.IsIdentity &&
+            State.Clip.Length == 0 && !State.HasEffects)
+        {
+            PaintRectangle(x, y, width, height, clear: true, stroke: false);
+            return;
+        }
+        // Complex paints, transforms and blend modes remain GPU-recordable. Only the
+        // simple solid-color pixel loop below requires a materialized CPU backing store.
         if (!State.Transform.IsIdentity || State.Clip.Length != 0 || !clear &&
-            (State.Fill is not Color || State.Composite != "source-over" || State.HasEffects))
+            (State.Fill is not Color || State.Composite != "source-over" || State.Alpha != 1 || State.HasEffects))
         {
             PaintRectangle(x, y, width, height, clear, false);
             return;
         }
+        MaterializeGpuDisplayList();
+        // Preserve unpremultiplied channel precision for the common solid, axis-aligned case.
         var fill = clear ? default : (Color)State.Fill;
         var left = Math.Clamp(Math.Min(x, x + width), 0, canvasWidth);
         var right = Math.Clamp(Math.Max(x, x + width), 0, canvasWidth);

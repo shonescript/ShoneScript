@@ -29,6 +29,12 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
     private readonly HtmlPage _page;
     private readonly HtmlLayout _layout = new();
     private readonly Dictionary<IElement, HtmlBitmapCache> _images = new(ReferenceEqualityComparer.Instance);
+    private const int MaximumTextLayoutEntries = 4096;
+    private const int MaximumTextMeasureEntries = 8192;
+    private readonly Dictionary<PaintTextKey, TextLayout> _paintTextLayouts = [];
+    private readonly Queue<PaintTextKey> _paintTextOrder = [];
+    private readonly Dictionary<MeasureTextKey, LayoutSize> _textMeasures = [];
+    private readonly Queue<MeasureTextKey> _textMeasureOrder = [];
     private HtmlLayoutResult? _result;
     private long _layoutRevision;
     private HtmlScrollFrame? _frame;
@@ -40,6 +46,9 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
     private LayoutPoint _scrollOffset;
     private bool _disposed;
     private IDisposable? _animationTimer;
+
+    private readonly record struct PaintTextKey(string Text, HtmlTextStyle Style, HtmlDrawItem.TextPaint? Decoration);
+    private readonly record struct MeasureTextKey(string Text, HtmlTextStyle Style);
     private TimeSpan? _animationStart;
 
     public HtmlAwAUILayoutSurface(HtmlPage page)
@@ -147,6 +156,7 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         _backgrounds.Clear();
         _inlineSvg.Clear();
         _svgSourceChars = 0;
+        ClearTextCaches();
         _paintedFrame = null;
         _layout.Clear();
         _result = null;
@@ -325,30 +335,34 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
                 shadows = Array.ConvertAll(layers, s => new TextShadow((float)s.X.Value, (float)s.Y.Value, (float)s.Blur.Value,
                     s.Color is { } color ? Ink(color) : ToUiColor(htmlStyle.Color)));
         }
-        var style = new TextStyle
+        var key = new PaintTextKey(text, htmlStyle, decoration);
+        if (!_paintTextLayouts.TryGetValue(key, out var layout))
         {
-            FontFamilies = htmlStyle.FontFamily is { Length: > 0 } family ? new[] { family } : Array.Empty<string>(),
-            FontSize = Math.Clamp((float)htmlStyle.FontSize, 1, TextStyle.MaxFontSize),
-            FontWeight = htmlStyle.Bold ? FontWeight.Bold : FontWeight.Normal,
-            FontStyle = htmlStyle.Italic ? FontStyle.Italic : FontStyle.Normal,
-            Color = ToUiColor(htmlStyle.Color),
-            Decoration = lines,
-            // Leave room for both wave crests and CJK descenders below the baseline.
-            UnderlineOffset = decoration?.Style == "wavy" ? Math.Max(3f, (float)htmlStyle.FontSize * .28f) : float.NaN,
-            DecorationThickness = decoration?.Style == "wavy" ? Math.Max(1.4f, (float)htmlStyle.FontSize / 10) : float.NaN,
-            DecorationColor = decoration?.Ink is { } ink ? Ink(ink) : null,
-            DecorationStyle = decoration?.Style switch
+            var style = new TextStyle
             {
-                "wavy" => TextDecorationStyle.Wavy,
-                "dotted" => TextDecorationStyle.Dotted,
-                "dashed" => TextDecorationStyle.Dashed,
-                "double" => TextDecorationStyle.Double,
-                _ => TextDecorationStyle.Solid
-            },
-            Shadows = shadows
-        };
-        var paragraph = new ParagraphStyle { TextStyle = style };
-        var layout = context.TextEngine.CreateLayout(text, paragraph);
+                FontFamilies = htmlStyle.FontFamily is { Length: > 0 } family ? new[] { family } : Array.Empty<string>(),
+                FontSize = Math.Clamp((float)htmlStyle.FontSize, 1, TextStyle.MaxFontSize),
+                FontWeight = htmlStyle.Bold ? FontWeight.Bold : FontWeight.Normal,
+                FontStyle = htmlStyle.Italic ? FontStyle.Italic : FontStyle.Normal,
+                Color = ToUiColor(htmlStyle.Color),
+                Decoration = lines,
+                // Leave room for both wave crests and CJK descenders below the baseline.
+                UnderlineOffset = decoration?.Style == "wavy" ? Math.Max(3f, (float)htmlStyle.FontSize * .28f) : float.NaN,
+                DecorationThickness = decoration?.Style == "wavy" ? Math.Max(1.4f, (float)htmlStyle.FontSize / 10) : float.NaN,
+                DecorationColor = decoration?.Ink is { } ink ? Ink(ink) : null,
+                DecorationStyle = decoration?.Style switch
+                {
+                    "wavy" => TextDecorationStyle.Wavy,
+                    "dotted" => TextDecorationStyle.Dotted,
+                    "dashed" => TextDecorationStyle.Dashed,
+                    "double" => TextDecorationStyle.Double,
+                    _ => TextDecorationStyle.Solid
+                },
+                Shadows = shadows
+            };
+            layout = context.TextEngine.CreateLayout(text, new ParagraphStyle { TextStyle = style });
+            CacheTextLayout(key, layout);
+        }
         layout.PaintDirect(context.DrawingContext, new UiPoint(bounds.X, bounds.Y));
     }
 
@@ -358,6 +372,8 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
             Math.Abs(_width - width) < 0.01f && Math.Abs(_height - (_page.GetLayoutMetrics().Height is > 0 and var h ? h : height)) < 0.01f && _result is not null)
             return;
 
+        if (_textEngine is null || !ReferenceEquals(_textEngine, textEngine) || _layoutRevision != _page.LayoutRevision)
+            ClearTextCaches();
         _textEngine = textEngine;
         _width = Math.Max(1, width);
         var viewport = _page.GetLayoutMetrics();
@@ -401,8 +417,10 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         ReportViewport();
     }
 
-    private static LayoutSize MeasureText(string text, HtmlTextStyle htmlStyle, TextEngine engine)
+    private LayoutSize MeasureText(string text, HtmlTextStyle htmlStyle, TextEngine engine)
     {
+        var key = new MeasureTextKey(text, htmlStyle);
+        if (_textMeasures.TryGetValue(key, out var cached)) return cached;
         var style = new TextStyle
         {
             FontFamilies = htmlStyle.FontFamily is { Length: > 0 } family ? new[] { family } : Array.Empty<string>(),
@@ -418,9 +436,41 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         if (layout.Width == 0 && text.Length > 0 && text.AsSpan().IndexOfAnyExcept(' ') < 0)
         {
             var advance = engine.CreateLayout("x x", paragraph).Width - engine.CreateLayout("xx", paragraph).Width;
-            return new LayoutSize(Math.Max(0, advance) * text.Length, layout.Height);
+            cached = new LayoutSize(Math.Max(0, advance) * text.Length, layout.Height);
         }
-        return new LayoutSize(layout.Width, layout.Height);
+        else cached = new LayoutSize(layout.Width, layout.Height);
+        CacheTextMeasure(key, cached);
+        return cached;
+    }
+
+    private void CacheTextLayout(PaintTextKey key, TextLayout layout)
+    {
+        if (_paintTextLayouts.Count >= MaximumTextLayoutEntries)
+        {
+            var expired = _paintTextOrder.Dequeue();
+            _paintTextLayouts.Remove(expired);
+        }
+        _paintTextLayouts.Add(key, layout);
+        _paintTextOrder.Enqueue(key);
+    }
+
+    private void CacheTextMeasure(MeasureTextKey key, LayoutSize size)
+    {
+        if (_textMeasures.Count >= MaximumTextMeasureEntries)
+        {
+            var expired = _textMeasureOrder.Dequeue();
+            _textMeasures.Remove(expired);
+        }
+        _textMeasures.Add(key, size);
+        _textMeasureOrder.Enqueue(key);
+    }
+
+    private void ClearTextCaches()
+    {
+        _paintTextLayouts.Clear();
+        _paintTextOrder.Clear();
+        _textMeasures.Clear();
+        _textMeasureOrder.Clear();
     }
 
     private LayoutSize? GetImageSize(IElement element)
