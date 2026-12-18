@@ -10,13 +10,32 @@ public static class TextCodecBuiltins
 {
     private static readonly Encoding ReplacementUtf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
-    public static void Install(Action<string, JsValue> setGlobal, JsObject objectPrototype, JsObject byteArrayPrototype)
+    /// <summary>Realm-specific BufferSource access. The codec and its streaming state stay shared.</summary>
+    public interface IProjection
     {
-        InstallEncoder(setGlobal, objectPrototype, byteArrayPrototype);
-        InstallDecoder(setGlobal, objectPrototype);
+        void RegisterConstructor(JsFunction function, Func<JsValue[], JsValue> create);
+        JsValue CreateUint8Array(byte[] bytes);
+        byte[]? ReadBuffer(JsValue source, int maximumLength);
+        int Uint8Length(JsValue destination);
+        void WriteUint8(JsValue destination, ReadOnlySpan<byte> bytes);
     }
 
-    private static void InstallEncoder(Action<string, JsValue> setGlobal, JsObject objectPrototype, JsObject byteArrayPrototype)
+    public static void Install(Action<string, JsValue> setGlobal, JsObject objectPrototype, JsObject byteArrayPrototype,
+        JsObject? bufferPrototype = null, IProjection? projection = null)
+    {
+        void Publish(string name, JsFunction constructor)
+        {
+            projection?.RegisterConstructor(constructor, constructor.NativeConstruct!);
+            setGlobal(name, JsValue.From(constructor));
+        }
+        InstallEncoder(Publish, objectPrototype, byteArrayPrototype, bufferPrototype, projection);
+        InstallDecoder(Publish, objectPrototype, projection);
+    }
+
+    private sealed class EncoderObject : JsObject;
+
+    private static void InstallEncoder(Action<string, JsFunction> publish, JsObject objectPrototype, JsObject byteArrayPrototype,
+        JsObject? bufferPrototype, IProjection? projection)
     {
         var prototype = new JsObject { Prototype = objectPrototype };
         var constructor = new JsFunction(_ => throw JsException.TypeError("TextEncoder must be constructed with new"), 0)
@@ -24,7 +43,7 @@ public static class TextCodecBuiltins
             Prototype = objectPrototype,
             NativeConstruct = _ =>
             {
-                var instance = new JsObject { Prototype = prototype };
+                var instance = new EncoderObject { Prototype = prototype };
                 Define(instance, "encoding", JsValue.From("utf-8"), writable: false, configurable: false);
                 return JsValue.From(instance);
             }
@@ -32,50 +51,48 @@ public static class TextCodecBuiltins
         Define(constructor, "name", JsValue.From("TextEncoder"), writable: false, configurable: true);
         Define(constructor, "prototype", JsValue.From(prototype), writable: false, configurable: false);
         Define(prototype, "constructor", JsValue.From(constructor));
-        Method(prototype, "encode", 1, (_, args) =>
+        Method(prototype, "encode", 0, (self, args) =>
         {
+            if (self.Data is not EncoderObject) throw JsException.TypeError("Incompatible TextEncoder receiver");
             var text = args.Length == 0 || args[0].Type == JsType.Undefined
                 ? string.Empty
                 : AbstractOperations.ToPrimitive(args[0]).ToJsString();
-            var bytes = ReplacementUtf8.GetBytes(text);
-            var buffer = new TypedArrayBuiltins.BufferObject(bytes.Length);
-            bytes.CopyTo(buffer.Bytes, 0);
-            return JsValue.From(new TypedArrayBuiltins.ViewObject(buffer, bytes.Length,
+            if (projection is not null) return projection.CreateUint8Array(ReplacementUtf8.GetBytes(text));
+            var buffer = new TypedArrayBuiltins.BufferObject(ReplacementUtf8.GetByteCount(text)) { Prototype = bufferPrototype };
+            ReplacementUtf8.GetBytes(text, buffer.Bytes);
+            return JsValue.From(new TypedArrayBuiltins.ViewObject(buffer, buffer.ByteLength,
                 TypedArrayBuiltins.Kind.Uint8, byteArrayPrototype));
         });
-        Method(prototype, "encodeInto", 2, (_, args) =>
+        Method(prototype, "encodeInto", 2, (self, args) =>
         {
-            var text = args.Length == 0 || args[0].Type == JsType.Undefined
-                ? string.Empty
-                : AbstractOperations.ToPrimitive(args[0]).ToJsString();
-            if (args.Length < 2 || args[1].Data is not TypedArrayBuiltins.ViewObject destination ||
-                destination.ElementKind != TypedArrayBuiltins.Kind.Uint8)
-                throw JsException.TypeError("Destination must be a Uint8Array");
-
-            var charsRead = 0;
-            var bytesWritten = 0;
-            Span<byte> encoded = stackalloc byte[4];
-            while (charsRead < text.Length)
+            if (self.Data is not EncoderObject) throw JsException.TypeError("Incompatible TextEncoder receiver");
+            if (args.Length < 2) throw JsException.TypeError("Expected source and destination");
+            var text = AbstractOperations.ToPrimitive(args[0]).ToJsString();
+            Span<byte> destination;
+            if (projection is not null)
             {
-                var remaining = text.AsSpan(charsRead);
-                var charsThis = char.IsHighSurrogate(remaining[0]) && remaining.Length > 1 && char.IsLowSurrogate(remaining[1]) ? 2 : 1;
-                var byteCount = ReplacementUtf8.GetBytes(remaining[..charsThis], encoded);
-                if (bytesWritten + byteCount > destination.Length) break;
-                for (var i = 0; i < byteCount; i++) destination.Write(bytesWritten++, JsValue.From((double)encoded[i]));
-                charsRead += charsThis;
+                var length = projection.Uint8Length(args[1]);
+                destination = new byte[Math.Min(length, ReplacementUtf8.GetByteCount(text))];
             }
+            else if (args[1].Data is TypedArrayBuiltins.ViewObject { ElementKind: TypedArrayBuiltins.Kind.Uint8 } view)
+                destination = view.Buffer.Bytes.AsSpan(view.ByteOffset, view.Length);
+            else throw JsException.TypeError("Destination must be a Uint8Array");
+
+            // Stop before a partial scalar, including a replacement for an unpaired surrogate.
+            System.Text.Unicode.Utf8.FromUtf16(text, destination, out var charsRead, out var bytesWritten);
+            projection?.WriteUint8(args[1], destination[..bytesWritten]);
             var result = new JsObject { Prototype = objectPrototype };
             Define(result, "read", JsValue.From((double)charsRead), enumerable: true);
             Define(result, "written", JsValue.From((double)bytesWritten), enumerable: true);
             return JsValue.From(result);
         });
-        setGlobal("TextEncoder", JsValue.From(constructor));
+        publish("TextEncoder", constructor);
     }
 
-    private static void InstallDecoder(Action<string, JsValue> setGlobal, JsObject objectPrototype)
+    private static void InstallDecoder(Action<string, JsFunction> publish, JsObject objectPrototype, IProjection? projection)
     {
         var prototype = new JsObject { Prototype = objectPrototype };
-        var constructor = new JsFunction(_ => throw JsException.TypeError("TextDecoder must be constructed with new"), 2)
+        var constructor = new JsFunction(_ => throw JsException.TypeError("TextDecoder must be constructed with new"), 0)
         {
             Prototype = objectPrototype,
             NativeConstruct = args =>
@@ -85,7 +102,7 @@ public static class TextCodecBuiltins
                 var ignoreBom = Option(args, "ignoreBOM");
                 Encoding encoding = label.Trim().ToLowerInvariant() switch
                 {
-                    "utf-8" or "utf8" or "unicode-1-1-utf-8" => new UTF8Encoding(false, fatal),
+                    "utf-8" or "utf8" or "unicode-1-1-utf-8" or "unicode11utf8" or "unicode20utf8" or "x-unicode20utf8" => new UTF8Encoding(false, fatal),
                     "utf-16" or "utf-16le" or "unicode" or "ucs-2" => new UnicodeEncoding(false, false, fatal),
                     "utf-16be" or "unicodefffe" => new UnicodeEncoding(true, false, fatal),
                     _ => throw JsException.RangeError($"The encoding label '{label}' is not supported")
@@ -106,11 +123,11 @@ public static class TextCodecBuiltins
             var decoder = self.Data as DecoderObject ?? throw JsException.TypeError("TextDecoder method called on incompatible receiver");
             var source = args.Length == 0 || args[0].Type == JsType.Undefined
                 ? Array.Empty<byte>()
-                : ReadBytes(args[0]);
+                : projection?.ReadBuffer(args[0], 64 * 1024 * 1024) ?? ReadBytes(args[0]);
             var stream = Option(args, "stream");
             return JsValue.From(decoder.Decode(source, stream));
         });
-        setGlobal("TextDecoder", JsValue.From(constructor));
+        publish("TextDecoder", constructor);
     }
 
     private sealed class DecoderObject : JsObject

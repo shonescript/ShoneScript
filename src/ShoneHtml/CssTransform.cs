@@ -144,7 +144,7 @@ internal readonly partial record struct CssTransform(double A, double B, double 
     }
 
     // Half-turns keep right angles exact, including the serialized zeros.
-    private static bool Angle(ReadOnlySpan<char> token, out double angle)
+    internal static bool Angle(ReadOnlySpan<char> token, out double angle)
     {
         if (token.EndsWith("deg") && Number(token[..^3], out angle)) angle /= 180;
         else if (token.EndsWith("grad") && Number(token[..^4], out angle)) angle /= 200;

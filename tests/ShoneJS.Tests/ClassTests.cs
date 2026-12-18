@@ -22,11 +22,13 @@ public class ClassTests
         Assert.Equal(expected, new JsEngine().Evaluate(source).ToNumber());
 
     [Theory]
-    [InlineData("class C { get #value() { return 1; } }", "Private accessors are not supported")]
-    public void RejectsUnsupportedClassFeaturesExplicitly(string source, string message)
+    [InlineData("class C { get #value() { return 1; } get #value() { return 2; } }")]
+    [InlineData("class C { get #value() { return 1; } set #value(v) {} static set #value(v) {} }")]
+    [InlineData("class C { #value; get #value() { return 1; } }")]
+    [InlineData("class C { set #value() {} }")]
+    public void RejectsInvalidPrivateAccessorDeclarations(string source)
     {
-        var error = Assert.Throws<JsSyntaxException>(() => new JsEngine().ParseScript(source));
-        Assert.Contains(message, error.Message);
+        Assert.Throws<JsSyntaxException>(() => new JsEngine().ParseScript(source));
     }
 
     [Theory]
@@ -37,6 +39,18 @@ public class ClassTests
     [InlineData("class C { #read() { return 7; } value() { return this.#read(); } } new C().value()", 7d)]
     public void PrivateFieldsHaveBrandsAndLexicalIdentity(string source, double expected) =>
         Assert.Equal(expected, new JsEngine().Evaluate(source).ToNumber());
+
+    [Theory]
+    [InlineData("class C { #value = 2; get #double() { return this.#value * 2; } set #double(v) { this.#value = v / 2; } read() { return this.#double; } write(v) { this.#double = v; } } let c = new C(); c.write(14); c.read()", 14d)]
+    [InlineData("class C { static #value = 3; static get #double() { return this.#value * 2; } static set #double(v) { this.#value = v / 2; } static read() { return this.#double; } static write(v) { this.#double = v; } } C.write(18); C.read()", 18d)]
+    public void PrivateAccessorsReadWriteThroughPrivateBrand(string source, double expected) =>
+        Assert.Equal(expected, new JsEngine().Evaluate(source).ToNumber());
+
+    [Theory]
+    [InlineData("class C { set #x(v) {} read() { return this.#x; } } new C().read()")]
+    [InlineData("class C { get #x() { return 1; } write() { this.#x = 2; } } new C().write()")]
+    public void MissingPrivateAccessorThrows(string source) =>
+        Assert.Equal("TypeError", Assert.Throws<JsException>(() => new JsEngine().Evaluate(source)).ErrorName);
 
     [Fact]
     public void PrivateFieldsAreNotOrdinaryPropertiesAndWrongBrandThrows()
@@ -140,6 +154,15 @@ public class ClassTests
     {
         var error = Assert.Throws<JsException>(() => new JsEngine().Evaluate("class Base {} class Derived extends Base { constructor() { this.value = 1; super(); } } new Derived()"));
         Assert.Equal("ReferenceError", error.ErrorName);
+    }
+
+    [Fact]
+    public void StaticInitializationBlocksRunInSourceOrderWithClassThisAndPrivateAccess()
+    {
+        const string source = "let trace = ''; class C { static #value = 2; static { this.first = this.#value; trace += 'a'; } " +
+            "static { this.#value += 3; trace += 'b'; } static get value() { return this.#value; } } " +
+            "C.first + C.value + ':' + trace";
+        Assert.Equal("7:ab", new JsEngine().Evaluate(source).ToJsString());
     }
 
     [Fact]

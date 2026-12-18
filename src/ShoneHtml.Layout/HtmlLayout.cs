@@ -16,7 +16,9 @@ public readonly record struct HtmlDrawItem(Rect Bounds, IElement Element, Color?
     double Opacity = 1, double BorderRadius = 0)
 {
     internal int RootStackLevel { get; init; }
+    internal HtmlSticky? Sticky { get; init; }
     internal PaintGeometry? Geometry { get; init; }
+    internal CssFade? Fade { get; init; }
     internal string? ObjectFit { get; init; }
     internal double ControlRowHeight { get; init; }
     public string? MarkerType { get; init; }
@@ -33,7 +35,9 @@ public readonly record struct HtmlDrawItem(Rect Bounds, IElement Element, Color?
         }
     }
     internal BackgroundPaint? Backdrop { get; init; }
-    internal sealed record BackgroundPaint(string Image, string? Size, string? Position, string? Repeat);
+    internal sealed record BackgroundPaint(string Image, string? Size, string? Position, string? Repeat, double RootFont);
+    internal MaskPaint? Mask { get; init; }
+    internal sealed record MaskPaint(string Image, string? Composite, CssSides<double> Insets, double RootFont);
     internal BorderPaint? Borders { get; init; }
     internal BoxEffects? Effects { get; init; }
     internal sealed record BoxEffects(CssOutline? Outline, CssShadow[]? Shadows, double RootFont, double Outset);
@@ -92,6 +96,8 @@ public sealed class HtmlScrollRegion(int index, IElement element, Rect port, Htm
     public HtmlOverflow Y { get; } = y;
     public HtmlScrollRegion? Parent { get; } = parent;
     public bool Fixed { get; } = fixedPosition;
+    internal HtmlSticky? Sticky { get; init; }
+    internal bool MovesWithSticky { get; init; }
     public Rect? VerticalCull { get; } = parent?.VerticalCull ?? (y == HtmlOverflow.Visible ? null : port);
     public double MaxX { get; private set; }
     public double MaxY { get; private set; }
@@ -119,7 +125,11 @@ public sealed partial class HtmlScrollFrame
     private readonly Rect _viewport;
 
     public HtmlScrollFrame(HtmlLayoutResult layout, Rect viewport, Point offset, Func<IElement, Point>? elementOffset = null)
+        : this(layout, viewport, offset, elementOffset, viewport) { }
+
+    internal HtmlScrollFrame(HtmlLayoutResult layout, Rect viewport, Point offset, Func<IElement, Point>? elementOffset, Rect stickyViewport)
     {
+        _stickyViewport = stickyViewport;
         _layout = layout;
         _viewport = viewport;
         _offset = offset;
@@ -127,6 +137,7 @@ public sealed partial class HtmlScrollFrame
         foreach (var region in layout.ScrollRegions)
         {
             var (translation, parentClip) = ContentSpace(region.Parent, region.Fixed);
+            if (region.Sticky is { } sticky) translation = Stick(sticky, translation, region.Parent);
             var port = region.Port.Offset(translation.X, translation.Y);
             var inner = port with
             {
@@ -135,7 +146,7 @@ public sealed partial class HtmlScrollFrame
             };
             var clip = Intersect(parentClip, inner, region.X != HtmlOverflow.Visible, region.Y != HtmlOverflow.Visible);
             var scroll = region.Clamp(elementOffset?.Invoke(region.Element) ?? default);
-            _regions[region.Index] = new(port, parentClip, clip, new(translation.X - scroll.X, translation.Y - scroll.Y));
+            _regions[region.Index] = new(port, inner, parentClip, clip, new(translation.X - scroll.X, translation.Y - scroll.Y));
         }
     }
 
@@ -148,6 +159,7 @@ public sealed partial class HtmlScrollFrame
     public (Rect Bounds, Rect Clip) Place(HtmlDrawItem item, Rect? bounds = null)
     {
         var (translate, clip) = ContentSpace(item.ScrollParent, item.Fixed);
+        if (item.Sticky is { } sticky) translate = Stick(sticky, translate, item.ScrollParent);
         return ((bounds ?? item.Bounds).Offset(translate.X, translate.Y), clip);
     }
 
@@ -184,7 +196,7 @@ public sealed partial class HtmlScrollFrame
         parent is { } region ? (_regions[region.Index].Translation, _regions[region.Index].Clip) :
         (fixedPosition ? default : new(-_offset.X, -_offset.Y), _viewport);
 
-    private readonly record struct RegionFrame(Rect Port, Rect ParentClip, Rect Clip, Point Translation);
+    private readonly record struct RegionFrame(Rect Port, Rect Inner, Rect ParentClip, Rect Clip, Point Translation);
 }
 
 public sealed class HtmlLayoutResult
@@ -232,8 +244,18 @@ public sealed class HtmlLayoutResult
     public IReadOnlyList<HtmlScrollRegion> ScrollRegions { get; }
     public IReadOnlyDictionary<IElement, HtmlScrollRegion> RegionsByElement { get; }
 
-    private static Rect CullBounds(HtmlDrawItem item) => item.ScrollParent?.VerticalCull ??
-        (item.Geometry?.Motion is null ? item.PaintBounds : new Rect(0, -double.MaxValue / 2, 1, double.MaxValue));
+    internal Size ViewportSize { get; init; }
+
+    private static Rect CullBounds(HtmlDrawItem item)
+    {
+        // A sticky subtree can outlive its normal-flow batch, including nested clips.
+        if (item.ScrollParent?.MovesWithSticky != true)
+        {
+            if (item.ScrollParent?.VerticalCull is { } clip) return clip;
+            if (item.Geometry?.Motion is null && item.Sticky is null) return item.PaintBounds;
+        }
+        return new(0, -double.MaxValue / 2, 1, double.MaxValue);
+    }
 
     // Keep paint order while skipping batches outside the viewport.
     public IEnumerable<HtmlDrawItem> GetVisibleItems(double top, double bottom, double scrollOffset = 0)
@@ -277,7 +299,7 @@ public sealed class HtmlLayoutResult
     public IElement? HitTest(double x, double y, double scrollOffset = 0)
     {
         var frame = new HtmlScrollFrame(this, new(-double.MaxValue / 2, -double.MaxValue / 2, double.MaxValue, double.MaxValue),
-            new(0, scrollOffset));
+            new(0, scrollOffset), null, new(0, 0, ViewportSize.Width, ViewportSize.Height));
         return frame.HitTest(new(x, y - scrollOffset))?.Element;
     }
 
@@ -321,6 +343,7 @@ public sealed partial class HtmlLayout
     private IDocument? _document;
     private long _version;
     private double _width, _height;
+    private HtmlViewportRange _viewportRange;
     private Func<string, HtmlTextStyle, Size>? _measure;
     private Func<IElement, string?>? _externalStyleSheet;
     private Func<IElement, Size?>? _imageSize;
@@ -330,20 +353,22 @@ public sealed partial class HtmlLayout
 
     public HtmlLayoutResult Get(IDocument document, long version, double width, Func<string, HtmlTextStyle, Size> measure,
         double viewportHeight = 0, Func<IElement, string?>? externalStyleSheet = null, Func<IElement, Size?>? imageSize = null,
-        IElement? focusedElement = null, IElement? hoveredElement = null, IElement? activeElement = null, bool dark = true)
+        IElement? focusedElement = null, IElement? hoveredElement = null, IElement? activeElement = null, bool dark = true,
+        HtmlViewportRange viewportRange = default)
     {
         ArgumentNullException.ThrowIfNull(document);
         ArgumentNullException.ThrowIfNull(measure);
         width = double.IsPositiveInfinity(width) ? 1_000_000 : Nonnegative(width);
         viewportHeight = Nonnegative(viewportHeight);
         if (_result is not null && ReferenceEquals(_document, document) && _version == version && _width == width &&
-            _height == viewportHeight && _measure == measure && _externalStyleSheet == externalStyleSheet && _imageSize == imageSize &&
+            _height == viewportHeight && _viewportRange == viewportRange && _measure == measure && _externalStyleSheet == externalStyleSheet && _imageSize == imageSize &&
             ReferenceEquals(_focused, focusedElement) && ReferenceEquals(_hovered, hoveredElement) && ReferenceEquals(_active, activeElement) && _dark == dark)
             return _result;
 
         if (_measure != measure || !ReferenceEquals(_document, document))
             _measurements.Clear();
         _measure = measure;
+        _styles.BeginEntries(ReferenceEquals(_document, document) ? _result?.UsedLayout : null);
         _result = null;
         if (!ReferenceEquals(_document, document) || _version != version || _externalStyleSheet != externalStyleSheet)
             _styles.Update(document, externalStyleSheet);
@@ -351,11 +376,12 @@ public sealed partial class HtmlLayout
         _version = version;
         _width = width;
         _height = viewportHeight;
+        _viewportRange = viewportRange;
         _externalStyleSheet = externalStyleSheet;
         _imageSize = imageSize;
         (_focused, _hovered, _active) = (focusedElement, hoveredElement, activeElement);
         _dark = dark;
-        _styles.BeginLayout(width, viewportHeight, focusedElement, hoveredElement, activeElement, dark);
+        _styles.BeginLayout(width, viewportHeight, focusedElement, hoveredElement, activeElement, dark, viewportRange);
         try
         {
             _result = new Builder(_styles, Measure, imageSize).Build(document, width, viewportHeight);
@@ -449,7 +475,7 @@ public sealed partial class HtmlLayout
                 result = result.OrderBy(item => item.RootStackLevel).ToList();
             }
             return new(Math.Max(width, extent.X), Math.Max(viewport.Y, extent.Y), [.. result], [.. regions],
-                ViewportOverflow(viewportX), ViewportOverflow(viewportY)) { UsedLayout = _used };
+                ViewportOverflow(viewportX), ViewportOverflow(viewportY)) { UsedLayout = _used, ViewportSize = new(width, viewportHeight) };
 
             static HtmlOverflow ViewportOverflow(HtmlOverflow overflow) => overflow switch
             {
@@ -527,7 +553,8 @@ public sealed partial class HtmlLayout
                 var clip = current.Region ?? current.Parent;
                 if (entry.Nested is { } nested)
                 {
-                    var child = Open(nested, current.X, current.Y, clip, current.Transform, current.Motion);
+                    var child = Open(nested, current.X, current.Y, clip, current.Transform, current.Motion,
+                        current.Region is null ? current.Sticky : null);
                     // Transforms can extend overflow but never shrink the original layout box.
                     if (nested.Transform != CssTransform.Identity && nested.Items.Count != 0)
                     {
@@ -551,6 +578,7 @@ public sealed partial class HtmlLayout
                     {
                         Bounds = moved, Fixed = fixedPosition, RootStackLevel = current.RootStackLevel,
                         ScrollParent = ownScrollBox ? current.Parent : clip,
+                        Sticky = ownScrollBox || current.Region is null ? current.Sticky : null,
                         Geometry = current.Transform == CssTransform.Identity && current.Motion is null ? null : new(current.Transform, layout, image, control, current.Motion),
                         ImageBounds = image is { } img ? HtmlDrawItem.Project(img, current.Transform) : null,
                         ControlBounds = control is { } ctrl ? HtmlDrawItem.Project(ctrl, current.Transform) : null
@@ -562,7 +590,8 @@ public sealed partial class HtmlLayout
             }
             return extent;
 
-            PaintFrame Open(Plane nested, double parentX, double parentY, HtmlScrollRegion? parent, CssTransform transform, HtmlMotion? motion = null)
+            PaintFrame Open(Plane nested, double parentX, double parentY, HtmlScrollRegion? parent, CssTransform transform,
+                HtmlMotion? motion = null, HtmlSticky? sticky = null)
             {
                 var x = parentX + nested.X;
                 var y = parentY + nested.Y;
@@ -574,6 +603,7 @@ public sealed partial class HtmlLayout
                     var combined = transform * nested.Transform.Around(x, y);
                     if (combined.IsFinite) transform = combined;
                 }
+                if (nested.Sticky is { } constraints) sticky = constraints.Project(nested, x, y, sticky);
                 HtmlScrollRegion? region = null;
                 if (nested.Scroll is { } scroll)
                 {
@@ -582,10 +612,13 @@ public sealed partial class HtmlLayout
                     var border = item.BorderWidth;
                     var port = new Rect(box.X + border, box.Y + border,
                         Math.Max(0, box.Width - 2 * border), Math.Max(0, box.Height - 2 * border));
-                    region = new(regions.Count, item.Element, HtmlDrawItem.Project(port, transform), scroll.X, scroll.Y, parent, fixedPosition);
+                    region = new(regions.Count, item.Element, HtmlDrawItem.Project(port, transform), scroll.X, scroll.Y, parent, fixedPosition)
+                    {
+                        Sticky = sticky, MovesWithSticky = sticky is not null || parent?.MovesWithSticky == true
+                    };
                     regions.Add(region);
                 }
-                return new(nested.PaintItems, x, y, parent, region, nested.Scroll ?? default, transform, motion);
+                return new(nested.PaintItems, x, y, parent, region, nested.Scroll ?? default, transform, motion, sticky);
             }
         }
 
@@ -624,7 +657,7 @@ public sealed partial class HtmlLayout
             if (style.Display == HtmlDisplay.Inline && replacement is null && style.Position == HtmlPosition.Static)
             {
                 SpanBox? span = null;
-                if (style.Background is not null || style.BackgroundImage is not null || style.BoxShadows is not null ||
+                if (style.Background is not null || style.BackgroundImage is not null || style.MaskImage is not null || style.BoxShadows is not null ||
                     style.Outline is { Style: not HtmlBorderStyle.None } || border > 0 || insets != default || margin.Left != 0 || margin.Right != 0)
                 {
                     flow.PlacePendingSpace(insets.Left, CanWrap(style.WhiteSpace));
@@ -695,7 +728,7 @@ public sealed partial class HtmlLayout
             var x = isolated ? 0 : flow.X + margin.Left;
             var y = isolated ? 0 : flow.Y + margin.Top;
             var position = style.Position == HtmlPosition.Static && !transforms ? flow.Position : new PositionContext(contentPlane);
-            var item = AddBox(contentPlane, element, style, border);
+            var item = AddBox(contentPlane, element, style, border, insets);
             if (style.HasBorder)
             {
                 var box = contentPlane.Items[item];
@@ -831,6 +864,18 @@ public sealed partial class HtmlLayout
                 content.Plane.Scroll = new(style.OverflowX, style.OverflowY,
                     content.X + content.MaxUsedWidth + frame.Insets.Right - frame.Border,
                     content.Y + frame.Insets.Bottom - frame.Border);
+            }
+            if (content.StickyBounds is { } container)
+            {
+                var scroll = content.Plane.Scroll is not null && frame.Isolated;
+                container.Bounds = new(content.X, content.Top,
+                    Math.Max(width - frame.Insets.Horizontal, scroll ? content.MaxUsedWidth : 0),
+                    Math.Max(outerHeight - frame.Insets.Vertical, scroll ? naturalHeight : 0));
+            }
+            if (style.Position == HtmlPosition.Sticky && (style.Top ?? style.Bottom ?? style.Left ?? style.Right) is not null)
+            {
+                var owner = flow.ItemOwner ?? flow;
+                content.Plane.Sticky = new(owner.StickyBounds ??= new(owner.Plane), style.Left, style.Top, style.Right, style.Bottom, font, _rootFont);
             }
             if (!ReferenceEquals(content.Position, flow.Position))
                 PlacePositioned(content.Position, new(frame.Box.X + frame.Border, frame.Box.Y + frame.Border,
@@ -1169,7 +1214,8 @@ public sealed partial class HtmlLayout
         private Rendered RenderItem(LayoutChild child, Flow content, double? width, double? height, double? referenceWidth = null)
         {
             var plane = new Plane();
-            var local = new Flow(this, plane, 0, 0, referenceWidth ?? content.Width, content.ExplicitHeight, child.Style, content.Position);
+            var local = new Flow(this, plane, 0, 0, referenceWidth ?? content.Width, content.ExplicitHeight, child.Style, content.Position)
+                { ItemOwner = content };
             if (child.Text is { } text)
             {
                 local = new Flow(this, plane, 0, 0, width ?? content.Width, null, child.Style, content.Position);
@@ -1543,14 +1589,17 @@ public sealed partial class HtmlLayout
             return new(outline, style.BoxShadows, _rootFont, outset);
         }
 
-        private int AddBox(Plane plane, IElement element, in HtmlStyle style, double border)
+        private int AddBox(Plane plane, IElement element, in HtmlStyle style, double border, Edges insets = default)
         {
             var index = plane.Items.Count;
             plane.Items.Add(new(new(default, element, style.Background, style.BorderColor ?? style.Text.Color, border, null, style.Text,
                 Opacity: style.Opacity, BorderRadius: style.BorderRadius is { Unit: CssUnit.Pixels } radius ? Math.Max(0, radius.Value) : 0)
             {
+                Fade = style.Fade,
                 Effects = Effects(style),
-                Backdrop = style.BackgroundImage is { } image ? new(image, style.BackgroundSize, style.BackgroundPosition, style.BackgroundRepeat) : null
+                Mask = style.MaskImage is { } mask ? new(mask, style.MaskComposite,
+                    new(insets.Top, insets.Right, insets.Bottom, insets.Left), _rootFont) : null,
+                Backdrop = style.BackgroundImage is { } image ? new(image, style.BackgroundSize, style.BackgroundPosition, style.BackgroundRepeat, _rootFont) : null
             }));
             return index;
         }
@@ -1564,7 +1613,7 @@ public sealed partial class HtmlLayout
         private readonly record struct PaintEntry(HtmlDrawItem Item, Plane? Nested = null, int ZIndex = 0);
         private readonly record struct ScrollPlane(HtmlOverflow X, HtmlOverflow Y, double IntrinsicRight, double IntrinsicBottom);
         private record struct PaintFrame(IReadOnlyList<PaintEntry> Items, double X, double Y, HtmlScrollRegion? Parent,
-            HtmlScrollRegion? Region, ScrollPlane Scroll, CssTransform Transform, HtmlMotion? Motion)
+            HtmlScrollRegion? Region, ScrollPlane Scroll, CssTransform Transform, HtmlMotion? Motion, HtmlSticky? Sticky)
         {
             internal int Next;
             internal int RootStackLevel;
@@ -1595,19 +1644,26 @@ public sealed partial class HtmlLayout
             internal double X;
             internal double Y;
             internal ScrollPlane? Scroll;
+            internal StickyPlane? Sticky;
+            private bool _stickyLayer;
             internal CssTransform Transform = CssTransform.Identity;
             internal CssTransform.Animation? Animation;
             private bool _sort;
             internal IReadOnlyList<PaintEntry> PaintItems => !_sort ? Items : Items[0].Nested is null
-                ? Items.Take(1).Concat(Items.Skip(1).OrderBy(entry => entry.ZIndex)).ToArray()
-                : Items.OrderBy(entry => entry.ZIndex).ToArray();
+                ? Items.Take(1).Concat(Items.Skip(1).OrderBy(PaintOrder)).ToArray()
+                : Items.OrderBy(PaintOrder).ToArray();
+
+            private static (int ZIndex, bool Sticky) PaintOrder(PaintEntry entry) => (entry.ZIndex, entry.Nested?._stickyLayer == true);
 
             internal void AddNested(Plane nested, int zIndex = 0)
             {
                 nested.Parent = this;
                 nested.StackLevel = zIndex;
+                // Paint sticky navigation above ordinary in-flow siblings even with z-index:auto.
+                nested._stickyLayer |= nested.Sticky is not null;
+                if (Items.Count == 0 && nested._stickyLayer) _stickyLayer = true;
                 Items.Add(new(default, nested, zIndex));
-                _sort |= zIndex != 0;
+                _sort |= zIndex != 0 || nested._stickyLayer;
             }
         }
 
@@ -1650,6 +1706,7 @@ public sealed partial class HtmlLayout
             private IElement? _textElement;
             private HtmlTextStyle _textStyle;
             private HtmlDrawItem.TextPaint? _decoration;
+            private CssFade? _textFade;
             private double _textStart;
             private double _textEnd;
             private double _textHeight;
@@ -1661,6 +1718,8 @@ public sealed partial class HtmlLayout
             public double Width { get; } = width;
             internal double? ExplicitHeight { get; } = explicitHeight;
             internal Plane Plane { get; } = plane;
+            internal Flow? ItemOwner;
+            internal StickyContainer? StickyBounds;
             internal PositionContext Position { get; } = position;
             internal double Y = y;
             internal double Cursor;
@@ -1816,6 +1875,7 @@ public sealed partial class HtmlLayout
                     FlushText();
                     _textElement = element;
                     _textStyle = tokenStyle.Text;
+                    _textFade = tokenStyle.Fade;
                     _decoration = !tokenStyle.Visible || tokenStyle.TextDecorationLine == "none" && tokenStyle.TextShadows is null
                         ? null : new(tokenStyle.TextDecorationLine, tokenStyle.DecorationStyle, tokenStyle.DecorationColor,
                             tokenStyle.TextShadows, tokenStyle.Opacity);
@@ -1841,7 +1901,7 @@ public sealed partial class HtmlLayout
                 var run = _text.ToString();
                 if (style.Ellipsis && style.OverflowX != HtmlOverflow.Visible && _textEnd > LineRight)
                     run = Ellipsize(run, LineRight - _textStart);
-                Plane.Items.Add(new(new HtmlDrawItem(bounds, element, null, default, 0, run, _textStyle) { TextDecoration = _decoration }));
+                Plane.Items.Add(new(new HtmlDrawItem(bounds, element, null, default, 0, run, _textStyle) { TextDecoration = _decoration, Fade = _textFade }));
                 _textElement = null;
                 _text.Clear();
             }
@@ -1928,7 +1988,7 @@ public sealed partial class HtmlLayout
             private void StartSpan(SpanBox span, double outerTop, double outerBottom)
             {
                 RecordLineItem(TextBaseline(span.Style, owner.LineHeight(span.Style, span.Style.Text.FontSize)));
-                span.Index = owner.AddBox(Plane, span.Element, span.Style, span.Border);
+                span.Index = owner.AddBox(Plane, span.Element, span.Style, span.Border, span.Insets);
                 span.Start = Cursor;
                 span.OuterTop = outerTop;
                 span.OuterBottom = outerBottom;

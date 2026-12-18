@@ -38,6 +38,7 @@ public sealed class JavaScriptSyntaxFeatureTests
 
     [Theory]
     [InlineData("class A{ get #x(){ return 1; } }")]
-    public void RejectsUnimplementedClassSyntax(string source) =>
-        Assert.Throws<JsSyntaxException>(() => new JsEngine().ParseScript(source));
+    [InlineData("class A{ static { this.ready = true; } }")]
+    public void ParsesPrivateAccessorsAndStaticInitializationBlocks(string source) =>
+        Assert.NotNull(new JsEngine().ParseScript(source));
 }

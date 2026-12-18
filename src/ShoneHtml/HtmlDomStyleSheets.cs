@@ -33,7 +33,7 @@ public sealed partial class HtmlPage
             styles.Update(Document, GetExternalStyle);
             _styleSourcesDirty = false;
         }
-        styles.BeginLayout(metrics.Width, metrics.Height, FocusedElement, null, null);
+        styles.BeginLayout(metrics.Width, metrics.Height, FocusedElement, null, null, viewportRange: metrics.ViewportRange);
         return styles;
     }
 }

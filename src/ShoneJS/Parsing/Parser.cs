@@ -632,6 +632,7 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
             List<ClassElement> elements = [];
             var constructorSeen = false;
             var privateNames = privateScope.Declared;
+            var privateDeclarations = new Dictionary<string, (bool IsStatic, HashSet<ObjectPropertyKind> Kinds)>(StringComparer.Ordinal);
             while (Current.Kind != TokenKind.RightBrace && Current.Kind != TokenKind.End)
             {
                 if (Match(TokenKind.Semicolon)) continue;
@@ -665,7 +666,19 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
                 {
                     var privateToken = Need(TokenKind.Identifier);
                     key = new PrivateNameExpr(privateToken.Text) { Span = privateToken.Span };
-                    if (!privateNames.Add(privateToken.Text)) throw Error($"Duplicate private name '#{privateToken.Text}'", privateToken);
+                    if (privateDeclarations.TryGetValue(privateToken.Text, out var previous))
+                    {
+                        var isAccessor = accessorKind is ObjectPropertyKind.Getter or ObjectPropertyKind.Setter;
+                        if (!isAccessor || previous.IsStatic != isStatic ||
+                            previous.Kinds.Any(kind => kind is not (ObjectPropertyKind.Getter or ObjectPropertyKind.Setter)) ||
+                            !previous.Kinds.Add(accessorKind))
+                            throw Error($"Duplicate private name '#{privateToken.Text}'", privateToken);
+                    }
+                    else
+                    {
+                        privateNames.Add(privateToken.Text);
+                        privateDeclarations.Add(privateToken.Text, (isStatic, [accessorKind]));
+                    }
                 }
                 else if (computed)
                 {
@@ -701,8 +714,6 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
                         ParameterDefaults = defaults, ParameterPatterns = _lastParameterPatterns.ToArray(), Name = methodName,
                         SourceText = SourceFrom(methodStart)
                     };
-                    if (isPrivate && accessorKind != ObjectPropertyKind.Data)
-                        throw Error("Private accessors are not supported", Current);
                     if (accessorKind == ObjectPropertyKind.Getter && parameters.Count != 0 ||
                         accessorKind == ObjectPropertyKind.Setter && parameters.Count != 1)
                         throw Error("Invalid class accessor parameter count", Current);

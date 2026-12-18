@@ -112,6 +112,34 @@ internal sealed partial class HtmlV8ScriptHost : IProjectedScriptRuntime
         return true;
     }
 
+    public JsValue CreateUint8Array(byte[] bytes)
+    {
+        var script = (ScriptObject)_bridge.InvokeMethod("bytes", bytes.Length);
+        if (bytes.Length != 0) ((IArrayBufferView)script).WriteBytes(bytes, 0, (ulong)bytes.Length, 0);
+        return Import(script);
+    }
+
+    public byte[]? ReadBuffer(JsValue source, int maximumLength)
+    {
+        if (source.Data is not JsObject obj || !_imports.TryGetValue(obj, out var script)) return null;
+        if (script is not IArrayBufferView && script is not IArrayBuffer) return null;
+        var size = script is IArrayBufferView view ? view.Size : ((IArrayBuffer)script).Size;
+        if (size > (ulong)maximumLength) throw new JsException(JsValue.From(new JsError("RangeError", "Byte input exceeds the configured limit")));
+        if (size == 0) return [];
+        var bytes = new byte[(int)size];
+        if (script is IArrayBufferView data) data.ReadBytes(0, size, bytes, 0);
+        else ((IArrayBuffer)script).ReadBytes(0, size, bytes, 0);
+        return bytes;
+    }
+
+    public int Uint8Length(JsValue destination) => Export(destination) is IArrayBufferView view &&
+        _bridge.InvokeMethod("isUint8", view) is true ? (int)Math.Min(int.MaxValue, view.Size) : throw new JsException(JsValue.From(new JsError("TypeError", "Destination must be a Uint8Array")));
+
+    public void WriteUint8(JsValue destination, ReadOnlySpan<byte> bytes)
+    {
+        if (!bytes.IsEmpty) ((IArrayBufferView)Export(destination)!).WriteBytes(bytes, 0, (ulong)bytes.Length, 0);
+    }
+
     public void ReadPixels(JsValue data, Span<byte> bytes)
     {
         if (Export(data) is IArrayBufferView view) view.ReadBytes(0, (ulong)bytes.Length, bytes, 0);
@@ -260,7 +288,7 @@ internal sealed partial class HtmlV8ScriptHost : IProjectedScriptRuntime
         args[1] = Export(receiver);
         for (var i = 0; i < arguments.Length; i++) args[i + 2] = Export(arguments[i]);
         try { return Import(_bridge.InvokeMethod("apply", args)); }
-        catch (ScriptEngineException error) { throw new JsException(Import(error.ScriptExceptionAsObject)); }
+        catch (ScriptEngineException error) { throw new JsException(Import(error.ScriptExceptionAsObject), error.Message); }
     }
 
     private sealed class ScriptRecord(HtmlV8ScriptHost runtime, ScriptObject source) : JsObject
@@ -294,7 +322,7 @@ internal static class BrowserScriptBindings
             const lookup = bindings.get.bind(bindings), track = bindings.set.bind(bindings);
             const define = Object.defineProperty, apply = Reflect.apply, create = Object.create;
             const setPrototype = Object.setPrototypeOf;
-            const NativePromise = Promise, Weak = WeakRef, Bytes = Uint8ClampedArray;
+            const NativePromise = Promise, Weak = WeakRef, Bytes = Uint8ClampedArray, Uint8 = Uint8Array;
             const errors = {TypeError, RangeError, SyntaxError, Error};
             function call(host, op, receiver, args) {
                 const result = dispatch(host, op, receiver, args);
@@ -308,6 +336,8 @@ internal static class BrowserScriptBindings
                     if (new ctor() !== element) throw new TypeError('Expected an HTMLElement subclass');
                 },
                 isClamped: value => value instanceof Bytes,
+                bytes: length => new Uint8(length),
+                isUint8: value => value instanceof Uint8,
                 window(host) { track(globalThis, host); return globalThis; },
                 prototype: name => globalThis[name].prototype,
                 remember(obj, host) { track(obj, host); return new Weak(obj); },
@@ -364,6 +394,7 @@ internal static class BrowserScriptBindings
                     }
                 },
                 installIterators() {
+                    define(URLSearchParams.prototype, Symbol.iterator, {value: URLSearchParams.prototype.entries, writable: true, configurable: true});
                     for (const proto of [NodeList.prototype, HTMLCollection.prototype, DOMTokenList.prototype])
                         define(proto, Symbol.iterator, {value: Array.prototype.values, writable: true, configurable: true});
                     for (const name of ['entries', 'keys', 'values'])
@@ -373,6 +404,7 @@ internal static class BrowserScriptBindings
                 object(host, prototype, live, tag) {
                     const obj = create(prototype ?? Object.prototype);
                     if (tag) define(obj, Symbol.toStringTag, {value: tag, configurable: true});
+                    if (tag === 'URLSearchParams Iterator') define(obj, Symbol.iterator, {value() { return this; }, configurable: true});
                     if (!live) return obj;
                     return new Proxy(obj, {
                         get: (o, k, receiver) => typeof k !== 'string' || ((tag === 'NodeList' || tag === 'HTMLCollection' || tag === 'DOMTokenList') && k in o)

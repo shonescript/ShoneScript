@@ -3,7 +3,6 @@ using AwAUI;
 using AwAUI.Graphics;
 using ShoneHtml.Layout;
 using UiRect = AwAUI.Rect;
-using UiPoint = AwAUI.Point;
 
 namespace ShoneHtml.AwAUI;
 
@@ -11,9 +10,28 @@ public sealed partial class HtmlAwAUILayoutSurface
 {
     private readonly Dictionary<string, HtmlBitmapCache> _backgrounds = new(StringComparer.Ordinal);
 
-    private void PaintBackground(DrawingContext dc, HtmlDrawItem.BackgroundPaint background, UiRect rect)
+    private void PaintBackground(DrawingContext dc, HtmlDrawItem item, HtmlDrawItem.BackgroundPaint background, UiRect rect)
     {
-        var image = background.Image;
+        if (background.Image.Length > 512_008) return;
+        var layers = HtmlStyles.CssTokens(background.Image, ",");
+        if (layers.Count > 16) return;
+        for (var i = layers.Count - 1; i >= 0; i--)
+        {
+            var parts = HtmlStyles.CssTokens(layers[i]);
+            var bounds = parts.Contains("padding-box") ? rect.Inflate(-(float)item.BorderWidth) : rect;
+            if (bounds.IsEmpty) continue;
+            foreach (var token in parts)
+            {
+                if (token.StartsWith("url(", StringComparison.OrdinalIgnoreCase)) PaintUrl(dc, token, background, bounds);
+                else if (Gradient(token, bounds, item, background.RootFont, false) is { } brush) dc.FillRect(bounds, brush);
+                else continue;
+                break;
+            }
+        }
+    }
+
+    private void PaintUrl(DrawingContext dc, string image, HtmlDrawItem.BackgroundPaint background, UiRect rect)
+    {
         if (image.StartsWith("url(", StringComparison.OrdinalIgnoreCase) && image.EndsWith(')'))
         {
             var url = image[4..^1].Trim().Trim('\'', '"');
@@ -81,35 +99,6 @@ public sealed partial class HtmlAwAUILayoutSurface
                 if (!repeatY) break;
                 if (x >= rect.Right || top + h == top) break;
             }
-            return;
-        }
-        var radial = image.StartsWith("radial-gradient(", StringComparison.OrdinalIgnoreCase);
-        if (!radial && !image.StartsWith("linear-gradient(", StringComparison.OrdinalIgnoreCase)) return;
-        if (!image.EndsWith(')') || image.Length > 4096) return;
-        var tokens = image[(image.IndexOf('(') + 1)..^1].Split(',', StringSplitOptions.TrimEntries);
-        var first = HtmlStyles.TryColor(tokens[0].Split(' ')[0], out _) ? 0 : 1;
-        if (tokens.Length - first < 2) return;
-        var stops = new GradientStop[tokens.Length - first];
-        for (var i = 0; i < stops.Length; i++)
-        {
-            var parts = tokens[first + i].Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length == 0 || !HtmlStyles.TryColor(parts[0], out var color)) return;
-            stops[i] = new(Dimension(parts.ElementAtOrDefault(1), 1, (float)i / (stops.Length - 1)), ToUiColor(color));
-        }
-        var center = new UiPoint(rect.X + rect.Width / 2, rect.Y + rect.Height / 2);
-        if (radial)
-        {
-            var radius = MathF.Sqrt(rect.Width * rect.Width + rect.Height * rect.Height) / 2;
-            dc.FillRect(rect, new RadialGradientBrush(center, radius, stops.AsSpan()));
-        }
-        else
-        {
-            var direction = tokens[0].ToLowerInvariant();
-            var horizontal = direction is "to right" or "to left";
-            var reverse = direction is "to left" or "to top";
-            var start = new UiPoint(rect.X, rect.Y);
-            var end = horizontal ? new UiPoint(rect.Right, rect.Y) : new UiPoint(rect.X, rect.Bottom);
-            dc.FillRect(rect, new LinearGradientBrush(reverse ? end : start, reverse ? start : end, stops.AsSpan()));
         }
     }
 

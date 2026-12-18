@@ -7,6 +7,7 @@ internal sealed partial class HtmlScriptHost
 {
     private static readonly string[] UrlParts = ["href", "origin", "protocol", "username", "password", "host", "hostname", "port", "pathname", "search", "hash"];
     private JsObject _paramsPrototype = null!;
+    private JsSymbol? _paramsIteratorSymbol;
 
     private void BindUrl()
     {
@@ -40,6 +41,13 @@ internal sealed partial class HtmlScriptHost
             foreach (var (name, value) in p.Pairs.ToArray()) callback.Call(Arg(a, 1), [JsValue.From(value), JsValue.From(name), e]);
             return JsValue.Undefined;
         });
+        foreach (var kind in new[] { "keys", "values", "entries" })
+            Method(_paramsPrototype, kind, 0, (e, _) => CreateParamsIterator(Params(e), kind));
+        if (_projected is null)
+        {
+            _paramsIteratorSymbol = (JsSymbol)((JsObject)_engine.GetGlobal("Symbol").Data!).Get("iterator").Data!;
+            _paramsPrototype.DefineOwnProperty(_paramsIteratorSymbol, _paramsPrototype.GetOwnProperty("entries")!);
+        }
         Constructor("URLSearchParams", 0, a => JsValue.From(CreateParams(Arg(a, 0))), _paramsPrototype);
 
         var prototype = NewObject();
@@ -66,6 +74,41 @@ internal sealed partial class HtmlScriptHost
             ? throw TypeError("URL.parse requires a URL argument") : ParseUrl(a) is { } address ? WrapUrl(address) : JsValue.Null);
 
         JsValue WrapUrl(Uri address) => JsValue.From(new UrlObject(address, _paramsPrototype) { Prototype = prototype });
+    }
+
+    private sealed class ParamsIterator : JsObject
+    {
+        public override string HostObjectTag => "URLSearchParams Iterator";
+    }
+
+    private JsValue CreateParamsIterator(UrlParams source, string kind)
+    {
+        var iterator = new ParamsIterator { Prototype = _engine.Prototype("Object") };
+        int index = 0;
+        Method(iterator, "next", 0, (_, _) =>
+        {
+            var result = NewObject();
+            bool done = index >= source.Pairs.Count;
+            var value = JsValue.Undefined;
+            if (!done)
+            {
+                var pair = source.Pairs[index++];
+                if (kind == "entries")
+                {
+                    var entry = NewArray();
+                    entry.Add(JsValue.From(pair.Name));
+                    entry.Add(JsValue.From(pair.Value));
+                    value = JsValue.From(entry);
+                }
+                else value = JsValue.From(kind == "keys" ? pair.Name : pair.Value);
+            }
+            result.Set("value", value);
+            result.Set("done", JsValue.From(done));
+            return JsValue.From(result);
+        });
+        if (_paramsIteratorSymbol is not null)
+            iterator.DefineOwnProperty(_paramsIteratorSymbol, PropertyDescriptor.Data(HostFunction((self, _) => self, 0)));
+        return JsValue.From(iterator);
     }
 
     private static Uri? ParseUrl(JsValue[] args)

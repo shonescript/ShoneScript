@@ -8,6 +8,14 @@ namespace ShoneJs.Tests;
 public class ProxyTests
 {
     [Theory]
+    [InlineData("let calls = ''; let target = function(x) { calls += 'target'; return x + 1; }; let proxy = new Proxy(target, {apply(t, receiver, args) { calls += receiver === null ? 'proxy' : 'wrong'; return Reflect.apply(t, receiver, args) * 2; }}); proxy.call(null, 3) === 8 && calls === 'proxytarget'")]
+    [InlineData("let target = function() {}; let proxy = new Proxy(target, {}); typeof proxy === 'function' && proxy instanceof Function")]
+    [InlineData("let proxy = new Proxy({}, {}); typeof proxy === 'object' && !(proxy instanceof Function)")]
+    [InlineData("let proxy = new Proxy({}, {}); let callThrows = false; try { proxy(); } catch(e) { callThrows = e.name === 'TypeError'; } let reflectThrows = false; try { Reflect.apply(proxy, null, []); } catch(e) { reflectThrows = e.name === 'TypeError'; } callThrows && reflectThrows")]
+    [InlineData("let target = function() { return 5; }; let proxy = Proxy.revocable(target, {}).proxy; typeof proxy === 'function' && new proxy() !== undefined && proxy() === 5")]
+    [InlineData("let target = function(x) { return this.n + x; }; let proxy = new Proxy(target, {apply(t, thisArg, args) { return Reflect.apply(t, thisArg, args) * 2; }}); let receiver = {n: 4}; proxy.call(receiver, 3) === 14 && proxy.apply(receiver, [2]) === 12 && proxy.bind(receiver, 1)() === 10")]
+    [InlineData("let target = function(x) { this.x = x; }; let proxy = new Proxy(target, {construct(t, args, newTarget) { return {value: args[0], same: newTarget === proxy}; }}); let result = new proxy(7); result.value === 7 && result.same")]
+    [InlineData("let target = function() {}; let proxy = new Proxy(target, {}); Object.getPrototypeOf(proxy) === Function.prototype && proxy.prototype === target.prototype")]
     [InlineData("typeof Proxy === 'function' && Proxy.name === 'Proxy' && Proxy.length === 2 && Proxy.prototype === undefined && Proxy.revocable.length === 2")]
     [InlineData("let t = {x: 1}; let p = new Proxy(t, {}); p.x = 3; p.y = 4; delete p.x; p !== t && typeof p === 'object' && t.y === 4 && !('x' in t) && Object.getPrototypeOf(p) === Object.prototype && Object.keys(p)[0] === 'y'")]
     [InlineData("let t = {x: 1}; let h = Object.create({get: function(target, key, receiver) { return this === h && target === t && key === 'x' && receiver === p; }}); let p = new Proxy(t, h); p.x && (h.get = null) === null && p.x === 1")]
@@ -33,7 +41,6 @@ public class ProxyTests
     [InlineData("Proxy({}, {})")]
     [InlineData("new Proxy({}, null)")]
     [InlineData("new Proxy(1, {})")]
-    [InlineData("new Proxy(function() {}, {})")]
     [InlineData("Proxy.revocable({}, undefined)")]
     [InlineData("let p = new Proxy({}, {get: 1}); p.x")]
     [InlineData("let p = new Proxy(Object.freeze({x: -0}), {get: function() { return 0; }}); p.x")]

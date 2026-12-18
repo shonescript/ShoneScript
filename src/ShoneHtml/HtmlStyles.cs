@@ -73,8 +73,10 @@ internal record struct HtmlStyle(HtmlTextStyle Text)
     internal double? AspectRatio;
     internal string? Transform, TransformOrigin;
     internal CssAnimation? Animation;
+    internal CssFade? Fade;
     internal string ObjectFit = "fill";
     internal string? BackgroundImage, BackgroundSize, BackgroundPosition, BackgroundRepeat;
+    internal string? MaskImage, MaskComposite;
     internal bool Ellipsis;
     internal HtmlVerticalAlign VerticalAlign;
     internal CssLength VerticalAlignOffset;
@@ -141,13 +143,16 @@ internal sealed partial class HtmlStyles
     private readonly Dictionary<IShadowRoot, HtmlStyles> _shadowStyles = new(ReferenceEqualityComparer.Instance);
     private double _width;
     private double _height;
+    private HtmlViewportRange _viewportRange;
     private IElement? _focused;
     private IElement? _hovered;
     private IElement? _active;
     private bool _dark;
 
-    internal void BeginLayout(double width, double height, IElement? focused, IElement? hovered, IElement? active, bool dark = true)
+    internal void BeginLayout(double width, double height, IElement? focused, IElement? hovered, IElement? active, bool dark = true,
+        HtmlViewportRange viewportRange = default)
     {
+        _viewportRange = viewportRange;
         _width = width;
         _height = height;
         _focused = focused;
@@ -162,6 +167,8 @@ internal sealed partial class HtmlStyles
         _matching.Clear();
         _matches.Clear();
         _selectorStack.Clear();
+        _priorBoxes = null;
+        _previousEntries = null;
         _mediaMatches.Clear();
         _focused = _hovered = _active = null;
     }
@@ -253,7 +260,7 @@ internal sealed partial class HtmlStyles
         if (_shadowStyles.Count != 0 && HtmlShadowDom.Scope(element) is { } root && _shadowStyles.TryGetValue(root, out var scoped))
         {
             // Match in the node's own tree, but inherit through the composed parent.
-            scoped.BeginLayout(_width, _height, _focused, _hovered, _active, _dark);
+            scoped.BeginLayout(_width, _height, _focused, _hovered, _active, _dark, _viewportRange);
             return scoped.Compute(element, parent, rootFont, values, forPaint, pseudo);
         }
         var parentStyle = parent;
@@ -275,13 +282,17 @@ internal sealed partial class HtmlStyles
         var inlineText = pseudo is null ? element.GetAttribute("style") : null;
         Declaration[] inline = string.IsNullOrEmpty(inlineText) ? [] : ReadDeclarations(StripComments(inlineText).AsSpan());
         Dictionary<string, string>? localVariables = null;
-        ApplyRules(false, true);
-        ApplyRules(true, true);
+        ApplyRules(false, CascadePhase.Variables);
+        ApplyRules(true, CascadePhase.Variables);
         if (localVariables is not null) style.Variables = ResolveVariables(localVariables, parentStyle.Variables);
         if (values is not null && style.Variables is not null)
             foreach (var pair in style.Variables) values[pair.Key] = pair.Value;
-        ApplyRules(false, false);
-        ApplyRules(true, false);
+        // Resolve color after var(), but before any currentColor-dependent paint
+        // (including nested color-mix), regardless of source order or importance.
+        ApplyRules(false, CascadePhase.Color);
+        ApplyRules(true, CascadePhase.Color);
+        ApplyRules(false, CascadePhase.Other);
+        ApplyRules(true, CascadePhase.Other);
         // Only unitless numbers are inherited as multipliers. Relative lengths compute
         // against the final font size here, irrespective of declaration order.
         var font = style.Text.FontSize;
@@ -300,6 +311,12 @@ internal sealed partial class HtmlStyles
         style.BorderSpacingX = ResolveFontUnits(style.BorderSpacingX);
         style.BorderSpacingY = ResolveFontUnits(style.BorderSpacingY);
         CssLength ResolveFontUnits(CssLength length) => length.Unit is CssUnit.Em or CssUnit.Rem ? new(length.Resolve(0, font, rootFont)) : length;
+        if (forPaint)
+        {
+            style.Fade = parentStyle.Fade;
+            if (pseudo is null && style.Display != HtmlDisplay.None && _matching.Exists(static r => r.Starting))
+                ApplyEntry(element, ref style, parentStyle, rootFont, inline);
+        }
         _matching.Clear();
         var (overflowX, overflowY) = (style.OverflowX, style.OverflowY);
         style.OverflowX = ComputeOverflow(overflowX, overflowY);
@@ -320,6 +337,7 @@ internal sealed partial class HtmlStyles
             style.BoxShadows = null;
             style.Outline = null;
             style.Background = null;
+            style.BackgroundImage = null;
             style.Text = style.Text with { Color = style.Text.Color with { A = 0 } };
         }
         if (style.HasBorder && (!style.Visible || style.Opacity < 1))
@@ -339,20 +357,24 @@ internal sealed partial class HtmlStyles
             foreach (var rule in rules)
             {
                 if (!rule.Media.All(MatchesMedia) || !Matches(rule, element)) continue;
+                if (rule.Starting && (!forPaint || pseudo is not null || rule.Pseudo is not null)) continue;
                 if (rule.Pseudo == pseudo) _matching.Add(rule);
                 else if (pseudo is null && rule.Pseudo == "before") style.HasBefore = true;
                 else if (pseudo is null && rule.Pseudo == "after") style.HasAfter = true;
             }
         }
 
-        void ApplyRules(bool important, bool variables)
+        void ApplyRules(bool important, CascadePhase phase)
         {
             foreach (var rule in _matching)
+            {
+                if (rule.Starting) continue;
                 foreach (var declaration in rule.Declarations)
-                    if (declaration.Important == important && declaration.IsVariable == variables)
+                    if (declaration.Important == important && declaration.Phase == phase)
                         ApplyDeclaration(declaration);
+            }
             foreach (var declaration in inline)
-                if (declaration.Important == important && declaration.IsVariable == variables)
+                if (declaration.Important == important && declaration.Phase == phase)
                     ApplyDeclaration(declaration);
         }
 
@@ -368,7 +390,7 @@ internal sealed partial class HtmlStyles
                 var expanded = ExpandVariables(declaration.Value, name => style.Variables?.GetValueOrDefault(name));
                 declaration = declaration with { Value = expanded ?? "unset" };
             }
-            var resolved = ResolveViewportUnits(declaration.Name, declaration.Value, _width, _height);
+            var resolved = ResolveViewportUnits(declaration.Name, declaration.Value, _width, _height, _viewportRange);
             if (values is not null) values[declaration.Name] = resolved;
             if (declaration.Name == "animation") style.Animation = ReadAnimation(resolved);
             if (declaration.Name == "transform" && declaration.Important) style.Animation = null;
@@ -739,7 +761,7 @@ internal sealed partial class HtmlStyles
 
     private void ReadSheet(string input, ref int order, string[] media) => ReadRules(StripComments(input), ref order, media, 0);
 
-    private void ReadRules(ReadOnlySpan<char> css, ref int order, string[] media, int depth)
+    private void ReadRules(ReadOnlySpan<char> css, ref int order, string[] media, int depth, bool starting = false)
     {
         if (depth > 32) return;
         while (!(css = css.TrimStart()).IsEmpty)
@@ -759,27 +781,20 @@ internal sealed partial class HtmlStyles
             if (closing < 0)
                 break;
             if (!isAtRule)
-            {
-                var declarations = ReadDeclarations(css[..closing]);
-                if (declarations.Length > 0)
-                {
-                    while (!selectors.IsEmpty)
-                    {
-                        var comma = FindDelimiter(selectors, ",");
-                        var text = comma < 0 ? selectors : selectors[..comma];
-                        selectors = comma < 0 ? [] : selectors[(comma + 1)..];
-                        if (!Rule.TryParse(text, declarations, media, order, out var rule)) continue;
-                        if (!_rules.TryGetValue(rule.Key, out var list)) _rules.Add(rule.Key, list = []);
-                        list.Add(rule);
-                    }
-                    order++;
-                }
-            }
+                ReadStyleBlock(selectors, css[..closing], ref order, media, depth, starting);
+            else if (selectors.TrimEnd().Equals("@starting-style", StringComparison.OrdinalIgnoreCase))
+                ReadRules(css[..closing], ref order, media, depth + 1, starting: true);
+            else if (selectors.StartsWith("@supports", StringComparison.OrdinalIgnoreCase) && selectors.Length > 9 &&
+                     (char.IsWhiteSpace(selectors[9]) || selectors[9] == '(') && SupportsCondition(selectors[9..].Trim().ToString()))
+                ReadRules(css[..closing], ref order, media, depth + 1, starting);
+            else if (selectors.StartsWith("@layer", StringComparison.OrdinalIgnoreCase) &&
+                     (selectors.Length == 6 || char.IsWhiteSpace(selectors[6])))
+                ReadRules(css[..closing], ref order, media, depth + 1, starting);
             else if (selectors.StartsWith("@keyframes", StringComparison.OrdinalIgnoreCase) && selectors.Length > 10 && char.IsWhiteSpace(selectors[10]))
                 ReadKeyframes(selectors[10..].Trim().ToString(), css[..closing], media);
             else if (selectors.StartsWith("@media", StringComparison.OrdinalIgnoreCase) && selectors.Length > 6 &&
                      (char.IsWhiteSpace(selectors[6]) || selectors[6] == '('))
-                ReadRules(css[..closing], ref order, [.. media, selectors[6..].Trim().ToString()], depth + 1);
+                ReadRules(css[..closing], ref order, [.. media, selectors[6..].Trim().ToString()], depth + 1, starting);
             css = css[(closing + 1)..];
         }
     }
@@ -834,6 +849,7 @@ internal sealed partial class HtmlStyles
         if (name is "pointer" or "any-pointer") return value is "fine";
         if (name is "prefers-color-scheme") return value is "light";
         if (name is "prefers-reduced-motion") return value is "no-preference";
+        if (value.Contains('v')) value = ResolveViewportUnits("width", value.ToString(), _width, _height, _viewportRange);
         if (!TryLength(value, false, out var length) || length.Unit == CssUnit.Percent) return false;
         var boundary = length.Resolve(0, HtmlTextStyle.Default.FontSize, HtmlTextStyle.Default.FontSize);
         return name switch
@@ -948,15 +964,17 @@ internal sealed partial class HtmlStyles
             "vertical-align" => ParseVerticalAlign(keyword) is not null || TryLength(keyword, true, out _),
             "transform" => keyword == "none" || CssTransform.IsValid(value),
             "transform-origin" => CssTransform.IsValidOrigin(value),
-            "position" => keyword is "static" or "relative" or "absolute" or "fixed",
+            "position" => keyword is "static" or "relative" or "absolute" or "fixed" or "sticky",
             "overflow" => TryOverflow(keyword, out _, out _),
             "overflow-x" or "overflow-y" => ParseOverflow(keyword) is not null || keyword is "inherit" or "initial" or "unset",
             "inset" => TryInsets(keyword, out _),
             "top" or "right" or "bottom" or "left" => TryOffset(keyword, out _),
             "width" or "height" => keyword == "auto" || TryLength(keyword, false, out _),
             "min-width" or "min-height" or "max-width" or "max-height" => TryLength(keyword, false, out _),
-            "color" or "border-color" => keyword == "currentcolor" || TryColor(keyword, out _),
-            "background-color" => TryColor(keyword, out _),
+            "color" or "background" or "background-color" or "border-color" or "border-top-color" or "border-right-color" or
+                "border-bottom-color" or "border-left-color" or "outline-color" or "text-decoration-color" => HtmlCssSupport.SupportsColor(name, keyword),
+            "border" or "border-top" or "border-right" or "border-bottom" or "border-left" or "outline" =>
+                TryBorder(keyword, HtmlTextStyle.Default.Color, out _, out _, out _, out _),
             "opacity" => TryNumber(keyword, out var opacity) && opacity is >= 0 and <= 1,
             "visibility" => keyword is "visible" or "hidden" or "collapse" or "inherit" or "initial" or "unset",
             "border-radius" => TryLength(keyword, false, out _),
@@ -1184,7 +1202,7 @@ internal sealed partial class HtmlStyles
                 };
                 break;
             case "color":
-                if (TryColor(value, out var color) || inherit || initial || keyword is "currentcolor" or "unset")
+                if (TryColor(value, out var color, parent.Text.Color) || inherit || initial || keyword is "currentcolor" or "unset")
                     style.Text = style.Text with { Color = initial ? HtmlTextStyle.Default.Color : inherit || keyword is "currentcolor" or "unset" ? parent.Text.Color : color };
                 break;
             case "font-family":
@@ -1239,6 +1257,15 @@ internal sealed partial class HtmlStyles
                 else if (TryNumber(value, out var multiplier) && multiplier >= 0)
                     (style.LineHeight, style.UnitlessLineHeight) = (new CssLength(multiplier, CssUnit.Em), true);
                 break;
+            case "mask": case "-webkit-mask":
+                style.MaskComposite = inherit ? parent.MaskComposite : null;
+                goto case "mask-image";
+            case "-webkit-mask-image": case "mask-image":
+                style.MaskImage = inherit ? parent.MaskImage : keyword.Contains("-gradient(") ? value : null;
+                break;
+            case "mask-composite": case "-webkit-mask-composite":
+                style.MaskComposite = inherit ? parent.MaskComposite : keyword;
+                break;
             case "background-image":
                 style.BackgroundImage = inherit ? parent.BackgroundImage : keyword is "none" or "initial" or "unset" ? null : value;
                 break;
@@ -1248,12 +1275,22 @@ internal sealed partial class HtmlStyles
             case "background": case "background-color":
                 if (declaration.Name == "background")
                 {
-                    style.BackgroundImage = inherit ? parent.BackgroundImage : keyword.StartsWith("url(") || keyword.Contains("-gradient(") ? value : null;
-                    style.BackgroundSize = style.BackgroundPosition = style.BackgroundRepeat = null;
+                    style.BackgroundImage = inherit ? parent.BackgroundImage : keyword.Contains("url(") || keyword.Contains("-gradient(") ? value : null;
+                    style.BackgroundSize = inherit ? parent.BackgroundSize : null;
+                    style.BackgroundPosition = inherit ? parent.BackgroundPosition : null;
+                    style.BackgroundRepeat = inherit ? parent.BackgroundRepeat : null;
+                    if (!inherit && style.BackgroundImage is not null)
+                    {
+                        // The final layer can carry a solid fallback below all the images.
+                        style.Background = null;
+                        foreach (var token in CssTokens(CssTokens(value, ",")[^1]))
+                            if (TryColor(token, out var underlay, style.Text.Color)) style.Background = underlay;
+                        break;
+                    }
                 }
                 if (inherit) style.Background = parent.Background;
                 else if (keyword is "none" or "initial" or "unset") style.Background = null;
-                else if (TryColor(value, out var background)) style.Background = background;
+                else if (TryColor(value, out var background, style.Text.Color)) style.Background = background;
                 break;
             case "opacity":
                 if (inherit) style.Opacity = parent.Opacity;
@@ -1272,7 +1309,7 @@ internal sealed partial class HtmlStyles
             case "box-shadow":
                 if (inherit) style.BoxShadows = parent.BoxShadows;
                 else if (keyword is "initial" or "unset" or "none") style.BoxShadows = null;
-                else if (ParseShadows(keyword, text: false) is { } shadows) style.BoxShadows = shadows;
+                else if (ParseShadows(keyword, style.Text.Color, text: false) is { } shadows) style.BoxShadows = shadows;
                 break;
             case "outline": case "outline-width": case "outline-color": case "outline-style": case "outline-offset":
                 ApplyOutline(ref style, declaration.Name, keyword, parent.Outline);
@@ -1284,7 +1321,7 @@ internal sealed partial class HtmlStyles
             case "border": case "border-top": case "border-right": case "border-bottom": case "border-left":
                 var side = declaration.Name.Length == 6 ? default : declaration.Name.AsSpan(7);
                 if (keyword is "initial" or "unset") SetBorder(ref style, side, new(3), HtmlBorderStyle.None, null);
-                else if (TryBorder(value, out var borderWidth, out _, out var borderColor, out var borderKind))
+                else if (TryBorder(value, style.Text.Color, out var borderWidth, out _, out var borderColor, out var borderKind))
                     SetBorder(ref style, side, borderWidth, borderKind, borderColor);
                 break;
             case "border-width": case "border-style": case "border-color":
@@ -1390,7 +1427,7 @@ internal sealed partial class HtmlStyles
             case "text-shadow":
                 if (inherit || keyword == "unset") style.TextShadows = parent.TextShadows;
                 else if (keyword is "initial" or "none") style.TextShadows = null;
-                else if (ParseShadows(keyword, text: true) is { } textShadows) style.TextShadows = textShadows;
+                else if (ParseShadows(keyword, style.Text.Color, text: true) is { } textShadows) style.TextShadows = textShadows;
                 break;
             case "text-decoration-line": case "text-decoration": case "text-decoration-style": case "text-decoration-color":
                 ApplyTextDecoration(ref style, declaration.Name, keyword, parent);
@@ -1603,6 +1640,12 @@ internal sealed partial class HtmlStyles
             rest = end < 0 ? [] : rest[end..].TrimStart();
         }
         if (count == 0) return;
+        if (name is "color" && count == 1)
+        {
+            if (value is "initial" or "unset" or "currentcolor") style.BorderColors = style.BorderColors.Set(side, null);
+            else if (TryColor(value, out var ink, style.Text.Color)) style.BorderColors = style.BorderColors.Set(side, ink);
+            return;
+        }
         var widths = style.SpecifiedBorderWidths;
         var styles = style.BorderStyles;
         var colors = style.BorderColors;
@@ -1614,7 +1657,7 @@ internal sealed partial class HtmlStyles
             if (name is "width" && TryBorderWidth(reset ? "medium" : token, out var width)) widths = SetEdge(widths, target, width);
             else if (name is "style" && TryBorderStyleKind(reset ? "none" : token, out var kind)) styles = styles.Set(target, kind);
             else if (name is "color" && (reset || token == "currentcolor")) colors = colors.Set(target, null);
-            else if (name is "color" && TryColor(token, out var color)) colors = colors.Set(target, color);
+            else if (name is "color" && TryColor(token, out var color, style.Text.Color)) colors = colors.Set(target, color);
             else return;
         }
         (style.SpecifiedBorderWidths, style.BorderStyles, style.BorderColors) = (widths, styles, colors);
@@ -1814,7 +1857,7 @@ internal sealed partial class HtmlStyles
 
     // Resolve dimension tokens after var() expansion, not when caching the stylesheet.
     // Percentages and font-relative terms in calc() still use their usual layout bases.
-    private static string ResolveViewportUnits(string name, string value, double width, double height)
+    private static string ResolveViewportUnits(string name, string value, double width, double height, HtmlViewportRange limits = default)
     {
         if (!value.AsSpan().ContainsAny('v', 'V') || name is not (
             "width" or "height" or "min-width" or "max-width" or "min-height" or "max-height" or
@@ -1833,15 +1876,18 @@ internal sealed partial class HtmlStyles
             var token = value.AsSpan(range);
             var unit = token.LastIndexOfAny('v', 'V');
             if (unit <= 0) continue;
-            // A single host viewport serves small, large and dynamic viewport units.
             var number = token[..unit];
-            if (number[^1] is 's' or 'S' or 'l' or 'L' or 'd' or 'D') number = number[..^1];
+            var prefix = char.ToLowerInvariant(number[^1]);
+            if (prefix is 's' or 'l' or 'd') number = number[..^1];
             if (!TryNumber(number, out var magnitude)) continue;
+            // Unprefixed units use the large viewport. Dynamic units always follow the live dimensions.
+            var w = Axis(width, limits.SmallWidth, limits.LargeWidth, prefix);
+            var h = Axis(height, limits.SmallHeight, limits.LargeHeight, prefix);
             var suffix = token[unit..];
-            var basis = suffix.Equals("vw", StringComparison.OrdinalIgnoreCase) || suffix.Equals("vi", StringComparison.OrdinalIgnoreCase) ? width :
-                suffix.Equals("vh", StringComparison.OrdinalIgnoreCase) || suffix.Equals("vb", StringComparison.OrdinalIgnoreCase) ? height :
-                suffix.Equals("vmin", StringComparison.OrdinalIgnoreCase) ? Math.Min(width, height) :
-                suffix.Equals("vmax", StringComparison.OrdinalIgnoreCase) ? Math.Max(width, height) : -1;
+            var basis = suffix.Equals("vw", StringComparison.OrdinalIgnoreCase) || suffix.Equals("vi", StringComparison.OrdinalIgnoreCase) ? w :
+                suffix.Equals("vh", StringComparison.OrdinalIgnoreCase) || suffix.Equals("vb", StringComparison.OrdinalIgnoreCase) ? h :
+                suffix.Equals("vmin", StringComparison.OrdinalIgnoreCase) ? Math.Min(w, h) :
+                suffix.Equals("vmax", StringComparison.OrdinalIgnoreCase) ? Math.Max(w, h) : -1;
             if (basis < 0) continue;
             result ??= new(value.Length);
             result.Append(value, start, range.Start.Value - start)
@@ -1849,23 +1895,39 @@ internal sealed partial class HtmlStyles
             start = range.End.Value;
         }
         return result?.Append(value.AsSpan(start)).ToString() ?? value;
+
+        static double Axis(double current, double? small, double? large, char prefix) => prefix switch
+        {
+            'd' => current,
+            's' => small is >= 0 and < double.PositiveInfinity ? small.Value : current,
+            _ => large is >= 0 and < double.PositiveInfinity ? large.Value : current
+        };
     }
 
-    private static bool TryLength(ReadOnlySpan<char> value, bool negative, out CssLength length)
+    internal static bool TryLength(ReadOnlySpan<char> value, bool negative, out CssLength length)
     {
         length = default;
         if (value.IsEmpty)
             return false;
         // Keep the percentage relative to the eventual containing block, not the viewport.
-        if (value.StartsWith("min(", StringComparison.OrdinalIgnoreCase) && value[^1] == ')')
+        var min = value.StartsWith("min(", StringComparison.OrdinalIgnoreCase);
+        var clamp = value.StartsWith("clamp(", StringComparison.OrdinalIgnoreCase);
+        if ((min || clamp || value.StartsWith("max(", StringComparison.OrdinalIgnoreCase)) && value[^1] == ')')
         {
-            var args = value[4..^1];
+            var args = value[(clamp ? 6 : 4)..^1];
             var comma = args.IndexOf(',');
-            if (comma < 0 || args.Contains('(') || !TryLength(args[..comma].Trim(), false, out var a) ||
-                !TryLength(args[(comma + 1)..].Trim(), false, out var b)) return false;
-            if (b.Unit == CssUnit.Percent) (a, b) = (b, a);
-            if (a.Unit != CssUnit.Percent || b.Unit != CssUnit.Pixels) return false;
-            length = new(a.Value, CssUnit.MinPercentPixels, (float)b.Value);
+            if (comma < 0 || args.Contains('(') || !TryLength(args[..comma].Trim(), true, out var a)) return false;
+            args = args[(comma + 1)..];
+            var second = clamp ? args.IndexOf(',') : args.Length;
+            if (second < 0 || !TryLength(args[..second].Trim(), true, out var b)) return false;
+            if (min && b.Unit == CssUnit.Percent) (a, b) = (b, a);
+            if (min && a.Unit == CssUnit.Percent && b.Unit == CssUnit.Pixels)
+                length = new(a.Value, CssUnit.MinPercentPixels, (float)b.Value);
+            else if (a.Unit != CssUnit.Pixels || b.Unit != CssUnit.Pixels) return false;
+            else if (!clamp) length = new(min ? Math.Min(a.Value, b.Value) : Math.Max(a.Value, b.Value));
+            else if (TryLength(args[(second + 1)..].Trim(), true, out var c) && c.Unit == CssUnit.Pixels)
+                length = new(Math.Max(a.Value, Math.Min(b.Value, c.Value)));
+            else return false;
             return true;
         }
         if (value.StartsWith("calc(", StringComparison.OrdinalIgnoreCase) && value[^1] == ')')
@@ -1983,7 +2045,7 @@ internal sealed partial class HtmlStyles
         return kind != HtmlBorderStyle.None || value is "none" or "hidden";
     }
 
-    private static bool TryBorder(string value, out CssLength width, out bool visible, out Color? color, out HtmlBorderStyle kind)
+    private static bool TryBorder(string value, Color current, out CssLength width, out bool visible, out Color? color, out HtmlBorderStyle kind)
     {
         width = new(3);
         visible = false;
@@ -2006,14 +2068,15 @@ internal sealed partial class HtmlStyles
                 TryBorderStyleKind(token.ToString().ToLowerInvariant(), out kind);
             }
             else if (!hasColor && token.Equals("currentcolor", StringComparison.OrdinalIgnoreCase)) hasColor = true;
-            else if (!hasColor && TryColor(token, out var parsedColor)) { color = parsedColor; hasColor = true; }
+            else if (!hasColor && TryColor(token, out var parsedColor, current)) { color = parsedColor; hasColor = true; }
             else return false;
         }
         return hasStyle || hasWidth || hasColor;
     }
 
-    internal static bool TryColor(ReadOnlySpan<char> value, out Color color)
+    internal static bool TryColor(ReadOnlySpan<char> value, out Color color, Color? current = null)
     {
+        value = value.Trim();
         color = default;
         if (value.IsEmpty)
             return false;
@@ -2037,29 +2100,7 @@ internal sealed partial class HtmlStyles
         }
         if (value.Equals("transparent", StringComparison.OrdinalIgnoreCase))
             return true;
-        if (value[^1] == ')' && (value.StartsWith("rgb(", StringComparison.OrdinalIgnoreCase) || value.StartsWith("rgba(", StringComparison.OrdinalIgnoreCase)))
-        {
-            var parts = value[(value.IndexOf('(') + 1)..^1].ToString().Split([',', '/', ' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length is not (3 or 4)) return false;
-            Span<byte> channels = [0, 0, 0, 255];
-            for (var i = 0; i < parts.Length; i++)
-            {
-                var text = parts[i].AsSpan();
-                var percent = text[^1] == '%';
-                if (!TryNumber(percent ? text[..^1] : text, out var amount)) return false;
-                if (percent) amount = amount / 100 * 255;
-                else if (i == 3) amount *= 255;
-                channels[i] = (byte)Math.Round(Math.Clamp(amount, 0, 255));
-            }
-            color = Color.FromArgb(channels[3], channels[0], channels[1], channels[2]);
-            return true;
-        }
-        if (value.Length > 512 || !AwAUI.Css.Values.CssColorParser.TryParse(value.ToString(), out var parsed) || parsed.DependsOnCurrentColor)
-            return false;
-        var srgb = parsed.Value;
-        static byte Channel(float value) => (byte)MathF.Round(Math.Clamp(value, 0, 1) * 255);
-        color = Color.FromArgb(Channel(srgb.A), Channel(srgb.R), Channel(srgb.G), Channel(srgb.B));
-        return true;
+        return Color.TryCssColor(value, current, out color);
     }
 
     private static int EndAttribute(ReadOnlySpan<char> text)
@@ -2132,13 +2173,17 @@ internal sealed partial class HtmlStyles
         }
     }
 
+    private enum CascadePhase { Variables, Color, Other }
+
     private readonly record struct Declaration(string Name, string Value, bool Important)
     {
-        internal bool IsVariable => Name.Length > 2 && Name.StartsWith("--", StringComparison.Ordinal);
+        internal CascadePhase Phase { get; } = Name.Length > 2 && Name.StartsWith("--", StringComparison.Ordinal)
+            ? CascadePhase.Variables : Name == "color" ? CascadePhase.Color : CascadePhase.Other;
+        internal bool IsVariable => Phase == CascadePhase.Variables;
     }
 
     private sealed record Rule(Compound[] Parts, char[] Combinators, int IdCount, int ClassCount, int TagCount,
-        int Order, Declaration[] Declarations, string[] Media, string? Pseudo)
+        int Order, Declaration[] Declarations, string[] Media, string? Pseudo, bool Starting = false)
     {
         internal string Key => Parts[^1].Key;
 
@@ -2150,7 +2195,7 @@ internal sealed partial class HtmlStyles
             return compare == 0 ? x.Order.CompareTo(y.Order) : compare;
         }
 
-        internal static bool TryParse(ReadOnlySpan<char> selector, Declaration[] declarations, string[] media, int order, out Rule rule)
+        internal static bool TryParse(ReadOnlySpan<char> selector, Declaration[] declarations, string[] media, int order, out Rule rule, bool starting = false)
         {
             rule = null!;
             List<Compound> parts = [];
@@ -2186,7 +2231,7 @@ internal sealed partial class HtmlStyles
                 combinators.Add(relation);
             }
             if (parts.Count == 0) return false;
-            rule = new([.. parts], [.. combinators], ids, classes, tags, order, declarations, media, pseudo);
+            rule = new([.. parts], [.. combinators], ids, classes, tags, order, declarations, media, pseudo, starting);
             return true;
         }
     }
@@ -2261,10 +2306,15 @@ internal sealed partial class HtmlStyles
         internal static string? ReadName(ref ReadOnlySpan<char> text)
         {
             var length = 0;
-            while (length < text.Length && (char.IsAsciiLetterOrDigit(text[length]) || text[length] is '_' or '-' || text[length] >= 128))
-                length++;
+            while (length < text.Length)
+            {
+                var c = text[length];
+                if (char.IsAsciiLetterOrDigit(c) || c is '_' or '-' || c >= 128) length++;
+                else if (c == '\\' && length + 1 < text.Length && text[length + 1] is not ('\n' or '\r' or '\f')) length += 2;
+                else break;
+            }
             if (length == 0) return null;
-            var name = text[..length].ToString();
+            var name = DecodeCssString(text[..length].ToString());
             text = text[length..];
             return name;
         }

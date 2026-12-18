@@ -23,7 +23,7 @@ public sealed partial class HtmlAwAUILayoutSurface
             try
             {
                 dc.ClipRoundRect(new RoundRect(rect, radius));
-                PaintBackground(dc, backdrop, rect);
+                PaintBackground(dc, item, backdrop, rect);
             }
             finally { dc.Restore(); }
         }

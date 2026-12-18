@@ -11,6 +11,16 @@ internal static class HtmlCssSupport
         Interlocked.CompareExchange(ref _provider, provider, null);
     }
 
+    internal static bool SupportsColor(string property, string value)
+    {
+        // A feature query has no element; supply a concrete currentColor so
+        // deferred color-mix expressions follow the same path as painting.
+        static bool Valid(string token) => HtmlStyles.TryColor(token, out _, HtmlTextStyle.Default.Color);
+        if (property != "border-color") return Valid(value);
+        var sides = HtmlStyles.CssTokens(value);
+        return sides.Count is >= 1 and <= 4 && sides.All(Valid);
+    }
+
     internal static bool? TrySupports(string subject, string? value)
     {
         try

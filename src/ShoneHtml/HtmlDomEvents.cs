@@ -13,7 +13,7 @@ internal sealed partial class HtmlScriptHost
     private void BindEvent()
     {
         BindListeners(_eventTargetPrototype);
-        Constructor("EventTarget", 0, _ => JsValue.From(new StandaloneEventTarget { Prototype = _eventTargetPrototype }), _eventTargetPrototype);
+        Constructor("EventTarget", 0, _ => JsValue.From(NewEventTarget()), _eventTargetPrototype);
         var eventHandlerNames = new[] { "click", "dblclick", "change", "input", "beforeinput", "submit", "reset", "load", "error", "focus", "blur", "focusin", "focusout", "keydown", "keyup", "mousedown", "mouseup", "mousemove", "mouseover", "mouseout", "mouseenter", "mouseleave", "pointerdown", "pointerup" };
         foreach (var type in eventHandlerNames)
             _elementPrototype.DefineOwnProperty("on" + type, PropertyDescriptor.Data(JsValue.Null, writable: true, configurable: true));

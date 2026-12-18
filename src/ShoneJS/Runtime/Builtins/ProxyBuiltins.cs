@@ -7,18 +7,18 @@ namespace ShoneJs.Runtime.Builtins;
 
 public static class ProxyBuiltins
 {
-    public static void Install(Action<string, JsValue> setGlobal, JsObject objectPrototype)
+    public static void Install(Action<string, JsValue> setGlobal, JsObject objectPrototype, JsObject? arrayPrototype = null)
     {
         var constructor = new JsFunction(_ => throw JsException.TypeError("Proxy must be constructed with new"), 2)
         {
             Prototype = objectPrototype,
-            NativeConstruct = args => JsValue.From(Create(args, objectPrototype))
+            NativeConstruct = args => JsValue.From(Create(args, objectPrototype, arrayPrototype))
         };
         constructor.DefineOwnProperty("name", PropertyDescriptor.Data(JsValue.From("Proxy"), configurable: true));
 
         var revocable = new JsFunction(args =>
         {
-            var proxy = Create(args, objectPrototype);
+            var proxy = Create(args, objectPrototype, arrayPrototype);
             ProxyObject? revocableProxy = proxy;
             var revoke = new JsFunction(_ =>
             {
@@ -47,13 +47,11 @@ public static class ProxyBuiltins
         return value is JsArray;
     }
 
-    private static ProxyObject Create(JsValue[] args, JsObject objectPrototype)
+    private static ProxyObject Create(JsValue[] args, JsObject objectPrototype, JsObject? arrayPrototype)
     {
         if (args.Length < 2 || args[0].Data is not JsObject target || args[1].Data is not JsObject handler)
             throw JsException.TypeError("Proxy target and handler must be objects");
-        if (target is JsFunction)
-            throw JsException.TypeError("Callable Proxy targets are unsupported");
-        return new ProxyObject(target, handler, objectPrototype);
+        return new ProxyObject(target, handler, objectPrototype, arrayPrototype);
     }
 
     private static JsValue PrototypeValue(JsObject? prototype) => prototype is null ? JsValue.Null : JsValue.From(prototype);
@@ -79,12 +77,66 @@ public static class ProxyBuiltins
         return JsValue.From(result);
     }
 
-    private sealed class ProxyObject(JsObject target, JsObject handler, JsObject objectPrototype) : JsObject
+    private sealed class ProxyObject : JsFunction
     {
-        private JsObject? _target = target;
-        private JsObject? _handler = handler;
+        private JsObject? _target;
+        private JsObject? _handler;
+        private readonly JsObject _objectPrototype;
+        private readonly JsObject? _arrayPrototype;
+
+        internal ProxyObject(JsObject target, JsObject handler, JsObject objectPrototype, JsObject? arrayPrototype)
+            : base(static (_, _) => throw JsException.TypeError("Cannot call an uninitialized Proxy"), 0, defineLength: false)
+        {
+            IsCallableTarget = target is JsFunction { IsCallable: true };
+            IsConstructorTarget = target is JsFunction { IsConstructor: true };
+            _target = target;
+            _handler = handler;
+            _objectPrototype = objectPrototype;
+            _arrayPrototype = arrayPrototype;
+        }
+
+        private bool IsCallableTarget { get; }
+        private bool IsConstructorTarget { get; }
+        internal override bool IsCallable => IsCallableTarget;
+        internal override bool IsConstructor => IsConstructorTarget;
 
         internal override bool HasOrdinaryPrototypeLookup => false;
+
+        private JsArray CreateArgumentArray(JsValue[] args)
+        {
+            var result = new JsArray { Prototype = _arrayPrototype };
+            foreach (var arg in args) result.Add(arg);
+            return result;
+        }
+
+        public override JsValue Call(JsValue receiver, JsValue[] args)
+        {
+            if (!IsCallableTarget) throw JsException.TypeError("Proxy target is not callable");
+            var (target, handler, trap) = GetTrap("apply");
+            if (trap is null)
+                return ((JsFunction)target).Call(receiver, args);
+            return trap.Call(handler, [JsValue.From(target), receiver, JsValue.From(CreateArgumentArray(args))]);
+        }
+
+        internal override JsValue Construct(JsValue[] args, JsFunction? newTarget = null)
+        {
+            var target = _target ?? throw JsException.TypeError("Cannot perform 'construct' on a revoked Proxy");
+            if (target is not JsFunction function || !function.IsConstructor)
+                throw JsException.TypeError("Value is not a constructor");
+            newTarget ??= this;
+            if (!newTarget.IsConstructor)
+                throw JsException.TypeError("Value is not a constructor");
+            var handler = _handler ?? throw JsException.TypeError("Cannot perform 'construct' on a revoked Proxy");
+            var trapValue = handler.Get("construct");
+            if (AbstractOperations.IsNullish(trapValue))
+                return function.Construct(args, newTarget);
+            if (trapValue.Data is not JsFunction trap)
+                throw JsException.TypeError("Proxy trap 'construct' must be callable");
+            var result = trap.Call(JsValue.From(handler), [JsValue.From(target), JsValue.From(CreateArgumentArray(args)), JsValue.From(newTarget)]);
+            if (result.Data is not JsObject)
+                throw JsException.TypeError("Proxy 'construct' trap must return an object");
+            return result;
+        }
 
         public JsObject GetTarget() => _target ?? throw JsException.TypeError("Cannot inspect a revoked Proxy");
 
@@ -138,7 +190,7 @@ public static class ProxyBuiltins
             var (target, handler, trap) = GetTrap("defineProperty");
             if (trap is null) return target.DefineOwnProperty(key, descriptor);
             descriptor.Validate();
-            if (!trap.Call(handler, [JsValue.From(target), KeyValue(key), FromDescriptor(descriptor, objectPrototype)]).ToBoolean()) return false;
+            if (!trap.Call(handler, [JsValue.From(target), KeyValue(key), FromDescriptor(descriptor, _objectPrototype)]).ToBoolean()) return false;
             var current = target.GetOwnProperty(key);
             if (current is null ? !target.IsExtensible : !descriptor.IsCompatibleWith(current))
                 throw JsException.TypeError("Proxy trap 'defineProperty' reported success for an incompatible descriptor");
@@ -278,7 +330,7 @@ public static class ProxyBuiltins
             if (trap is null)
                 return target.DefineOwnProperty(key, descriptor);
             descriptor.Validate();
-            if (!trap.Call(handler, [JsValue.From(target), JsValue.From(key), FromDescriptor(descriptor, objectPrototype)]).ToBoolean())
+            if (!trap.Call(handler, [JsValue.From(target), JsValue.From(key), FromDescriptor(descriptor, _objectPrototype)]).ToBoolean())
                 return false;
 
             var current = target.GetOwnProperty(key);

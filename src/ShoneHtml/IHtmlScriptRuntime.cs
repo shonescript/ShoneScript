@@ -21,9 +21,8 @@ internal interface IHtmlScriptRuntime : IJavaScriptEngine, IDisposable
 }
 
 // Engines with their own object model project the shared DOM bindings into a separate realm.
-internal interface IProjectedScriptRuntime : IHtmlScriptRuntime
+internal interface IProjectedScriptRuntime : IHtmlScriptRuntime, ShoneJs.Runtime.Builtins.TextCodecBuiltins.IProjection
 {
-    void RegisterConstructor(JsFunction function, Func<JsValue[], JsValue> create);
     void InstallBindings();
     JsValue GetHandler(JsObject target, string name);
     void UpgradeElement(JsObject element, JsFunction constructor, JsObject prototype);

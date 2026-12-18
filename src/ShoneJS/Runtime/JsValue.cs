@@ -64,7 +64,7 @@ public readonly struct JsValue
     public static JsValue From(bool value) => new(JsType.Boolean, number: value ? 1 : 0);
     public static JsValue From(double value) => new(JsType.Number, number: value);
     public static JsValue From(string value) => new(JsType.String, value ?? throw new ArgumentNullException(nameof(value)));
-    public static JsValue From(JsObject value) => new(value is JsFunction ? JsType.Function : JsType.Object, value ?? throw new ArgumentNullException(nameof(value)));
+    public static JsValue From(JsObject value) => new(value is JsFunction { IsCallable: true } ? JsType.Function : JsType.Object, value ?? throw new ArgumentNullException(nameof(value)));
     public static JsValue From(JsFunction value) => From((JsObject)value);
     public static JsValue From(BigInt value) => new(JsType.BigInt, value);
     public static JsValue From(JsSymbol value) => new(JsType.Symbol, value ?? throw new ArgumentNullException(nameof(value)));

@@ -218,11 +218,13 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         if (Root?.Clock is { } clock)
             _frame.AnimationTime = clock.Now - (_animationStart ??= clock.Now);
         _frame.NeedsAnimationFrame = false;
+        using var masks = new MaskScope(context.DrawingContext);
         foreach (var item in _frame.VisibleItems())
         {
             var placed = _frame.Place(item);
             var rect = ToUiRect(placed.Bounds);
             if (rect.IsEmpty || placed.Clip.IsEmpty) continue;
+            masks.Update(item, rect, ToUiRect(placed.Clip));
             context.DrawingContext.Save();
             try
             {

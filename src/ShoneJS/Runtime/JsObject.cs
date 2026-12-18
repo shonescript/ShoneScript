@@ -161,8 +161,14 @@ public class JsObject
 
     internal bool HasPrivate(PrivateNameSlot name) => _privateElements?.ContainsKey(name) == true;
 
-    internal JsValue GetPrivate(PrivateNameSlot name) =>
-        _privateElements?.TryGetValue(name, out var value) == true ? value : throw JsException.TypeError($"Cannot read private member '#{name.Name}' from an object whose class did not declare it");
+    internal JsValue GetPrivate(PrivateNameSlot name)
+    {
+        if (_privateElements?.TryGetValue(name, out var value) != true)
+            throw JsException.TypeError($"Cannot read private member '#{name.Name}' from an object whose class did not declare it");
+        if (name.Getter?.Data is JsFunction getter) return getter.Call(JsValue.From(this), []);
+        if (name.Setter is not null) throw JsException.TypeError($"Private member '#{name.Name}' has no getter");
+        return value;
+    }
 
     internal void InitializePrivate(PrivateNameSlot name, JsValue value, bool writable = true)
     {
@@ -173,6 +179,12 @@ public class JsObject
     internal void SetPrivate(PrivateNameSlot name, JsValue value)
     {
         if (!HasPrivate(name)) throw JsException.TypeError($"Cannot write private member '#{name.Name}' to an object whose class did not declare it");
+        if (name.Setter?.Data is JsFunction setter)
+        {
+            setter.Call(JsValue.From(this), [value]);
+            return;
+        }
+        if (name.Getter is not null) throw JsException.TypeError($"Private member '#{name.Name}' has no setter");
         if (_immutablePrivateElements?.Contains(name) == true)
             throw JsException.TypeError($"Private method '#{name.Name}' is not writable");
         _privateElements![name] = value;
@@ -265,6 +277,8 @@ public class JsObject
 internal sealed class PrivateNameSlot(string name) : JsObject
 {
     internal string Name { get; } = name;
+    internal JsValue? Getter { get; set; }
+    internal JsValue? Setter { get; set; }
 }
 
 /// <summary>An array-like object with indexed properties and a descriptor-controlled length.</summary>
@@ -366,7 +380,7 @@ public sealed class JsArray : JsObject
 }
 
 /// <summary>A callable object with optional construction behavior.</summary>
-public sealed class JsFunction : JsObject
+public class JsFunction : JsObject
 {
     private readonly Func<JsValue, JsValue[], JsValue> _call;
 
@@ -374,10 +388,15 @@ public sealed class JsFunction : JsObject
         : this((_, args) => call(args), arity) { }
 
     public JsFunction(Func<JsValue, JsValue[], JsValue> call, int arity = 0)
+        : this(call, arity, defineLength: true) { }
+
+    /// <summary>Creates a callable base without installing own function metadata.</summary>
+    protected JsFunction(Func<JsValue, JsValue[], JsValue> call, int arity, bool defineLength)
     {
         _call = call;
         Arity = arity;
-        DefineOwnProperty("length", PropertyDescriptor.Data(JsValue.From((double)arity), configurable: true));
+        if (defineLength)
+            DefineOwnProperty("length", PropertyDescriptor.Data(JsValue.From((double)arity), configurable: true));
     }
 
     public JsFunction(Func<JsValue, JsValue[], JsValue> call, int arity, Func<JsValue[], JsValue> construct)
@@ -390,10 +409,11 @@ public sealed class JsFunction : JsObject
     public int Arity { get; }
     internal ReadOnlyMemory<char> SourceText { get; init; }
     internal Func<JsValue[], JsValue>? NativeConstruct { get; init; }
+    internal virtual bool IsCallable => true;
     internal Func<JsValue[], JsFunction, JsValue>? ScriptConstruct { get; init; }
     internal Func<JsValue, JsValue[], JsFunction, JsValue>? ScriptInitialize { get; init; }
     internal JsObject? DefaultConstructionPrototype { get; init; }
-    internal bool IsConstructor => NativeConstruct is not null || ScriptConstruct is not null || DefaultConstructionPrototype is not null;
+    internal virtual bool IsConstructor => NativeConstruct is not null || ScriptConstruct is not null || DefaultConstructionPrototype is not null;
 
     private Binding? Bound { get; init; }
     internal JsFunction? BoundTarget => Bound?.Target;
@@ -442,10 +462,10 @@ public sealed class JsFunction : JsObject
 
     public JsValue Call(params JsValue[] args) => Call(JsValue.Undefined, args);
 
-    public JsValue Call(JsValue receiver, JsValue[] args) => _call(receiver, args);
+    public virtual JsValue Call(JsValue receiver, JsValue[] args) => _call(receiver, args);
 
     // Native constructors currently support only themselves as newTarget.
-    internal JsValue Construct(JsValue[] args, JsFunction? newTarget = null)
+    internal virtual JsValue Construct(JsValue[] args, JsFunction? newTarget = null)
     {
         newTarget ??= this;
         if (!IsConstructor || !newTarget.IsConstructor)

@@ -3,7 +3,8 @@
 
 namespace ShoneHtml;
 
-internal sealed record CssAnimation(double Duration, double Iterations, string Timing, (double At, string Transform)[] Frames);
+internal sealed record CssAnimation(double Duration, double Iterations, string Timing, (double At, string Transform)[] Frames,
+    CssEntryClock? Entry = null, double Delay = 0);
 
 internal sealed partial class HtmlStyles
 {
@@ -76,7 +77,7 @@ internal readonly partial record struct CssTransform
         private readonly (double At, Operation[] Ops)[] _frames;
         private readonly double _x, _y;
         private readonly CssAnimation _spec;
-        internal double End => _spec.Duration * _spec.Iterations;
+        internal bool Active(double seconds) => (_spec.Entry?.Elapsed(seconds) ?? seconds) < _spec.Delay + _spec.Duration * _spec.Iterations;
 
         internal Animation(CssAnimation spec, string? underlying, string? origin, double width, double height, double font, double rootFont)
         {
@@ -100,7 +101,8 @@ internal readonly partial record struct CssTransform
 
         internal CssTransform Sample(double seconds)
         {
-            var t = seconds % _spec.Duration / _spec.Duration;
+            var elapsed = _spec.Entry?.Elapsed(seconds) ?? seconds;
+            var t = Math.Max(0, elapsed - _spec.Delay) % _spec.Duration / _spec.Duration;
             var i = 1;
             while (i < _frames.Length - 1 && t > _frames[i].At) i++;
             var (start, a) = _frames[i - 1];
@@ -122,7 +124,7 @@ internal readonly partial record struct CssTransform
             double Mix(double a, double b) => a + (b - a) * p;
         }
 
-        private static double Ease(double p, string timing)
+        internal static double Ease(double p, string timing)
         {
             if (timing == "linear" || p is 0 or 1) return p;
             var (x1, y1, x2) = timing switch
@@ -130,6 +132,16 @@ internal readonly partial record struct CssTransform
                 "ease-in-out" => (.42, 0d, .58), "ease-in" => (.42, 0d, 1d),
                 "ease-out" => (0d, 0d, .58), _ => (.25, .1, .25)
             };
+            var y2 = 1d;
+            if (timing.StartsWith("cubic-bezier(", StringComparison.Ordinal) && timing.EndsWith(')'))
+            {
+                var args = timing.AsSpan(13, timing.Length - 14);
+                Span<Range> ranges = stackalloc Range[4];
+                if (args.Split(ranges, ',', StringSplitOptions.TrimEntries) == 4 &&
+                    Number(args[ranges[0]], out var a) && Number(args[ranges[1]], out var b) &&
+                    Number(args[ranges[2]], out var c) && Number(args[ranges[3]], out var d) && a is >= 0 and <= 1 && c is >= 0 and <= 1)
+                    (x1, y1, x2, y2) = (a, b, c, d);
+            }
             static double Curve(double t, double a, double b) => t * (3 * (1 - t) * ((1 - t) * a + t * b) + t * t);
             double low = 0, high = 1;
             for (var i = 0; i < 18; i++)
@@ -137,7 +149,7 @@ internal readonly partial record struct CssTransform
                 var mid = (low + high) / 2;
                 if (Curve(mid, x1, x2) < p) low = mid; else high = mid;
             }
-            return Curve((low + high) / 2, y1, 1);
+            return Curve((low + high) / 2, y1, y2);
         }
     }
 }

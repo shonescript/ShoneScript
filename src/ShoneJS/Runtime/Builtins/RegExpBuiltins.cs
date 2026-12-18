@@ -11,7 +11,9 @@ namespace ShoneJs.Runtime.Builtins;
 internal sealed class RegExpBuiltins
 {
     private const int MaximumPattern = 131_072, MaximumOutput = 1_048_576;
-    private const int MaximumMatches = 32_768, MaximumCaptures = 128;
+    // Keep capture allocation and result materialization finite while accommodating
+    // the 222 captures in UiArc's current Next.js webpack runtime bundle.
+    private const int MaximumMatches = 32_768, MaximumCaptures = 256;
     private const string SupportedFlags = "dgimsuvy";
     private const string LineTerminators = @"\r\n\u2028\u2029";
     private const string WhiteSpace = @"\x09-\x0D\x20\xA0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF";

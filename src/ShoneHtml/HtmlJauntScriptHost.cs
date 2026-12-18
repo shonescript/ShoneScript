@@ -31,7 +31,12 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
             const register = cleanup.register.bind(cleanup);
             const deref = WeakRef.prototype.deref, keys = Object.keys, apply = Reflect.apply;
             const fromCode = String.fromCharCode, codeAt = String.prototype.charCodeAt;
+            const Uint8 = Uint8Array, Buffer = ArrayBuffer, isView = Buffer.isView;
             const helpers = {
+                byteView(value) {
+                    if (value instanceof Buffer) return new Uint8(value);
+                    if (isView(value)) return new Uint8(value.buffer, value.byteOffset, value.byteLength);
+                },
                 remember(obj, id) { register(obj, id); return api.remember(obj, id); },
                 record(obj, id) { register(obj, id); api.track(obj, id); },
                 deref: weak => apply(deref, weak, []),
@@ -304,17 +309,51 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
 
     // Jaunt does not expose a raw typed-array span. Batch bytes across the host boundary.
     private const int ChunkSize = 4096;
+    public JsValue CreateUint8Array(byte[] bytes)
+    {
+        var data = Bridge("bytes", bytes.Length);
+        WriteBytes(data, bytes);
+        return Import(data);
+    }
+
+    public byte[]? ReadBuffer(JsValue source, int maximumLength)
+    {
+        if (source.Data is not ScriptRecord) return null;
+        var data = Bridge("byteView", Export(source));
+        if (data.IsUndefined) return null;
+        int length = Bridge("get", data, "length").AsInt32();
+        if ((uint)length > maximumLength) throw new JsException(JsValue.From(new JsError("RangeError", "Byte input exceeds the configured limit")));
+        var bytes = new byte[length];
+        ReadBytes(data, bytes);
+        return bytes;
+    }
+
+    public int Uint8Length(JsValue destination)
+    {
+        var data = Export(destination);
+        if (!Bridge("isUint8", data).AsBoolean()) throw new JsException(JsValue.From(new JsError("TypeError", "Destination must be a Uint8Array")));
+        return Bridge("get", data, "length").AsInt32();
+    }
+
+    public void WriteUint8(JsValue destination, ReadOnlySpan<byte> bytes) => WriteBytes(Export(destination), bytes);
+
     private Value ExportPixels(ReadOnlySpan<byte> bytes)
     {
         var data = Bridge("pixels", bytes.Length);
-        for (int i = 0; i < bytes.Length; i += ChunkSize)
-            Bridge("writeBytes", data, i, System.Text.Encoding.Latin1.GetString(bytes.Slice(i, Math.Min(ChunkSize, bytes.Length - i))));
+        WriteBytes(data, bytes);
         return data;
     }
 
-    public void ReadPixels(JsValue data, Span<byte> bytes)
+    private void WriteBytes(Value data, ReadOnlySpan<byte> bytes)
     {
-        var script = Export(data);
+        for (int i = 0; i < bytes.Length; i += ChunkSize)
+            Bridge("writeBytes", data, i, System.Text.Encoding.Latin1.GetString(bytes.Slice(i, Math.Min(ChunkSize, bytes.Length - i))));
+    }
+
+    public void ReadPixels(JsValue data, Span<byte> bytes) => ReadBytes(Export(data), bytes);
+
+    private void ReadBytes(Value script, Span<byte> bytes)
+    {
         for (int i = 0; i < bytes.Length; i += ChunkSize)
         {
             var chunk = Bridge("readBytes", script, i, Math.Min(ChunkSize, bytes.Length - i)).AsString();

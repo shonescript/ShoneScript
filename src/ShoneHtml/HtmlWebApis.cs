@@ -15,6 +15,8 @@ internal sealed partial class HtmlScriptHost
         BindEvent();
         BindNavigation();
         if (_projected is null) BindDynamicFunction();
+        else ShoneJs.Runtime.Builtins.TextCodecBuiltins.Install(_engine.SetGlobal, _engine.Prototype("Object"),
+            _engine.Prototype("Uint8Array"), _engine.Prototype("ArrayBuffer"), _projected);
         BindUrl();
         BindStreams();
         BindCompressionStreams();
@@ -73,7 +75,7 @@ internal sealed partial class HtmlScriptHost
 
         // A host without a display reports zero dimensions and uses unit device scale.
         HtmlDisplayMetrics Metrics() => _page.Browser?.Options.GetDisplayMetrics?.Invoke() ?? new(0, 0, 1);
-        var screen = NewObject();
+        var screen = NewEventTarget();
         // The host supplies display dimensions but no separate work area.
         foreach (var name in new[] { "width", "availWidth" })
             Accessor(screen, name, _ => JsValue.From((double)Math.Max(0, Metrics().Width)));

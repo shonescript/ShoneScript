@@ -33,7 +33,8 @@ internal sealed partial class HtmlScriptHost
             Method(console, name, 0, (_, args) =>
             {
                 if (name is "log" or "info" or "warn" or "error")
-                    _options.OnConsoleOutput?.Invoke(name, string.Join(" ", args.Select(value => value.ToJsString())));
+                    _options.OnConsoleOutput?.Invoke(name, string.Join(" ", args.Select(value => value.Data is JsError error
+                        ? $"{error.Name}: {error.Message}" : value.ToJsString())));
                 return JsValue.Undefined;
             });
         Accessor(console, "memory", _ => JsValue.From(NewObject()));
@@ -91,9 +92,11 @@ internal sealed partial class HtmlScriptHost
             Method(selectionPrototype, "getComposedRanges", 0, (_, _) => JsValue.From(NewArray()));
         Constructor("ReportingObserver", 1, _ => JsValue.From(NewObject()), NewObject());
         Global("getScreenDetails", 0, (_, _) => throw new JsException(Error("NotAllowedError", "Screen details require user permission")));
-        _window.DefineOwnProperty("navigation", PropertyDescriptor.Data(JsValue.From(NewObject()), configurable: true));
+        var navigation = NewEventTarget();
+        _window.DefineOwnProperty("navigation", PropertyDescriptor.Data(JsValue.From(navigation), configurable: true));
         _documentPrototype.DefineOwnProperty("documentPictureInPicture", PropertyDescriptor.Data(JsValue.From(NewObject()), configurable: true));
-        Method(_documentPrototype, "startViewTransition", 0, (_, _) => throw new JsException(Error("NotSupportedError", "View transitions are not available")));
+        // Leave startViewTransition absent until snapshots are supported. A throwing stub
+        // breaks feature detection and prevents sites from applying their non-animated update.
 
         var css = _window.Get("CSS").Data as JsObject;
         if (css is not null)
@@ -393,14 +396,17 @@ internal sealed partial class HtmlScriptHost
         BindXmlHttpRequest();
         BindMessaging();
         foreach (var name in new[] { "BroadcastChannel", "Worker", "SharedWorker", "EventSource", "WebSocket" })
-            Constructor(name, 0, _ => JsValue.From(NewObject()), NewObject());
+        {
+            var prototype = new JsObject { Prototype = _eventTargetPrototype };
+            Constructor(name, 0, _ => JsValue.From(new StandaloneEventTarget { Prototype = prototype }), prototype);
+        }
         Constructor("TrustedTypePolicy", 0, _ => JsValue.From(NewObject()), NewObject());
         _window.DefineOwnProperty("trustedTypes", PropertyDescriptor.Data(JsValue.From(NewObject()), configurable: true));
     }
 
     private void BindPerformanceAndEnvironment()
     {
-        var performance = NewObject();
+        var performance = NewEventTarget();
         BindUserTiming(performance);
         // Window.performance is [Replaceable]: classic scripts may shadow the native object.
         _window.DefineOwnProperty("performance", PropertyDescriptor.Data(JsValue.From(performance), writable: true, configurable: true));
@@ -445,7 +451,7 @@ internal sealed partial class HtmlScriptHost
             navigator.DefineOwnProperty("mediaCapabilities", PropertyDescriptor.Data(JsValue.From(NewObject()), configurable: true));
         }
         if (_window.Get("screen").Data is JsObject screen)
-            screen.DefineOwnProperty("orientation", PropertyDescriptor.Data(JsValue.From(NewObject()), configurable: true));
+            screen.DefineOwnProperty("orientation", PropertyDescriptor.Data(JsValue.From(NewEventTarget()), configurable: true));
         if (_window.Get("navigator").Data is JsObject nav && nav.Get("mediaCapabilities").Data is JsObject media)
             Method(media, "decodingInfo", 1, (_, _) => ResolvedPromise());
     }
@@ -530,16 +536,19 @@ internal sealed partial class HtmlScriptHost
             var matches = query.Contains("width", StringComparison.OrdinalIgnoreCase) ||
                 query.Contains("display-mode: browser", StringComparison.OrdinalIgnoreCase) ||
                 query.Contains("color-gamut: srgb", StringComparison.OrdinalIgnoreCase);
-            var result = NewObject();
+            var result = NewEventTarget();
             result.DefineOwnProperty("media", PropertyDescriptor.Data(JsValue.From(media), configurable: true));
             result.DefineOwnProperty("matches", PropertyDescriptor.Data(JsValue.From(matches), configurable: true));
-            foreach (var name in new[] { "onchange", "addListener", "removeListener", "addEventListener", "removeEventListener" })
-                if (name.StartsWith("on", StringComparison.Ordinal)) result.DefineOwnProperty(name, PropertyDescriptor.Data(JsValue.Null, configurable: true));
-                else Method(result, name, 1, (_, _) => JsValue.Undefined);
+            result.DefineOwnProperty("onchange", PropertyDescriptor.Data(JsValue.Null, writable: true, configurable: true));
+            foreach (var name in new[] { "addListener", "removeListener" })
+            {
+                var method = (JsFunction)_eventTargetPrototype.Get(name == "addListener" ? "addEventListener" : "removeEventListener").Data!;
+                Method(result, name, 1, (receiver, a) => method.Call(receiver, [JsValue.From("change"), Arg(a, 0)]));
+            }
             return JsValue.From(result);
         });
 
-        var viewport = NewObject();
+        var viewport = NewEventTarget();
         Accessor(viewport, "width", _ => JsValue.From(_page.GetLayoutMetrics().Width));
         Accessor(viewport, "height", _ => JsValue.From(_page.GetLayoutMetrics().Height));
         Accessor(viewport, "pageLeft", _ => JsValue.From(_page.GetLayoutMetrics().ScrollX));

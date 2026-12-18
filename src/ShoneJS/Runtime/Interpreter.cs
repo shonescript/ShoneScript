@@ -96,7 +96,7 @@ public sealed partial class Interpreter
         Builtins.JsonBuiltins.Install(SetGlobal, _objectPrototype, _arrayPrototype);
         Builtins.UriBuiltins.Install(SetGlobal, _functionPrototype);
         _regularExpressions = new Builtins.RegExpBuiltins(SetGlobal, _objectPrototype, _arrayPrototype);
-        Builtins.ProxyBuiltins.Install(SetGlobal, _objectPrototype);
+        Builtins.ProxyBuiltins.Install(SetGlobal, _objectPrototype, _arrayPrototype);
         _this = JsValue.From(_globalObject);
         foreach (var (name, value) in new[] { ("undefined", JsValue.Undefined), ("NaN", JsValue.From(double.NaN)), ("Infinity", JsValue.From(double.PositiveInfinity)) })
         {
@@ -134,7 +134,8 @@ public sealed partial class Interpreter
         foreach (var name in new[] { "values", "entries", "keys" })
             typedArrayPrototype.DefineOwnProperty(name, _arrayPrototype.GetOwnProperty(name)!);
         Builtins.TextCodecBuiltins.Install(SetGlobal, _objectPrototype,
-            GetGlobal("Uint8Array").ObjectValue!.Get("prototype").ObjectValue!);
+            GetGlobal("Uint8Array").ObjectValue!.Get("prototype").ObjectValue!,
+            GetGlobal("ArrayBuffer").ObjectValue!.Get("prototype").ObjectValue!);
         foreach (var name in new[] { "Error", "TypeError", "ReferenceError", "RangeError", "SyntaxError", "EvalError", "URIError" })
         {
             var prototype = new JsObject { Prototype = _errorPrototypes.GetValueOrDefault("Error") ?? _objectPrototype };

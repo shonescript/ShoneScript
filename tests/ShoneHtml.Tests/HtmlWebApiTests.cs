@@ -378,7 +378,7 @@ public sealed class HtmlWebApiTests
         else Assert.Equal(agent, requestUserAgent);
         Assert.Equal(requestUserAgent, browser.Page!.Document.Body!.GetAttribute("data-agent"));
         Assert.Equal($"{HtmlBrowser.Platform}|1440|960|1.5", browser.Page.Title);
-        Assert.Equal("true|true|true|true|false|false|false|false|false|false",
+        Assert.Equal("true|true|true|true|false|false|false|false|true|false",
             browser.Page.Document.Body.GetAttribute("data-css"));
     }
 

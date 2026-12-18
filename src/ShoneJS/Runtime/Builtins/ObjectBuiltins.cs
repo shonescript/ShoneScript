@@ -190,7 +190,7 @@ public static class ObjectBuiltins
             var reflect = NewObject();
             DefineMethod(reflect, "apply", 3, args =>
             {
-                if (Argument(args, 0).Data is not JsFunction target)
+                if (Argument(args, 0).Data is not JsFunction { IsCallable: true } target)
                     throw JsException.TypeError("Reflect.apply requires a callable target");
                 return target.Call(Argument(args, 1), ReadArgumentList(Argument(args, 2)));
             });
@@ -241,7 +241,8 @@ public static class ObjectBuiltins
             if (!System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack())
                 throw new InvalidOperationException("Execution nesting limit exceeded");
             Interpreter.ChargeNativeWork();
-            return receiver.Data as JsFunction ?? throw JsException.TypeError("Function receiver is not callable");
+            return receiver.Data is JsFunction { IsCallable: true } function
+                ? function : throw JsException.TypeError("Function receiver is not callable");
         }
 
         private static JsValue[] ReadArgumentList(JsValue value)

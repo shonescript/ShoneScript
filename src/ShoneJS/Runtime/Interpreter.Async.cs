@@ -477,7 +477,7 @@ public sealed partial class Interpreter
     private async JsOperation<JsValue> InvokeAsync(JsValue value, JsValue receiver, List<Expr> args, Expr target)
     {
         var arguments = await ArgumentsAsync(args);
-        if (value.Data is not JsFunction function) throw NotCallable(target, value);
+        if (value.Data is not JsFunction { IsCallable: true } function) throw NotCallable(target, value);
         if (target is IdentifierExpr { Name: "eval" } && ReferenceEquals(function, _evalFunction))
             return EvaluateEval(arguments.Length == 0 ? JsValue.Undefined : arguments[0], direct: true);
         return function.Call(receiver, arguments);

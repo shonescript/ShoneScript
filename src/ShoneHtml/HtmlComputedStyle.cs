@@ -180,7 +180,7 @@ internal static class HtmlComputedStyle
         Tracks("grid-template-rows", grid?.Rows, style.GridRows);
         GridLines(values, "grid-column", style.GridColumn);
         GridLines(values, "grid-row", style.GridRow);
-        Decorations(values, font, rootFont, style.TextShadows);
+        Decorations(values, font, rootFont, style.TextShadows, style.Text.Color);
     }
 
     private static void GridLines(Dictionary<string, string> values, string axis, int start)
@@ -232,7 +232,7 @@ internal static class HtmlComputedStyle
         return string.Join(", ", HtmlStyles.CssTokens(list, ",").Select(Name));
     }
 
-    private static void Decorations(Dictionary<string, string> values, double font, double rootFont, CssShadow[]? textShadows)
+    private static void Decorations(Dictionary<string, string> values, double font, double rootFont, CssShadow[]? textShadows, Color textColor)
     {
         var current = values["color"];
         string Length(CssLength length) => ComputedLength(length, font, rootFont);
@@ -262,12 +262,12 @@ internal static class HtmlComputedStyle
             foreach (var token in HtmlStyles.CssTokens(outline.ToLowerInvariant()))
             {
                 if (HtmlStyles.OutlineWidth(token, out var width)) outlineWidth = width;
-                else if (HtmlStyles.TryColor(token, out var color)) outlineColor = Color(color);
+                else if (HtmlStyles.TryColor(token, out var color, textColor)) outlineColor = Color(color);
                 else if (token is not "currentcolor") outlineStyle = token;
             }
         if (values.TryGetValue("outline-style", out var kind)) outlineStyle = kind.ToLowerInvariant();
         if (values.TryGetValue("outline-width", out var size) && HtmlStyles.OutlineWidth(size, out var parsed)) outlineWidth = parsed;
-        if (values.TryGetValue("outline-color", out var ink)) outlineColor = HtmlStyles.TryColor(ink, out var color) ? Color(color) : current;
+        if (values.TryGetValue("outline-color", out var ink)) outlineColor = HtmlStyles.TryColor(ink, out var color, textColor) ? Color(color) : current;
         values["outline-style"] = outlineStyle;
         values["outline-width"] = outlineStyle is "none" or "hidden" ? "0px" : Length(outlineWidth);
         values["outline-color"] = outlineColor;
@@ -290,7 +290,7 @@ internal static class HtmlComputedStyle
                 {
                     if (token.Equals("inset", StringComparison.OrdinalIgnoreCase)) inset = true;
                     else if (HtmlStyles.CssLengthToken(token, out var length)) lengths.Add(Length(length));
-                    else if (HtmlStyles.TryColor(token, out var color)) ink = Color(color);
+                    else if (HtmlStyles.TryColor(token, out var color, textColor)) ink = Color(color);
                     else if (!token.Equals("currentcolor", StringComparison.OrdinalIgnoreCase)) return;
                 }
                 if (lengths.Count < 2 || lengths.Count > count) return;

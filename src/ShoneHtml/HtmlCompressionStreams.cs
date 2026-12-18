@@ -98,9 +98,9 @@ internal sealed partial class HtmlScriptHost
         return JsValue.From(NewTransform(JsValue.From(transformer)));
     }
 
-    private static byte[] ReadChunkBytes(JsValue value)
+    private byte[] ReadChunkBytes(JsValue value)
     {
-        try { return TypedArrayBuiltins.CopyBytes(value, MaximumStreamBytes); }
+        try { return _projected?.ReadBuffer(value, MaximumStreamBytes) ?? TypedArrayBuiltins.CopyBytes(value, MaximumStreamBytes); }
         catch (JsException error) when (error.Value.Data is JsError jsError && jsError.Name == "RangeError")
         {
             throw TypeError("Stream chunk limit exceeded");
@@ -113,6 +113,7 @@ internal sealed partial class HtmlScriptHost
 
     private JsValue CreateUint8Array(byte[] bytes)
     {
+        if (_projected is not null) return _projected.CreateUint8Array(bytes);
         var ctor = _engine.GetGlobal("Uint8Array").Data as JsFunction ?? throw TypeError("Uint8Array is unavailable");
         var bufferPrototype = (_engine.GetGlobal("ArrayBuffer").Data as JsFunction)?.Get("prototype").Data as JsObject;
         var view = TypedArrayBuiltins.CreateBytes(bytes, ctor.Get("prototype").Data as JsObject ?? _engine.Prototype("Uint8Array"), bufferPrototype ?? _engine.Prototype("ArrayBuffer"));

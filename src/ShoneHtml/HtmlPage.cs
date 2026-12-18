@@ -46,10 +46,15 @@ public sealed class HtmlPageOptions
     public Action<Action>? ScheduleFrame { get; init; }
 }
 
+/// <summary>Optional CSS viewport limits with retractable host UI shown/hidden. Omitted axes use the current viewport.</summary>
+public readonly record struct HtmlViewportRange(double? SmallWidth = null, double? SmallHeight = null,
+    double? LargeWidth = null, double? LargeHeight = null);
+
 /// <summary>Viewport and document scroll metrics supplied by an embedding host.</summary>
 public readonly record struct HtmlLayoutMetrics(double Width, double Height, double ContentWidth = 0, double ContentHeight = 0,
     double ScrollX = 0, double ScrollY = 0)
 {
+    public HtmlViewportRange ViewportRange { get; init; }
     public double EffectiveContentWidth => ContentWidth > 0 ? ContentWidth : Math.Max(0, Width);
     public double EffectiveContentHeight => ContentHeight > 0 ? ContentHeight : Math.Max(0, Height);
 }
@@ -167,14 +172,15 @@ public sealed partial class HtmlPage : IDisposable
             value = new(Math.Max(0, display.Width), Math.Max(0, display.Height));
         }
         if (SurfaceMetrics is { } surface)
-            value = surface with { Width = value.Width > 0 ? value.Width : surface.Width, Height = value.Height > 0 ? value.Height : surface.Height };
+            value = surface with { Width = value.Width > 0 ? value.Width : surface.Width, Height = value.Height > 0 ? value.Height : surface.Height,
+                ViewportRange = value.ViewportRange };
         var width = FiniteNonNegative(value.Width);
         var height = FiniteNonNegative(value.Height);
         var contentWidth = FiniteNonNegative(value.ContentWidth);
         var contentHeight = FiniteNonNegative(value.ContentHeight);
         var scrollX = FiniteNonNegative(SurfaceMetrics?.ScrollX ?? Browser?.ScrollOffsetX ?? value.ScrollX);
         var scrollY = FiniteNonNegative(SurfaceMetrics?.ScrollY ?? Browser?.ScrollOffset ?? value.ScrollY);
-        return new(width, height, contentWidth, contentHeight, scrollX, scrollY);
+        return new(width, height, contentWidth, contentHeight, scrollX, scrollY) { ViewportRange = value.ViewportRange };
     }
 
     /// <summary>Returns elements painted at a viewport point, front to back.</summary>

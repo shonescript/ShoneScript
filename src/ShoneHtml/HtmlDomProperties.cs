@@ -11,7 +11,9 @@ internal sealed partial class HtmlScriptHost
     private readonly ConditionalWeakTable<IElement, ScrollPosition> _elementScroll = new();
     private string _readyState = "loading";
 
-    private JsObject NewObject() => new() { Prototype = _nodePrototype.Prototype };
+    // Node's parent is EventTarget, not Object. Plain records must not advertise listener APIs.
+    private JsObject NewObject() => new() { Prototype = _engine.Prototype("Object") };
+    private StandaloneEventTarget NewEventTarget() => new() { Prototype = _eventTargetPrototype };
     private JsArray NewArray() => new() { Prototype = _engine.Prototype("Array") };
 
     private void BindDomProperties()
@@ -325,8 +327,8 @@ internal sealed partial class HtmlScriptHost
     private ElementProperties Properties(IElement element) => _properties.GetValue(element, e =>
     {
         var classes = new DomTokens(e, "class") { Prototype = _tokenListPrototype };
-        var dataset = new DatasetObject(this, e) { Prototype = _nodePrototype.Prototype };
-        var style = new InlineStyleObject(this, e) { Prototype = _nodePrototype.Prototype };
+        var dataset = new DatasetObject(this, e) { Prototype = _engine.Prototype("Object") };
+        var style = new InlineStyleObject(this, e) { Prototype = _engine.Prototype("Object") };
         Accessor(style, "cssText", _ => JsValue.From(e.GetAttribute("style") ?? ""), (_, v) => SetStyle(e, v.ToJsString()));
         Accessor(style, "length", _ => JsValue.From((double)style.Declarations().Count));
         Method(style, "item", 1, (_, a) =>

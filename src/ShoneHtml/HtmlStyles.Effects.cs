@@ -15,14 +15,14 @@ internal sealed partial class HtmlStyles
         style.Outline = name switch
         {
             "outline" when reset => basis with { Offset = current.Offset },
-            "outline" when TryBorder(value, out var width, out _, out var color, out var kind) => new(width, kind, color, current.Offset),
+            "outline" when TryBorder(value, style.Text.Color, out var width, out _, out var color, out var kind) => new(width, kind, color, current.Offset),
             "outline-style" when reset => current with { Style = basis.Style },
             "outline-style" when TryBorderStyleKind(value, out var kind) => current with { Style = kind },
             "outline-width" when reset => current with { Width = basis.Width },
             "outline-width" when TryBorderWidth(value, out var width) => current with { Width = width },
             "outline-color" when reset => current with { Color = basis.Color },
             "outline-color" when value == "currentcolor" => current with { Color = null },
-            "outline-color" when TryColor(value, out var color) => current with { Color = color },
+            "outline-color" when TryColor(value, out var color, style.Text.Color) => current with { Color = color },
             "outline-offset" when reset => current with { Offset = basis.Offset },
             "outline-offset" when TryLength(value, true, out var offset) && offset.Unit is not (CssUnit.Auto or CssUnit.Percent) => current with { Offset = offset },
             _ => style.Outline
@@ -47,7 +47,7 @@ internal sealed partial class HtmlStyles
             if (token is "underline" or "overline" or "line-through" or "blink" or "none")
                 lines = lines is null ? token : lines + " " + token;
             else if (token is "solid" or "double" or "dotted" or "dashed" or "wavy") kind = token;
-            else if (TryColor(token, out var ink)) color = ink;
+            else if (token != "currentcolor" && TryColor(token, out var ink, style.Text.Color)) color = ink;
             else if (token != "currentcolor" && !(all && (token is "auto" or "from-font" || TryLength(token, false, out _)))) return;
         }
         if (all || name == "text-decoration-line" && lines is not null) style.TextDecorationLine = lines ?? "none";
@@ -55,7 +55,7 @@ internal sealed partial class HtmlStyles
         if (all || name == "text-decoration-color" && (color is not null || value == "currentcolor")) style.DecorationColor = color;
     }
 
-    private static CssShadow[]? ParseShadows(string value, bool text)
+    private static CssShadow[]? ParseShadows(string value, Color current, bool text)
     {
         var layers = CssTokens(value, ",");
         if (layers.Count is 0 or > 32) return null;
@@ -74,7 +74,7 @@ internal sealed partial class HtmlStyles
                 else if (count < (text ? 3 : 4) && TryLength(token, count != 2, out var length) && length.Unit is not (CssUnit.Auto or CssUnit.Percent))
                     lengths[count++] = length;
                 else if (!hasColor && token == "currentcolor") hasColor = true;
-                else if (!hasColor && TryColor(token, out var ink)) { color = ink; hasColor = true; }
+                else if (!hasColor && TryColor(token, out var ink, current)) { color = ink; hasColor = true; }
                 else return null;
             }
             if (count < 2) return null;

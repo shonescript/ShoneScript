@@ -124,7 +124,7 @@ public sealed partial class Interpreter
         {
             var name = ((PrivateNameExpr)element.Key).Name;
             var slot = new PrivateNameSlot(name);
-            privateSlots.Add(name, slot);
+            if (!privateSlots.TryAdd(name, slot)) continue;
             classScope.Declare(PrivateBindingName(name), JsValue.From(slot));
         }
         var instancePrototype = new JsObject { Prototype = superPrototype };
@@ -141,6 +141,8 @@ public sealed partial class Interpreter
         List<(JsPropertyKey Key, PropertyDescriptor Descriptor)> staticAccessors = [];
         List<(PrivateNameSlot Slot, JsValue Method)> instancePrivateMethods = [];
         List<(PrivateNameSlot Slot, JsValue Method)> staticPrivateMethods = [];
+        List<PrivateNameSlot> instancePrivateAccessors = [];
+        List<PrivateNameSlot> staticPrivateAccessors = [];
         var elementKeys = new Dictionary<ClassElement, (JsPropertyKey Key, PrivateNameSlot? PrivateSlot)>(ReferenceEqualityComparer.Instance);
         foreach (var element in definition.Elements)
         {
@@ -163,7 +165,15 @@ public sealed partial class Interpreter
                     parameterDefaults: method.ParameterDefaults, parameterPatterns: method.ParameterPatterns, isClassMethod: true, sourceText: method.SourceText);
                 if (privateSlot is not null)
                 {
-                    (element.IsStatic ? staticPrivateMethods : instancePrivateMethods).Add((privateSlot, value));
+                    if (element.AccessorKind is ObjectPropertyKind.Getter or ObjectPropertyKind.Setter)
+                    {
+                        if (element.AccessorKind == ObjectPropertyKind.Getter) privateSlot.Getter = value;
+                        else privateSlot.Setter = value;
+                        var accessors = element.IsStatic ? staticPrivateAccessors : instancePrivateAccessors;
+                        if (!accessors.Contains(privateSlot)) accessors.Add(privateSlot);
+                    }
+                    else
+                        (element.IsStatic ? staticPrivateMethods : instancePrivateMethods).Add((privateSlot, value));
                     continue;
                 }
                 if (element.AccessorKind is ObjectPropertyKind.Getter or ObjectPropertyKind.Setter)
@@ -243,8 +253,12 @@ public sealed partial class Interpreter
         void InitializeInstanceElements(JsValue receiver)
         {
             if (receiver.ObjectValue is { } initializedInstance)
+            {
                 foreach (var (slot, method) in instancePrivateMethods)
                     initializedInstance.InitializePrivate(slot, method, writable: false);
+                foreach (var slot in instancePrivateAccessors)
+                    initializedInstance.InitializePrivate(slot, JsValue.Undefined, writable: false);
+            }
             var previousThis = _this;
             var previousEnv = _env;
             var previousDerived = _derivedConstructor;
@@ -293,6 +307,8 @@ public sealed partial class Interpreter
         {
             foreach (var (slot, method) in staticPrivateMethods)
                 classFunction.InitializePrivate(slot, method, writable: false);
+            foreach (var slot in staticPrivateAccessors)
+                classFunction.InitializePrivate(slot, JsValue.Undefined, writable: false);
             foreach (var field in definition.Elements.Where(element => element.IsStatic &&
                          (element.StaticBlockBody is not null || element.Method is null)))
             {
@@ -761,7 +777,7 @@ public sealed partial class Interpreter
     private JsValue Invoke(JsValue function, JsValue receiver, List<Expr> arguments, Expr target)
     {
         var values = EvaluateArguments(arguments);
-        if (function.ObjectValue is not JsFunction callable) throw NotCallable(target, function);
+        if (function.ObjectValue is not JsFunction { IsCallable: true } callable) throw NotCallable(target, function);
         return callable.Call(receiver, values);
     }
 

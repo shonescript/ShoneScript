@@ -29,7 +29,7 @@ internal sealed partial class HtmlScriptHost
         static DomCollection Collection(JsValue e) => e.Data as DomCollection ?? throw TypeError("Expected a DOM collection");
         foreach (var (name, prototype) in new[] { ("NodeList", _nodeListPrototype), ("HTMLCollection", _collectionPrototype) })
         {
-            prototype.Prototype = _nodePrototype.Prototype;
+            prototype.Prototype = _engine.Prototype("Object");
             Constructor(name, 0, _ => throw TypeError("Illegal constructor"), prototype);
             Accessor(prototype, "length", e => JsValue.From((double)Collection(e).Nodes().Count()));
             Method(prototype, "item", 1, (e, a) => Wrap(Collection(e).Item(DomUnsignedLong(Arg(a, 0)))));
