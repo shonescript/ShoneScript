@@ -23,6 +23,7 @@ internal static class HtmlComputedStyle
             HtmlDisplay.Inline => "inline",
             HtmlDisplay.ListItem => "list-item",
             HtmlDisplay.InlineBlock => "inline-block",
+            HtmlDisplay.Contents => "contents",
             HtmlDisplay.None => "none",
             HtmlDisplay.Flex => "flex",
             HtmlDisplay.InlineFlex => "inline-flex",

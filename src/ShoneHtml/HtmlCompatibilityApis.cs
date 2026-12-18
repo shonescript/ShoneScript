@@ -1,5 +1,8 @@
 using System.Diagnostics;
+using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
+using ShoneJs.Runtime.Builtins;
 using AngleSharp.Dom;
 using ShoneJs.Runtime;
 
@@ -161,22 +164,26 @@ internal sealed partial class HtmlScriptHost
     {
         var prototype = NewObject();
         Constructor("Storage", 0, _ => throw TypeError("Illegal constructor"), prototype);
-        static OrderedDictionary<string, string> Items(JsValue self) =>
-            (self.Data as StorageObject)?.Items ?? throw TypeError("Expected a Storage receiver");
+        static StorageObject Storage(JsValue self) => self.Data as StorageObject ?? throw TypeError("Expected a Storage receiver");
+        static OrderedDictionary<string, string> Items(JsValue self) => Storage(self).Items;
         Accessor(prototype, "length", self => JsValue.From((double)Items(self).Count));
         Method(prototype, "getItem", 1, (self, args) => Items(self).TryGetValue(Arg(args, 0).ToJsString(), out var value)
             ? JsValue.From(value) : JsValue.Null);
         Method(prototype, "setItem", 2, (self, args) =>
         {
-            Items(self)[Arg(args, 0).ToJsString()] = Arg(args, 1).ToJsString();
+            var storage = Storage(self);
+            storage.Items[Arg(args, 0).ToJsString()] = Arg(args, 1).ToJsString();
+            storage.Sync();
             return JsValue.Undefined;
         });
         Method(prototype, "removeItem", 1, (self, args) =>
         {
-            Items(self).Remove(Arg(args, 0).ToJsString());
+            var storage = Storage(self);
+            storage.Items.Remove(Arg(args, 0).ToJsString());
+            storage.Sync();
             return JsValue.Undefined;
         });
-        Method(prototype, "clear", 0, (self, _) => { Items(self).Clear(); return JsValue.Undefined; });
+        Method(prototype, "clear", 0, (self, _) => { var storage = Storage(self); storage.Items.Clear(); storage.Sync(); return JsValue.Undefined; });
         Method(prototype, "key", 1, (self, args) =>
         {
             var items = Items(self);
@@ -184,7 +191,10 @@ internal sealed partial class HtmlScriptHost
             return index >= 0 && index < items.Count ? JsValue.From(items.GetAt(index).Key) : JsValue.Null;
         });
         foreach (var name in new[] { "localStorage", "sessionStorage" })
-            _window.DefineOwnProperty(name, PropertyDescriptor.Data(JsValue.From(new StorageObject { Prototype = prototype }), configurable: true));
+        {
+            var backend = _page.Browser?.GetStorage(_page.Address, name == "sessionStorage");
+            _window.DefineOwnProperty(name, PropertyDescriptor.Data(JsValue.From(new StorageObject(prototype, backend)), configurable: true));
+        }
         var storage = NewObject();
         Method(storage, "estimate", 0, (_, _) =>
         {
@@ -206,7 +216,19 @@ internal sealed partial class HtmlScriptHost
 
         var crypto = NewObject();
         Method(crypto, "randomUUID", 0, (_, _) => JsValue.From(Guid.NewGuid().ToString("D")));
-        Method(crypto, "getRandomValues", 1, (_, args) => Arg(args, 0));
+        Method(crypto, "getRandomValues", 1, (_, args) =>
+        {
+            if (Arg(args, 0).Data is not JsObject view || view.Get("length").Type != JsType.Number)
+                throw new JsException(Error("TypeError", "Expected an integer TypedArray"));
+            var length = (int)view.Get("length").ToNumber();
+            if (length < 0 || length > 16 * 1024 * 1024)
+                throw new JsException(Error("QuotaExceededError", "Random value buffer is too large"));
+            var bytes = new byte[length];
+            RandomNumberGenerator.Fill(bytes);
+            for (var index = 0; index < length; index++)
+                view.Set(index.ToString(CultureInfo.InvariantCulture), JsValue.From((double)bytes[index]), JsValue.From(view));
+            return Arg(args, 0);
+        });
         _window.DefineOwnProperty("crypto", PropertyDescriptor.Data(JsValue.From(crypto), configurable: true));
         _documentPrototype.DefineOwnProperty("permissionsPolicy", PropertyDescriptor.Data(JsValue.From(NewObject()), configurable: true));
         _documentPrototype.DefineOwnProperty("featurePolicy", PropertyDescriptor.Data(JsValue.From(NewObject()), configurable: true));
@@ -341,6 +363,16 @@ internal sealed partial class HtmlScriptHost
         Constructor("Animation", 0, _ => JsValue.From(NewObject()), animationPrototype);
         Method(animationPrototype, "commitStyles", 0, (_, _) => JsValue.Undefined);
         var media = new JsObject { Prototype = _htmlElementPrototype };
+        Method(media, "pause", 0, (_, _) => JsValue.Undefined);
+        Method(media, "load", 0, (_, _) => JsValue.Undefined);
+        Method(media, "play", 0, (_, _) => ResolvedPromise());
+        Method(media, "canPlayType", 1, (_, args) => CanPlayType(Arg(args, 0).ToJsString(), audio: false));
+        Accessor(media, "paused", _ => JsValue.From(true));
+        Accessor(media, "ended", _ => JsValue.From(false));
+        Accessor(media, "currentTime", _ => JsValue.From(0d), (_, _) => { });
+        Accessor(media, "duration", _ => JsValue.From(double.NaN));
+        Accessor(media, "volume", _ => JsValue.From(1d), (_, _) => { });
+        Accessor(media, "muted", _ => JsValue.From(false), (_, _) => { });
         Constructor("HTMLMediaElement", 0, _ => throw TypeError("Illegal constructor"), media);
         _htmlPrototypes["video"].Prototype = _htmlPrototypes["audio"].Prototype = media;
         Constructor("HTMLCanvasElement", 0, _ => throw TypeError("Illegal constructor"), _canvasPrototype);
@@ -447,7 +479,6 @@ internal sealed partial class HtmlScriptHost
             navigator.DefineOwnProperty("onLine", PropertyDescriptor.Data(JsValue.From(true), configurable: true));
             navigator.DefineOwnProperty("hardwareConcurrency", PropertyDescriptor.Data(JsValue.From((double)Math.Max(1, Environment.ProcessorCount)), configurable: true));
             navigator.DefineOwnProperty("deviceMemory", PropertyDescriptor.Data(JsValue.From(0d), configurable: true));
-            navigator.DefineOwnProperty("userAgentData", PropertyDescriptor.Data(JsValue.From(NewObject()), configurable: true));
             navigator.DefineOwnProperty("permissions", PropertyDescriptor.Data(JsValue.From(NewObject()), configurable: true));
             navigator.DefineOwnProperty("mediaCapabilities", PropertyDescriptor.Data(JsValue.From(NewObject()), configurable: true));
         }
@@ -562,7 +593,18 @@ internal sealed partial class HtmlScriptHost
 
     private sealed class StorageObject : JsObject, ILiveScriptObject
     {
+        private readonly Dictionary<string, string>? _backend;
         public OrderedDictionary<string, string> Items { get; } = new(StringComparer.Ordinal);
+
+        public StorageObject(JsObject prototype, Dictionary<string, string>? backend)
+        {
+            Prototype = prototype;
+            _backend = backend;
+            if (backend is not null)
+                foreach (var (key, value) in backend) Items[key] = value;
+        }
+
+        internal void Sync() { if (_backend is null) return; _backend.Clear(); foreach (var (key, value) in Items) _backend[key] = value; }
         public override string HostObjectTag => "Storage";
         public override IEnumerable<string> OwnPropertyKeys() => Items.Keys.Where(key => !Prototype!.HasProperty(key));
         public override PropertyDescriptor? GetOwnProperty(string key) =>
@@ -572,8 +614,9 @@ internal sealed partial class HtmlScriptHost
         {
             if (descriptor.Value is not { } value) return false;
             Items[key] = value.ToJsString();
+            Sync();
             return true;
         }
-        public override bool Delete(string key) { Items.Remove(key); return true; }
+        public override bool Delete(string key) { Items.Remove(key); Sync(); return true; }
     }
 }

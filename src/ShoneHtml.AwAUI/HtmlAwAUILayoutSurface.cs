@@ -337,12 +337,9 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
                 shadows = Array.ConvertAll(layers, s => new TextShadow((float)s.X.Value, (float)s.Y.Value, (float)s.Blur.Value,
                     s.Color is { } color ? Ink(color) : ToUiColor(htmlStyle.Color)));
         }
-        var key = new PaintTextKey(text, htmlStyle, decoration);
-        if (!_paintTextLayouts.TryGetValue(key, out var layout))
+        var style = new TextStyle
         {
-            var style = new TextStyle
-            {
-                FontFamilies = htmlStyle.FontFamily is { Length: > 0 } family ? new[] { family } : Array.Empty<string>(),
+                FontFamilies = ResolveFontFamilies(htmlStyle),
                 FontSize = Math.Clamp((float)htmlStyle.FontSize, 1, TextStyle.MaxFontSize),
                 FontWeight = htmlStyle.Bold ? FontWeight.Bold : FontWeight.Normal,
                 FontStyle = htmlStyle.Italic ? FontStyle.Italic : FontStyle.Normal,
@@ -360,12 +357,35 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
                     "double" => TextDecorationStyle.Double,
                     _ => TextDecorationStyle.Solid
                 },
-                Shadows = shadows
-            };
+            Shadows = shadows
+        };
+        var key = new PaintTextKey(text, htmlStyle, decoration);
+        if (!_paintTextLayouts.TryGetValue(key, out var layout))
+        {
             layout = context.TextEngine.CreateLayout(text, new ParagraphStyle { TextStyle = style });
             CacheTextLayout(key, layout);
         }
-        layout.PaintDirect(context.DrawingContext, new UiPoint(bounds.X, bounds.Y));
+        if (htmlStyle.LetterSpacing == 0 && htmlStyle.WordSpacing == 0)
+        {
+            layout.PaintDirect(context.DrawingContext, new UiPoint(bounds.X, bounds.Y));
+            return;
+        }
+
+        var x = bounds.X;
+        var enumerator = System.Globalization.StringInfo.GetTextElementEnumerator(text);
+        while (enumerator.MoveNext())
+        {
+            var grapheme = enumerator.GetTextElement();
+            var fragmentKey = new PaintTextKey(grapheme, htmlStyle, decoration);
+            if (!_paintTextLayouts.TryGetValue(fragmentKey, out var fragment))
+            {
+                fragment = context.TextEngine.CreateLayout(grapheme, new ParagraphStyle { TextStyle = style });
+                CacheTextLayout(fragmentKey, fragment);
+            }
+            fragment.PaintDirect(context.DrawingContext, new UiPoint(x, bounds.Y));
+            x += (float)(fragment.Width + htmlStyle.LetterSpacing * grapheme.Length +
+                (grapheme == " " ? htmlStyle.WordSpacing : 0));
+        }
     }
 
     private void EnsureLayout(float width, float height, TextEngine textEngine)
@@ -425,7 +445,7 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         if (_textMeasures.TryGetValue(key, out var cached)) return cached;
         var style = new TextStyle
         {
-            FontFamilies = htmlStyle.FontFamily is { Length: > 0 } family ? new[] { family } : Array.Empty<string>(),
+            FontFamilies = ResolveFontFamilies(htmlStyle),
             FontSize = Math.Clamp((float)htmlStyle.FontSize, 1, TextStyle.MaxFontSize),
             FontWeight = htmlStyle.Bold ? FontWeight.Bold : FontWeight.Normal,
             FontStyle = htmlStyle.Italic ? FontStyle.Italic : FontStyle.Normal,
@@ -443,6 +463,31 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         else cached = new LayoutSize(layout.Width, layout.Height);
         CacheTextMeasure(key, cached);
         return cached;
+    }
+
+    private static string[] ResolveFontFamilies(HtmlTextStyle style)
+    {
+        var source = style.FontFamilyList ?? style.FontFamily;
+        if (string.IsNullOrWhiteSpace(source)) return Array.Empty<string>();
+
+        List<string> families = [];
+        var start = 0;
+        var quote = (char)0;
+        for (var index = 0; index <= source.Length; index++)
+        {
+            var current = index < source.Length ? source[index] : ',';
+            if (quote != 0)
+            {
+                if (current == quote && (index == 0 || source[index - 1] != (char)92)) quote = (char)0;
+                continue;
+            }
+            if (current is (char)39 or (char)34) { quote = current; continue; }
+            if (current != ',') continue;
+            var family = source[start..index].Trim().Trim((char)34, (char)39);
+            if (family.Length > 0) families.Add(family);
+            start = index + 1;
+        }
+        return families.Count == 0 ? Array.Empty<string>() : [.. families];
     }
 
     private void CacheTextLayout(PaintTextKey key, TextLayout layout)

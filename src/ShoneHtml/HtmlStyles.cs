@@ -10,11 +10,18 @@ namespace ShoneHtml;
 
 public readonly record struct HtmlTextStyle(string? FontFamily, double FontSize, bool Bold, bool Italic, Color Color)
 {
+    /// <summary>The ordered CSS font-family fallback list.</summary>
+    public string? FontFamilyList { get; init; }
+    /// <summary>Resolved letter spacing in CSS pixels for painting.</summary>
+    public double LetterSpacing { get; init; }
+    /// <summary>Resolved word spacing in CSS pixels for painting.</summary>
+    public double WordSpacing { get; init; }
+
     // ShoneHtml uses a dark canvas unless a document supplies its own CSS colors.
     public static readonly HtmlTextStyle Default = new(null, 16, false, false, Color.FromRgb(232, 232, 232));
 }
 
-internal enum HtmlDisplay { Inline, Block, InlineBlock, None, Flex, InlineFlex, Grid, InlineGrid, ListItem }
+internal enum HtmlDisplay { Inline, Block, InlineBlock, Contents, None, Flex, InlineFlex, Grid, InlineGrid, ListItem }
 internal enum HtmlBorderStyle { None, Solid, Dashed, Dotted, Double, Groove, Ridge, Inset, Outset }
 internal enum HtmlPosition { Static, Relative, Absolute, Fixed, Sticky }
 internal enum HtmlFloat { None, Left, Right }
@@ -310,6 +317,12 @@ internal sealed partial class HtmlStyles
         style.TextIndent = ResolveFontUnits(style.TextIndent);
         style.BorderSpacingX = ResolveFontUnits(style.BorderSpacingX);
         style.BorderSpacingY = ResolveFontUnits(style.BorderSpacingY);
+        style.Text = style.Text with
+        {
+            FontFamilyList = style.FontFamilyList,
+            LetterSpacing = style.LetterSpacing.Resolve(0, font, rootFont),
+            WordSpacing = style.WordSpacing.Resolve(0, font, rootFont)
+        };
         CssLength ResolveFontUnits(CssLength length) => length.Unit is CssUnit.Em or CssUnit.Rem ? new(length.Resolve(0, font, rootFont)) : length;
         if (forPaint)
         {
@@ -462,6 +475,56 @@ internal sealed partial class HtmlStyles
     private static IElement? Previous(IElement element, char relation) => relation is ' ' or '>'
         ? element.ParentElement : element.PreviousElementSibling;
 
+    private bool MatchesSelectorList(IElement element, string selectors, bool negate)
+    {
+        var matched = false;
+        foreach (var selector in SplitSelectorList(selectors))
+        {
+            if (!Rule.TryParse(selector, [], [], 0, out var rule)) continue;
+            if (Matches(rule, element)) { matched = true; break; }
+        }
+        return negate ? !matched : matched;
+    }
+
+    private bool MatchesHasSelector(IElement element, string selectors)
+    {
+        foreach (var selector in SplitSelectorList(selectors))
+        {
+            var childOnly = selector.StartsWith('>');
+            var candidateSelector = childOnly ? selector[1..].TrimStart() : selector;
+            if (!Rule.TryParse(candidateSelector, [], [], 0, out var rule)) continue;
+            var candidates = childOnly ? element.Children : element.QuerySelectorAll("*");
+            foreach (var candidate in candidates)
+                if (Matches(rule, candidate)) return true;
+        }
+        return false;
+    }
+
+    private static IEnumerable<string> SplitSelectorList(string text)
+    {
+        var start = 0;
+        var depth = 0;
+        var quote = (char)0;
+        for (var index = 0; index <= text.Length; index++)
+        {
+            var current = index < text.Length ? text[index] : ',';
+            if (quote != 0)
+            {
+                if (current == quote && (index == 0 || text[index - 1] != (char)92)) quote = (char)0;
+                continue;
+            }
+            if (current is (char)39 or (char)34) { quote = current; continue; }
+            if (current == '(') depth++;
+            else if (current == ')') depth = Math.Max(0, depth - 1);
+            else if (current == ',' && depth == 0)
+            {
+                var part = text[start..index].Trim();
+                if (part.Length > 0) yield return part;
+                start = index + 1;
+            }
+        }
+    }
+
     private static readonly char[] HtmlSpace = [' ', '\t', '\r', '\n', '\f'];
 
     private bool MatchesPseudo(IElement element, string pseudo) => pseudo switch
@@ -480,6 +543,12 @@ internal sealed partial class HtmlStyles
         "link" or "any-link" => element.LocalName is "a" or "area" && element.HasAttribute("href"),
         "root" => element.Parent is IDocument,
         _ when pseudo.StartsWith("state(", StringComparison.Ordinal) => HtmlScriptHost.HasCustomState(element, pseudo[6..^1]),
+        _ when pseudo.StartsWith("is(", StringComparison.Ordinal) || pseudo.StartsWith("where(", StringComparison.Ordinal)
+            => MatchesSelectorList(element, pseudo.StartsWith("is(", StringComparison.Ordinal) ? pseudo[3..^1] : pseudo[6..^1], negate: false),
+        _ when pseudo.StartsWith("not(", StringComparison.Ordinal)
+            => MatchesSelectorList(element, pseudo[4..^1], negate: true),
+        _ when pseudo.StartsWith("has(", StringComparison.Ordinal)
+            => MatchesHasSelector(element, pseudo[4..^1]),
         "first-child" => element.PreviousElementSibling is null,
         "last-child" => element.NextElementSibling is null,
         "only-child" => element.PreviousElementSibling is null && element.NextElementSibling is null,
@@ -998,7 +1067,7 @@ internal sealed partial class HtmlStyles
                 part.Attributes.All(attribute => ValidName(attribute.Name) && attribute.Flag != 's') &&
                 part.Pseudos.All(pseudo => pseudo is "checked" or "disabled" or "enabled" or "required" or "optional" or
                     "focus" or "focus-within" or "popover-open" or "hover" or "active" or "link" or "any-link" or "root" or
-                    "first-child" or "last-child" or "only-child"));
+                    "first-child" or "last-child" or "only-child" || pseudo.StartsWith("is(") || pseudo.StartsWith("where(") || pseudo.StartsWith("not(") || pseudo.StartsWith("has(")));
         }
         if (text.Length < 3) return false;
         // CSS.supports accepts a bare declaration as well as a parenthesized condition.
@@ -1012,7 +1081,7 @@ internal sealed partial class HtmlStyles
 
     private static HtmlDisplay? ParseDisplay(string value) => value switch
     {
-        "none" => HtmlDisplay.None, "block" => HtmlDisplay.Block, "inline" => HtmlDisplay.Inline, "list-item" => HtmlDisplay.ListItem,
+        "none" => HtmlDisplay.None, "block" => HtmlDisplay.Block, "inline" => HtmlDisplay.Inline, "contents" => HtmlDisplay.Contents, "list-item" => HtmlDisplay.ListItem,
         "inline-block" => HtmlDisplay.InlineBlock, "flex" => HtmlDisplay.Flex, "inline-flex" => HtmlDisplay.InlineFlex,
         "grid" => HtmlDisplay.Grid, "inline-grid" => HtmlDisplay.InlineGrid, _ => null
     };
@@ -1209,7 +1278,11 @@ internal sealed partial class HtmlStyles
                 if (inherit || initial || keyword == "unset")
                 {
                     style.FontFamilyList = initial ? null : parent.FontFamilyList;
-                    style.Text = style.Text with { FontFamily = initial ? null : parent.Text.FontFamily };
+                    style.Text = style.Text with
+                    {
+                        FontFamily = initial ? null : parent.Text.FontFamily,
+                        FontFamilyList = initial ? null : parent.Text.FontFamilyList
+                    };
                 }
                 else
                 {
@@ -1218,7 +1291,7 @@ internal sealed partial class HtmlStyles
                     if (family.Length > 0)
                     {
                         style.FontFamilyList = value;
-                        style.Text = style.Text with { FontFamily = family };
+                        style.Text = style.Text with { FontFamily = family, FontFamilyList = value };
                     }
                 }
                 break;
@@ -1406,6 +1479,11 @@ internal sealed partial class HtmlStyles
                     if (letter) style.LetterSpacing = distance;
                     else style.WordSpacing = distance;
                 }
+                style.Text = style.Text with
+                {
+                    LetterSpacing = style.LetterSpacing.Resolve(0, style.Text.FontSize, rootFont),
+                    WordSpacing = style.WordSpacing.Resolve(0, style.Text.FontSize, rootFont)
+                };
                 break;
             case "object-fit":
                 if (keyword is "fill" or "contain" or "cover" or "none" or "scale-down") style.ObjectFit = keyword;
@@ -2288,19 +2366,46 @@ internal sealed partial class HtmlStyles
                 if (name is null) return false;
                 if (prefix == '#') (ids ??= []).Add(name);
                 else if (prefix == '.') (classes ??= []).Add(name);
-                else if (name.Equals("state", StringComparison.OrdinalIgnoreCase) && text.StartsWith("("))
+                else if (text.StartsWith("(") && name.Equals("state", StringComparison.OrdinalIgnoreCase))
                 {
-                    text = text[1..].TrimStart();
-                    var state = ReadName(ref text);
-                    text = text.TrimStart();
-                    if (state is null || !text.StartsWith(")")) return false;
-                    text = text[1..];
+                    if (!ReadParenthesized(ref text, out var state)) return false;
                     (pseudos ??= []).Add($"state({state})");
+                }
+                else if (text.StartsWith("(") && name is "is" or "where" or "not")
+                {
+                    if (!ReadParenthesized(ref text, out var selectors)) return false;
+                    (pseudos ??= []).Add(name.ToLowerInvariant() + "(" + selectors + ")");
                 }
                 else (pseudos ??= []).Add(name.ToLowerInvariant());
             }
             compound = new(tag, ids?.ToArray() ?? [], classes?.ToArray() ?? [], attributes?.ToArray() ?? [], pseudos?.ToArray() ?? []);
             return true;
+        }
+
+        private static bool ReadParenthesized(ref ReadOnlySpan<char> text, out string value)
+        {
+            value = "";
+            if (text.IsEmpty || text[0] != '(') return false;
+            var depth = 0;
+            var quote = (char)0;
+            for (var index = 0; index < text.Length; index++)
+            {
+                var current = text[index];
+                if (quote != 0)
+                {
+                    if (current == quote && (index == 0 || text[index - 1] != (char)92)) quote = (char)0;
+                    continue;
+                }
+                if (current is (char)39 or (char)34) { quote = current; continue; }
+                if (current == '(') depth++;
+                else if (current == ')' && --depth == 0)
+                {
+                    value = text[1..index].ToString();
+                    text = text[(index + 1)..];
+                    return true;
+                }
+            }
+            return false;
         }
 
         internal static string? ReadName(ref ReadOnlySpan<char> text)

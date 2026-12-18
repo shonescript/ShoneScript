@@ -640,6 +640,11 @@ public sealed partial class HtmlLayout
                 flow.BreakLine(style);
                 return false;
             }
+            if (style.Display == HtmlDisplay.Contents)
+            {
+                frame = new(element, HtmlShadowDom.FirstChild(element), style, flow, flow, -1, default, default, default, default);
+                return true;
+            }
 
             var closed = IsClosedDisclosure(element);
             var first = closed ? HtmlPage.FirstSummary(element) : HtmlShadowDom.FirstChild(element);

@@ -9,6 +9,7 @@ internal sealed partial class HtmlResources : IDisposable
 {
     private readonly HttpClient _client;
     private readonly HtmlBrowserOptions _options;
+    private readonly CookieContainer _cookies = new(64, 64, 8192);
 
     public HtmlResources(HtmlBrowserOptions options)
     {
@@ -38,10 +39,20 @@ internal sealed partial class HtmlResources : IDisposable
     internal static Uri WithoutFragment(Uri address) => address.Fragment.Length == 0
         ? address : new UriBuilder(address) { Fragment = "" }.Uri;
 
+    internal CookieContainer Cookies => _cookies;
+    internal string GetCookieHeader(Uri address) => _cookies.GetCookieHeader(address);
+    internal string GetScriptCookieHeader(Uri address) => string.Join("; ", _cookies.GetCookies(address)
+        .Cast<Cookie>().Where(cookie => !cookie.HttpOnly).Select(cookie => $"{cookie.Name}={cookie.Value}"));
+    internal void SetCookie(Uri address, string field)
+    {
+        try { _cookies.SetCookies(address, field); }
+        catch (CookieException) { /* Ignore malformed page cookies. */ }
+    }
+
     public async Task<HtmlResource> LoadAsync(Uri address, CancellationToken cancellationToken,
         HttpMethod? method = null, byte[]? body = null, string? contentType = null,
         IReadOnlyDictionary<string, string>? headers = null, Func<Uri, Uri, bool>? allowRedirect = null,
-        string? encodedFormQuery = null, CookieContainer? xhrCookies = null)
+        string? encodedFormQuery = null, CookieContainer? xhrCookies = null, bool includeCookies = true)
     {
         if (!IsHttpAddress(address))
             throw new HttpRequestException("Only HTTP(S) addresses without user information are supported.");
@@ -52,6 +63,7 @@ internal sealed partial class HtmlResources : IDisposable
         deadline.CancelAfter(_options.RequestTimeout);
         var token = deadline.Token;
         method ??= HttpMethod.Get;
+        var cookieJar = xhrCookies ?? (includeCookies ? _cookies : new CookieContainer());
         try
         {
             for (var redirects = 0; ; redirects++)
@@ -76,7 +88,7 @@ internal sealed partial class HtmlResources : IDisposable
                 }
 
                 // Recompute for the actual path on every hop. Credentialed XHR never follows redirects.
-                if (xhrCookies?.GetCookieHeader(address) is { Length: > 0 } cookies)
+                if (cookieJar.GetCookieHeader(address) is { Length: > 0 } cookies)
                     request.Headers.Add("Cookie", cookies);
                 using var response = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token)
                     .ConfigureAwait(false);
@@ -111,11 +123,16 @@ internal sealed partial class HtmlResources : IDisposable
                 var responseHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var header in response.Headers.Concat(response.Content.Headers))
                     responseHeaders[header.Key] = string.Join(", ", header.Value);
+                var cookieFields = response.Headers.TryGetValues("Set-Cookie", out var fields) ? fields.ToArray() : [];
+                foreach (var field in cookieFields)
+                {
+                    try { cookieJar.SetCookies(address, field); }
+                    catch (CookieException) { /* Ignore malformed page cookies. */ }
+                }
                 return new HtmlResource(address, response.StatusCode, bytes,
                     response.Content.Headers.ContentType?.ToString(), responseHeaders, redirects > 0)
                 {
-                    CookieFields = xhrCookies is not null && response.Headers.TryGetValues("Set-Cookie", out var fields)
-                        ? fields.ToArray() : []
+                    CookieFields = xhrCookies is not null ? cookieFields : []
                 };
             }
         }

@@ -143,8 +143,12 @@ internal sealed partial class HtmlScriptHost
         });
         Accessor(_documentPrototype, "head", e => Wrap(Document(e).Head));
         Accessor(_documentPrototype, "doctype", e => Wrap(Document(e).Doctype));
-        // Requests do not carry cookies; expose the same disabled-cookie behavior to scripts.
-        Accessor(_documentPrototype, "cookie", _ => JsValue.From(""), (_, _) => { });
+        Accessor(_documentPrototype, "cookie", _ => JsValue.From(_page.Browser is { } browser && _page.Address is { } address
+            ? browser.Resources.GetScriptCookieHeader(address) : ""), (_, value) =>
+        {
+            if (_page.Browser is { } browser && _page.Address is { } address)
+                browser.Resources.SetCookie(address, value.ToJsString());
+        });
         Accessor(_documentPrototype, "referrer", e => JsValue.From(Document(e).Referrer ?? ""));
         Method(_documentPrototype, "hasFocus", 0, (e, _) => JsValue.From(Document(e) == _page.Document && _page.FocusedElement is not null));
         Method(_documentPrototype, "createComment", 1, (e, a) =>

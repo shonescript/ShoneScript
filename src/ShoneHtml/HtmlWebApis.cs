@@ -67,9 +67,36 @@ internal sealed partial class HtmlScriptHost
         var navigator = NewObject();
         Accessor(navigator, "userAgent", _ => JsValue.From(_page.Browser?.Options.UserAgent ?? HtmlBrowser.DefaultUserAgent));
         Accessor(navigator, "platform", _ => JsValue.From(HtmlBrowser.Platform));
+        var userAgentData = NewObject();
+        var brands = NewArray();
+        var ua = _page.Browser?.Options.UserAgent ?? HtmlBrowser.DefaultUserAgent;
+        var chrome = System.Text.RegularExpressions.Regex.Match(ua, @"Chrome/(\d+)").Groups[1].Value;
+        var brand = NewObject();
+        brand.DefineOwnProperty("brand", PropertyDescriptor.Data(JsValue.From("Chromium"), enumerable: true));
+        brand.DefineOwnProperty("version", PropertyDescriptor.Data(JsValue.From(chrome.Length > 0 ? chrome : "1"), enumerable: true));
+        brands.Add(JsValue.From(brand));
+        Accessor(userAgentData, "brands", _ => JsValue.From(brands));
+        Accessor(userAgentData, "mobile", _ => JsValue.From(false));
+        Accessor(userAgentData, "platform", _ => JsValue.From(OperatingSystem.IsWindows() ? "Windows" : OperatingSystem.IsMacOS() ? "macOS" : "Linux"));
+        Method(userAgentData, "getHighEntropyValues", 1, (_, args) =>
+        {
+            var result = NewObject();
+            result.DefineOwnProperty("brands", PropertyDescriptor.Data(JsValue.From(brands), configurable: true));
+            result.DefineOwnProperty("mobile", PropertyDescriptor.Data(JsValue.From(false), configurable: true));
+            result.DefineOwnProperty("platform", PropertyDescriptor.Data(userAgentData.Get("platform"), configurable: true));
+            result.DefineOwnProperty("platformVersion", PropertyDescriptor.Data(JsValue.From("10.0"), configurable: true));
+            result.DefineOwnProperty("architecture", PropertyDescriptor.Data(JsValue.From("x86"), configurable: true));
+            result.DefineOwnProperty("bitness", PropertyDescriptor.Data(JsValue.From("64"), configurable: true));
+            Action<JsValue> resolve;
+            Action<JsValue> reject;
+            var promise = _engine.CreatePromise(out resolve, out reject);
+            resolve(JsValue.From(result));
+            return promise;
+        });
+        Accessor(navigator, "userAgentData", _ => JsValue.From(userAgentData));
         Accessor(navigator, "language", _ => languages.Get("0"));
         Accessor(navigator, "languages", _ => JsValue.From(languages));
-        Accessor(navigator, "cookieEnabled", _ => JsValue.From(false));
+        Accessor(navigator, "cookieEnabled", _ => JsValue.From(_page.Browser is not null && _page.Address is { Scheme: "http" or "https" }));
         Method(navigator, "javaEnabled", 0, (_, _) => JsValue.From(false));
         Accessor(navigator, "maxTouchPoints", _ => JsValue.From(0d));
         Accessor(_window, "navigator", _ => JsValue.From(navigator));

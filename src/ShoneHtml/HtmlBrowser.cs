@@ -67,6 +67,7 @@ public sealed class HtmlBrowser : IDisposable
     private sealed record Entry(Navigation Request, Uri Address, long DocumentId, double ScrollX, double Scroll, object? State = null);
     private static readonly Uri BlankAddress = new("about:blank");
     private readonly List<Entry> _history = [];
+    private readonly Dictionary<(string Origin, bool Session), Dictionary<string, string>> _storage = [];
     private readonly BrowserContext? _ownedContext;
     private readonly HtmlPublicNetwork? _publicNetwork;
     private long _rendererGeneration;
@@ -132,6 +133,15 @@ public sealed class HtmlBrowser : IDisposable
     internal SynchronizationContext Context { get; }
     internal int HistoryLength => _history.Count;
     internal object? HistoryState => _index < 0 ? null : _history[_index].State;
+
+    internal Dictionary<string, string> GetStorage(Uri? address, bool session)
+    {
+        var origin = address is { } uri && HtmlResources.IsHttpAddress(uri)
+            ? uri.GetLeftPart(UriPartial.Authority).ToLowerInvariant() : "about:blank";
+        var key = (origin, session);
+        if (!_storage.TryGetValue(key, out var values)) _storage[key] = values = new(StringComparer.Ordinal);
+        return values;
+    }
 
     public Task NavigateAsync(string address)
     {

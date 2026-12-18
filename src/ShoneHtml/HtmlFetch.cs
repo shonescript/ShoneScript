@@ -45,7 +45,7 @@ internal sealed partial class HtmlScriptHost
         Accessor(_requestPrototype, "method", e => JsValue.From(AsRequest(e).Method));
         Accessor(_requestPrototype, "mode", e => JsValue.From(AsRequest(e).Mode));
         Accessor(_requestPrototype, "redirect", e => JsValue.From(AsRequest(e).Redirect));
-        Accessor(_requestPrototype, "credentials", _ => JsValue.From("omit"));
+        Accessor(_requestPrototype, "credentials", e => JsValue.From(AsRequest(e).Credentials));
         Accessor(_requestPrototype, "signal", e => JsValue.From(AsRequest(e).Signal));
         BindBody(_requestPrototype);
         Constructor("Request", 1, a => JsValue.From(CreateRequest(Arg(a, 0), Arg(a, 1))), _requestPrototype);
@@ -107,11 +107,16 @@ internal sealed partial class HtmlScriptHost
         CookieContainer? jar = null;
         if (withCredentials)
         {
-            var key = request.Address.GetLeftPart(UriPartial.Authority);
-            if (!_xhrCookies.TryGetValue(key, out jar))
+            if (browser is not null)
+                jar = browser.Resources.Cookies;
+            else
             {
-                if (_xhrCookies.Count >= 32) throw BudgetError("Page XHR origin limit exceeded");
-                _xhrCookies[key] = jar = new CookieContainer(20, 20, 4096);
+                var key = request.Address.GetLeftPart(UriPartial.Authority);
+                if (!_xhrCookies.TryGetValue(key, out jar))
+                {
+                    if (_xhrCookies.Count >= 32) throw BudgetError("Page XHR origin limit exceeded");
+                    _xhrCookies[key] = jar = new CookieContainer(20, 20, 4096);
+                }
             }
         }
         if (Interlocked.Increment(ref _fetches) > 64)
@@ -226,7 +231,7 @@ internal sealed partial class HtmlScriptHost
                 ? await renderer.LoadAsync(new(HtmlPublicRequestKind.Fetch, request.Address.AbsoluteUri, request.Method, body, headers,
                     request.Mode, request.Redirect), linked.Token).ConfigureAwait(false)
                 : await browser!.Resources.LoadAsync(request.Address, linked.Token, new HttpMethod(request.Method), body, headers: headers,
-                    allowRedirect: AllowRedirect, xhrCookies: jar).ConfigureAwait(false);
+                    allowRedirect: AllowRedirect, xhrCookies: jar, includeCookies: request.Credentials == "same-origin" && !cross).ConfigureAwait(false);
             if (renderer is not null && (!HtmlResources.SameOrigin(request.Address, response.Address) ||
                 response.Redirected && (cross || request.Redirect == "error"))) throw new HttpRequestException("Redirect blocked by fetch policy");
             bool opaque = cross && request.Mode == "no-cors";
@@ -304,7 +309,11 @@ internal sealed partial class HtmlScriptHost
         foreach (var name in headers.Fields.Keys.Where(IsForbiddenRequestHeader).ToArray()) headers.Fields.Remove(name);
         if (mode == "no-cors" && !IsSimpleRequest(method, headers.Fields)) throw TypeError("Request is not permitted in no-cors mode");
         var signal = Read("signal") is { Type: not (JsType.Undefined or JsType.Null) } signalValue ? AsSignal(signalValue) : existing?.Signal ?? NewSignal();
-        return new RequestObject(body.Text, headers, address!, method, mode, redirect, signal) { Prototype = _requestPrototype };
+        return new RequestObject(body.Text, headers, address!, method, mode, redirect, signal)
+        {
+            Credentials = ReadText("credentials", existing?.Credentials ?? "omit"),
+            Prototype = _requestPrototype
+        };
     }
 
     private HeadersObject CreateHeaders(JsValue input)
@@ -397,6 +406,7 @@ internal sealed partial class HtmlScriptHost
         public string Method { get; } = method;
         public string Mode { get; } = mode;
         public string Redirect { get; } = redirect;
+        public string Credentials { get; init; } = "omit";
         public AbortSignal Signal { get; } = signal;
     }
     private sealed class ResponseObject(byte[]? bytes, HeadersObject headers, string url, int status, string statusText, bool redirected, string type) : BodyObject(null, headers)
