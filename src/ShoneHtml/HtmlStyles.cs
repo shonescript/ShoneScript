@@ -1051,6 +1051,14 @@ internal sealed partial class HtmlStyles
             (parts.Length == 1 || name == "gap" && TryGap(parts[1], out _));
     }
 
+    internal static string NormalizePropertyName(string name)
+    {
+        name = name.StartsWith("--", StringComparison.Ordinal) ? name : name.ToLowerInvariant();
+        return name is "-webkit-transform" or "-moz-transform" or "-ms-transform" or "-o-transform" ? "transform" :
+            name is "-webkit-transform-origin" or "-moz-transform-origin" or "-ms-transform-origin" or "-o-transform-origin"
+                ? "transform-origin" : name;
+    }
+
     private static Declaration[] ReadDeclarations(ReadOnlySpan<char> css)
     {
         List<Declaration> declarations = [];
@@ -1063,7 +1071,7 @@ internal sealed partial class HtmlStyles
             if (colon <= 0)
                 continue;
             var name = declaration[..colon].Trim().ToString();
-            if (!name.StartsWith("--", StringComparison.Ordinal)) name = name.ToLowerInvariant();
+            name = NormalizePropertyName(name);
             var value = declaration[(colon + 1)..].Trim();
             var bang = FindDelimiter(value, "!");
             var important = bang >= 0 && value[(bang + 1)..].Trim().Equals("important", StringComparison.OrdinalIgnoreCase);

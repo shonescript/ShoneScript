@@ -420,7 +420,7 @@ internal sealed partial class HtmlScriptHost
             host.SetStyle(element, string.Join(' ', values.Select(pair => $"{pair.Key}: {pair.Value.Value}{(pair.Value.Important ? " !important" : "")};")));
         }
 
-        private static string Normalize(string name) => name.StartsWith("--", StringComparison.Ordinal) ? name : name.ToLowerInvariant();
+        private static string Normalize(string name) => HtmlStyles.NormalizePropertyName(name);
 
         private Dictionary<string, (string Value, bool Important)> Read()
         {

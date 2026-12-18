@@ -4,6 +4,27 @@ namespace ShoneHtml.Tests;
 
 public sealed class HtmlTransformAnimationTests
 {
+    [Fact]
+    public void VendorPrefixedTransformStyleAliasFeedsComputedTransform()
+    {
+        using var page = HtmlPage.Parse("""
+            <style>#from-sheet { -webkit-transform: rotate(45deg); }</style>
+            <div id="from-script" style="width:13px;height:128px"></div>
+            <div id="from-sheet" style="width:13px;height:128px"></div>
+            <script>
+              const needle = document.getElementById('from-script');
+              needle.style.WebkitTransform = 'translate(0px, 50px) rotate(45deg) translate(0px, -50px)';
+              needle.style.WebkitTransformOrigin = '50px 50px';
+            </script>
+            """);
+
+        var scriptTransform = page.GetComputedStyle(page.Document.GetElementById("from-script")!)["transform"];
+        var sheetTransform = page.GetComputedStyle(page.Document.GetElementById("from-sheet")!)["transform"];
+        Assert.StartsWith("matrix(", scriptTransform);
+        Assert.StartsWith("matrix(", sheetTransform);
+        Assert.DoesNotContain("-webkit-transform", page.Document.GetElementById("from-script")!.GetAttribute("style"));
+    }
+
     [Theory]
     [InlineData(500, 320)]
     [InlineData(240, 240)]
@@ -39,6 +60,27 @@ public sealed class HtmlTransformAnimationTests
         Assert.Equal(middle.Bounds, middle.ImageBounds);
         frame.AnimationTime = TimeSpan.FromSeconds(4);
         Assert.Equal(start.Bounds, Image().Bounds);
+    }
+
+    [Fact]
+    public void PrefixedTransformDeclarationsAndCssomStyleAliasesUseStandardTransform()
+    {
+        using var page = HtmlPage.Parse("""
+            <style>#from-sheet { -webkit-transform: rotate(45deg); }</style>
+            <div id="from-script" style="width:13px;height:128px"></div>
+            <div id="from-sheet" style="width:13px;height:128px"></div>
+            <script>
+              const needle = document.getElementById('from-script');
+              needle.style.WebkitTransform = 'translate(0px, 50px) rotate(45deg) translate(0px, -50px)';
+              needle.style.WebkitTransformOrigin = '50px 50px';
+            </script>
+            """);
+
+        var scriptElement = page.Document.GetElementById("from-script")!;
+        var sheetElement = page.Document.GetElementById("from-sheet")!;
+        Assert.StartsWith("matrix(", page.GetComputedStyle(scriptElement)["transform"]);
+        Assert.StartsWith("matrix(", page.GetComputedStyle(sheetElement)["transform"]);
+        Assert.DoesNotContain("-webkit-transform", scriptElement.GetAttribute("style"));
     }
 
     [Fact]
