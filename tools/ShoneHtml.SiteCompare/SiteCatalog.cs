@@ -6,7 +6,7 @@ internal static class SiteCatalog
 {
     // Common mainland-China sites, spanning search, portal, e-commerce, social, video, tech,
     // government, map and travel — the mix a desktop browser must actually survive.
-    public static readonly Site Default = new("arc", "UiArc", "UI组件", "https://uiarc.dev/");
+    public static readonly Site Default = new("fishbowl", "Toolshu Fishbowl", "示例", "https://toolshu.com/fishbowl");
     public static Site[] AllSites => [.. Sites, Default];
 
     public static readonly Site[] Sites =
