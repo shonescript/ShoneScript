@@ -187,7 +187,8 @@ internal sealed partial class HtmlScriptHost
     private void FireLoad()
     {
         Dispatch(_window, NewEvent("load", false, false));
-        if (_engine is HtmlJauntScriptHost jaunt)
+        // Bing's legacy event.custom layer remaps window load listeners onto its onP1 event bus.
+        if (_engine is HtmlJauntScriptHost jaunt && !_budget.Exceeded && !_checkpointFailed)
             jaunt.DispatchLegacyPageEvent("onP1");
         DrainJobs("load");
     }

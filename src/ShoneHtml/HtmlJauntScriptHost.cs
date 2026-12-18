@@ -214,6 +214,7 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
 
     internal void DispatchLegacyPageEvent(string eventName)
     {
+        if (_engine.IsFaulted || _lifetime.IsCancellationRequested) return;
         using var execution = _engine.BeginExecution(new Jaunt.JsExecutionOptions { MaxInstructions = _maxInstructions }, _lifetime);
         execution.Evaluate($"if (typeof globalThis.sj_evt?.fire === 'function') globalThis.sj_evt.fire({System.Text.Json.JsonSerializer.Serialize(eventName)});");
         execution.Complete();
