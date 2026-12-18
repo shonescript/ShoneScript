@@ -7,6 +7,10 @@
   <Folder Name="/benchmarks/">
     <Project Path="benchmarks/ShoneScript.Benchmarks/ShoneScript.Benchmarks.csproj" />
   </Folder>
+  <Folder Name="/Jaunt/">
+    <Project Path="../Jaunt/src/Jaunt.Generators/Jaunt.Generators.csproj" />
+    <Project Path="../Jaunt/src/Jaunt/Jaunt.csproj" />
+  </Folder>
   <Folder Name="/samples/">
     <Project Path="samples/ShoneHtml.AwAUI.Demo/ShoneHtml.AwAUI.Demo.csproj" />
     <Project Path="samples/ShoneScript.Cli/ShoneScript.Cli.csproj" />
@@ -24,6 +28,7 @@
     <Project Path="src/ShoneSharp/ShoneCs.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="../Jaunt/tests/Jaunt.Tests/Jaunt.Tests.csproj" />
     <Project Path="tests/ShoneCs.Tests/ShoneCs.Tests.csproj" />
     <Project Path="tests/ShoneHtml.AwAUI.Tests/ShoneHtml.AwAUI.Tests.csproj" />
     <Project Path="tests/ShoneHtml.Tests/ShoneHtml.Tests.csproj" />
