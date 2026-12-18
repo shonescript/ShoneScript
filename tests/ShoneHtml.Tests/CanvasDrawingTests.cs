@@ -23,6 +23,21 @@ public sealed class CanvasDrawingTests
     private static byte[] Pixel(HtmlRendererPixels image, int x, int y) => image.Rgba.AsSpan(4 * (y * image.Width + x), 4).ToArray();
 
     [Fact]
+    public void CanvasTextFallsBackWhenNamedFontIsUnavailable()
+    {
+        var image = Run("""
+            ctx.font = '36pt Opificio';
+            const metrics = ctx.measureText('60');
+            check(metrics.width > 0 && metrics.actualBoundingBoxAscent > 0, 'canvas glyph outlines');
+            ctx.fillStyle = 'rgba(239,93,26,0.5)';
+            ctx.fillText('60', 8, 30);
+            """);
+
+        Assert.Contains(Enumerable.Range(0, image.Width * image.Height), index =>
+            image.Rgba[4 * index + 3] > 0);
+    }
+
+    [Fact]
     public void FullCanvasClearResetsGpuFrameAndIgnoresPersistentCompositeState()
     {
         var errors = new List<HtmlScriptError>();
@@ -163,6 +178,8 @@ public sealed class CanvasDrawingTests
             ctx.drawImage(tile,1,0,1,1,10,0,10,10);
             ctx.drawImage(canvas,10,0,10,10,20,0,10,10);
             const data = canvas.toDataURL(); check(data.indexOf('data:image/png;base64,iVBOR') === 0,'png');
+            check(canvas.toDataURL('image/jpeg', 0.8).indexOf('data:image/jpeg;base64,') === 0, 'jpeg');
+            check(canvas.toDataURL('image/webp', 0.8).indexOf('data:image/webp;base64,') === 0, 'webp');
             """);
         Assert.Equal(new byte[] { 255,0,0,255 }, Pixel(image,4,3));
         Assert.Equal(new byte[] { 0,0,255,255 }, Pixel(image,5,3));

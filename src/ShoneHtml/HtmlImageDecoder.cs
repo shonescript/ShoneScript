@@ -3,10 +3,9 @@ using AwAUI;
 using AwAUI.Graphics;
 using AwAUI.Render;
 using AwAUI.Svg;
-using Sdcb.SimdCodecs.Webp;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
-using RasterImage = SixLabors.ImageSharp.Image;
+using Sdcb.SimdCodecs;
+using Sdcb.SimdCodecs.Abstractions;
+using CodecPixelFormat = Sdcb.SimdCodecs.Abstractions.PixelFormat;
 
 namespace ShoneHtml;
 
@@ -24,50 +23,36 @@ internal static class HtmlImageDecoder
     internal static HtmlRendererPixels? Decode(ReadOnlySpan<byte> bytes, CancellationToken token = default,
         string? contentType = null, long maximumPixels = HtmlRaster.MaximumImagePixels)
     {
-        var count = HtmlRaster.GetPixelCount(bytes);
-        if (count > maximumPixels || maximumPixels <= 0) return null;
+        var pixelCount = HtmlRaster.GetPixelCount(bytes);
+        if (maximumPixels <= 0 || pixelCount > maximumPixels) return null;
         token.ThrowIfCancellationRequested();
         try
         {
-            if (count == 0)
-            {
+            var format = ImageCodecs.DetectFormat(bytes);
+            if (format == ImageFormat.Unknown)
                 return string.Equals(contentType?.Split(';', 2)[0].Trim(), "image/svg+xml", StringComparison.OrdinalIgnoreCase)
                     ? DecodeSvg(bytes, token, maximumPixels) : null;
-            }
 
-            if (HtmlRaster.IsWebp(bytes))
-            {
-                if (!HtmlRaster.TryGetWebpSize(bytes, out var webpWidth, out var webpHeight)) return null;
-                var webpRgba = new byte[checked((int)count * 4)];
-                WebpDecoder.DecodeTo(bytes, webpRgba, cancellationToken: token);
-                return new(webpWidth, webpHeight, webpRgba);
-            }
-
-            var source = HtmlRaster.IsPng(bytes) ? NormalizePngCrc(bytes) : bytes.ToArray();
-            using var image = RasterImage.Load<Rgba32>(source);
-            var width = image.Width;
-            var height = image.Height;
-            var maxDimension = HtmlRaster.IsPng(bytes) ? HtmlRaster.MaximumPngDimension : HtmlRaster.MaximumImageDimension;
+            var source = format == ImageFormat.Png ? NormalizePngCrc(bytes) : bytes.ToArray();
+            if (!ImageCodecs.TryReadInfo(source, out var info)) return null;
+            // Canvas snapshots and HTML <img> expose a still bitmap; preserve that
+            // behavior for animation containers instead of selecting arbitrary frame 0.
+            if (info.FrameCount > 1 || format == ImageFormat.Webp &&
+                (source.AsSpan().IndexOf("ANIM"u8) >= 0 || source.AsSpan().IndexOf("ANMF"u8) >= 0)) return null;
+            var width = info.Width;
+            var height = info.Height;
+            var maxDimension = format == ImageFormat.Png ? HtmlRaster.MaximumPngDimension : HtmlRaster.MaximumImageDimension;
+            var decodedPixelCount = (long)width * height;
             if (width <= 0 || width > maxDimension || height <= 0 || height > maxDimension ||
-                (long)width * height != count)
+                decodedPixelCount > HtmlRaster.MaximumImagePixels || decodedPixelCount > maximumPixels ||
+                pixelCount != 0 && pixelCount != decodedPixelCount)
                 return null;
-            token.ThrowIfCancellationRequested();
-            var pixels = new Rgba32[checked(width * height)];
-            image.CopyPixelDataTo(pixels);
-            var rgba = new byte[pixels.Length * 4];
-            for (var index = 0; index < pixels.Length; index++)
-            {
-                var pixel = pixels[index];
-                var offset = index * 4;
-                rgba[offset] = pixel.R;
-                rgba[offset + 1] = pixel.G;
-                rgba[offset + 2] = pixel.B;
-                rgba[offset + 3] = pixel.A;
-            }
-            return new(width, height, rgba);
+
+            using var decoded = ImageCodecs.Decode(source, CodecPixelFormat.Rgba32, cancellationToken: token);
+            return new(decoded.Width, decoded.Height, decoded.Pixels.ToArray());
         }
         catch (Exception error) when (error is ArgumentException or InvalidOperationException or IOException or InvalidDataException or
-            NotSupportedException or ImageFormatException or UnknownImageFormatException or SvgParseException)
+            NotSupportedException or OverflowException or SvgParseException)
         {
             return null;
         }
@@ -92,6 +77,13 @@ internal static class HtmlImageDecoder
         token.ThrowIfCancellationRequested();
         return new(width, height, target.Bitmap.ToRgbaUnpremultiplied()) { Svg = svg.HasViewBox ? svg : null };
     }
+
+    private static bool IsAnimatedImage(ImageFormat format, ReadOnlySpan<byte> bytes) => format switch
+    {
+        ImageFormat.Webp => bytes.Length >= 21 && bytes.Slice(12, 4).SequenceEqual("VP8X"u8) && (bytes[20] & 2) != 0,
+        ImageFormat.Gif => bytes.IndexOf("NETSCAPE2.0"u8) >= 0,
+        _ => false
+    };
 
     private static byte[] NormalizePngCrc(ReadOnlySpan<byte> source)
     {

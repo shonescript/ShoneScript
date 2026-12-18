@@ -1,12 +1,10 @@
 using AngleSharp.Dom;
 using ShoneJs.Runtime;
 using ShoneJs.Runtime.Builtins;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Formats;
-using SixLabors.ImageSharp.Formats.Jpeg;
-using SixLabors.ImageSharp.Formats.Png;
-using SixLabors.ImageSharp.Formats.Webp;
-using SixLabors.ImageSharp.PixelFormats;
+using Sdcb.SimdCodecs;
+using Sdcb.SimdCodecs.Abstractions;
+using Sdcb.SimdCodecs.Jpeg;
+using Sdcb.SimdCodecs.Webp;
 using Rect = AwAUI.Rect;
 
 namespace ShoneHtml;
@@ -69,17 +67,27 @@ internal sealed partial class HtmlScriptHost
         var mime = type.ToJsString().ToLowerInvariant();
         var q = quality.ToNumber();
         int percent = q is >= 0 and <= 1 ? Math.Max(1,(int)Math.Round(q*100)) : 92;
-        IImageEncoder encoder;
-        switch (mime)
+        var format = mime switch
         {
-            case "image/jpeg": encoder = new JpegEncoder { Quality = percent }; break;
-            case "image/webp": encoder = new WebpEncoder { Quality = percent }; break;
-            default: mime = "image/png"; encoder = new PngEncoder(); break;
-        }
-        using var buffer = new MemoryStream();
-        using var image = SixLabors.ImageSharp.Image.LoadPixelData<Rgba32>(pixels.Rgba, pixels.Width, pixels.Height);
-        image.Save(buffer,encoder);
-        return new BlobObject(buffer.ToArray(), mime) { Prototype = _blobPrototype };
+            "image/jpeg" => ImageFormat.Jpeg,
+            "image/webp" => ImageFormat.Webp,
+            _ => ImageFormat.Png
+        };
+        EncodeOptions? options = format switch
+        {
+            ImageFormat.Jpeg => new JpegEncodeOptions { Quality = percent },
+            ImageFormat.Webp => new WebpLossyEncodeOptions { Quality = percent },
+            _ => null
+        };
+        mime = format switch
+        {
+            ImageFormat.Jpeg => "image/jpeg",
+            ImageFormat.Webp => "image/webp",
+            _ => "image/png"
+        };
+        var encoded = ImageCodecs.Encode(pixels.Rgba, pixels.Width, pixels.Height, PixelFormat.Rgba32,
+            format, options: options);
+        return new BlobObject(encoded, mime) { Prototype = _blobPrototype };
     }
 
     private JsValue CanvasPromise(Func<JsValue> create)

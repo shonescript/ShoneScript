@@ -74,9 +74,13 @@ internal sealed partial class HtmlScriptHost
         CanvasFont.TryParse(s.Font, out var font);
         Px(s.LetterSpacing, out var spacing);
         Px(s.WordSpacing, out var wordSpacing);
+        // Canvas uses the browser default when none of its requested families exist.
+        // Keep a generic system fallback after explicit names such as Opificio.
+        var families = font.Families.Length == 0 || !font.Families.Contains("sans-serif", StringComparer.OrdinalIgnoreCase)
+            ? [.. font.Families, "sans-serif"] : font.Families;
         var style = new TextStyle
         {
-            FontSize = font.Size, FontFamilies = font.Families,
+            FontSize = font.Size, FontFamilies = families,
             FontWeight = font.Bold ? FontWeight.Bold : FontWeight.Normal,
             FontStyle = font.Italic ? FontStyle.Italic : FontStyle.Normal,
             LetterSpacing = spacing, WordSpacing = wordSpacing
@@ -102,15 +106,30 @@ internal sealed partial class HtmlScriptHost
         var reader = list.GetReader();
         while (reader.MoveNext())
         {
-            if (reader.Op != DrawOp.DrawGlyphRun) continue;
-            var cmd = reader.Read<DrawGlyphRunCmd>();
-            var run = (GlyphRun)list.Resources[cmd.GlyphRunRef];
-            var scale = Matrix3x2.CreateScale(run.Face.Metrics.GetScale(run.Size));
-            for (int i = 0; i < run.Glyphs.Length; i++)
+            if (reader.Op == DrawOp.DrawGlyphRun)
             {
-                var p = run.Positions[i];
-                var transform = scale * Matrix3x2.CreateTranslation(cmd.Origin.X + p.X - left, cmd.Origin.Y + p.Y - offset);
-                run.Face.GetOutline(run.Glyphs[i], run.Variation, builder, transform);
+                var cmd = reader.Read<DrawGlyphRunCmd>();
+                var run = reader.GetGlyphRun(cmd);
+                var scale = Matrix3x2.CreateScale(run.Face.Metrics.GetScale(run.Size));
+                for (int i = 0; i < run.Glyphs.Length; i++)
+                {
+                    var p = run.Positions[i];
+                    var transform = scale * Matrix3x2.CreateTranslation(cmd.Origin.X + p.X - left, cmd.Origin.Y + p.Y - offset);
+                    run.Face.GetOutline(run.Glyphs[i], run.Variation, builder, transform);
+                }
+            }
+            else if (reader.Op == DrawOp.DrawGlyphRunInline)
+            {
+                // AwAUI 0.2.25 records PaintDirect text as a zero-allocation inline run.
+                // Canvas needs glyph outlines for measureText and fillText/strokeText.
+                var cmd = reader.Read<DrawGlyphRunInlineCmd>();
+                var face = reader.GetInlineGlyphRun(cmd, out var xs, out var glyphs);
+                var scale = Matrix3x2.CreateScale(face.Metrics.GetScale(cmd.Size));
+                for (int i = 0; i < glyphs.Length; i++)
+                {
+                    var transform = scale * Matrix3x2.CreateTranslation(cmd.Origin.X + xs[i] - left, cmd.Origin.Y - offset);
+                    face.GetOutline(glyphs[i], default, builder, transform);
+                }
             }
         }
         var outline = builder.ToPath();
