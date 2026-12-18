@@ -15,7 +15,10 @@ public sealed partial class Parser
         if (!IsDocumentType(Current)) return false;
         var next = PeekToken(1);
         if (next.Kind != TokenKind.Dot)
-            return next.Kind == TokenKind.LeftBrace && (allowLineBreakBeforeBrace || IsSameDocumentLine(Current, next));
+        {
+            if (next.Kind == TokenKind.LeftBrace) return allowLineBreakBeforeBrace || IsSameDocumentLine(Current, next);
+            return IsDocumentCliPropertyAt(1);
+        }
 
         var nameOrValue = PeekToken(2);
         if (nameOrValue.Kind == TokenKind.String && IsSameDocumentLine(next, nameOrValue))
@@ -35,6 +38,9 @@ public sealed partial class Parser
     private bool IsDocumentPropertyAhead() => IsDocumentName(Current) &&
         PeekToken(1).Kind is TokenKind.Colon or TokenKind.String;
 
+    private bool IsDocumentCliPropertyAt(int offset) => PeekToken(offset).Kind == TokenKind.Identifier &&
+        PeekToken(offset + 1).Kind == TokenKind.String && IsSameDocumentLine(PeekToken(offset), PeekToken(offset + 1));
+
     private DocumentExpr DocumentLiteral(Token type, bool allowLineBreakBeforeBrace = false)
     {
         EnterParse();
@@ -50,9 +56,16 @@ public sealed partial class Parser
                 if (Current.Kind == TokenKind.String)
                     return new DocumentExpr(typeName, name, [new("value", ReadDocumentStringValue())]) { Span = SpanFrom(type.Start) };
             }
-            Need(TokenKind.LeftBrace);
-
             List<DocumentEntry> entries = [];
+            while (IsDocumentCliPropertyAt(0))
+            {
+                var key = Take();
+                entries.Add(new DocumentEntry(key.Text, ReadDocumentStringValue()));
+            }
+            if (Current.Kind != TokenKind.LeftBrace)
+                return new DocumentExpr(typeName, name, entries) { Span = SpanFrom(type.Start) };
+
+            Take();
             if (Current.Kind != TokenKind.RightBrace)
             {
                 var child = IsDocumentLiteralAhead(allowLineBreakBeforeBrace: true);
@@ -67,8 +80,14 @@ public sealed partial class Parser
                     while (true)
                     {
                         entries.Add(child ? new DocumentEntry(null, DocumentLiteral(Take(), allowLineBreakBeforeBrace: true)) : ReadDocumentProperty());
-                        if (!Match(TokenKind.Comma) || Current.Kind == TokenKind.RightBrace) break;
-                        child = IsDocumentLiteralAhead(allowLineBreakBeforeBrace: true);
+                        if (Current.Kind == TokenKind.RightBrace) break;
+                        if (Match(TokenKind.Comma) || Match(TokenKind.Semicolon))
+                        {
+                            if (Current.Kind == TokenKind.RightBrace) break;
+                            child = IsDocumentLiteralAhead(allowLineBreakBeforeBrace: true);
+                            continue;
+                        }
+                        break;
                     }
                 }
             }

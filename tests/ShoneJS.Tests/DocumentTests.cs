@@ -28,6 +28,39 @@ public sealed class DocumentTests
     }
 
     [Fact]
+    public void SupportsMultipleRootNodesAndCliStyleAttributes()
+    {
+        var engine = new JsEngine();
+        var value = engine.Evaluate("""
+            line p1'0,0' p2'10,0';
+            line p1'10,0' p2'10,10';
+
+            line p1'10,10' p2'0,10';
+            line p1'0,10' p2'0,0';
+            """);
+        engine.SetGlobal("nodes", value);
+        Assert.Equal("[{\"type\":\"line\",\"p1\":\"0,0\",\"p2\":\"10,0\"},{\"type\":\"line\",\"p1\":\"10,0\",\"p2\":\"10,10\"},{\"type\":\"line\",\"p1\":\"10,10\",\"p2\":\"0,10\"},{\"type\":\"line\",\"p1\":\"0,10\",\"p2\":\"0,0\"}]",
+            engine.Evaluate("JSON.stringify(nodes)").ToJsString());
+    }
+
+    [Fact]
+    public void SupportsBlocksWithMultipleCliAttributesAndChildNodes()
+    {
+        var engine = new JsEngine();
+        engine.SetGlobal("node", engine.Evaluate("""
+            block pos'1,1' scale'1.5' angle'30'
+            {
+                line p1'0,0' p2'10,0';
+                line p1'10,0' p2'10,10';
+                line p1'10,10' p2'0,10';
+                line p1'0,10' p2'0,0';
+            }
+            """));
+        Assert.Equal("{\"type\":\"block\",\"pos\":\"1,1\",\"scale\":\"1.5\",\"angle\":\"30\",\"children\":[{\"type\":\"line\",\"p1\":\"0,0\",\"p2\":\"10,0\"},{\"type\":\"line\",\"p1\":\"10,0\",\"p2\":\"10,10\"},{\"type\":\"line\",\"p1\":\"10,10\",\"p2\":\"0,10\"},{\"type\":\"line\",\"p1\":\"0,10\",\"p2\":\"0,0\"}]}",
+            engine.Evaluate("JSON.stringify(node)").ToJsString());
+    }
+
+    [Fact]
     public void BuildsOrderedChildrenAndSupportsDynamicValues()
     {
         var result = new JsEngine().Evaluate("""

@@ -102,6 +102,44 @@ public sealed partial class Parser(IReadOnlyList<Token> tokens, ParseGoal goal =
     // A standalone braced object is an expression, allowing JSON and JSON5 roots.
     private List<Stmt> ScriptBody()
     {
+        if (IsDocumentLiteralAhead())
+        {
+            var rewind = BeginSpeculation();
+            var committed = false;
+            var savedStrict = _strict;
+            try
+            {
+                List<Expr> roots = [DocumentLiteral(Take())];
+                while (Current.Kind != TokenKind.End)
+                {
+                    var separated = Match(TokenKind.Semicolon);
+                    if (!IsDocumentLiteralAhead() || !separated && !LineBreak) break;
+                    roots.Add(DocumentLiteral(Take()));
+                }
+                if (Current.Kind == TokenKind.End)
+                {
+                    committed = true;
+                    var expression = roots.Count == 1 ? roots[0] : new ArrayExpr(roots);
+                    return [new ExprStmt(expression) { Span = expression.Span }];
+                }
+            }
+            catch (JsSyntaxException)
+            {
+                // Fall back to ordinary statement parsing unless this is a complete document root.
+            }
+            finally
+            {
+                if (!committed)
+                {
+                    _index = 0;
+                    _pendingTypeClosers = 0;
+                    _coverInitializers.Clear();
+                    _strict = savedStrict;
+                }
+                EndSpeculation(rewind);
+            }
+        }
+
         if (Current.Kind == TokenKind.LeftBrace)
         {
             var rewind = BeginSpeculation();
