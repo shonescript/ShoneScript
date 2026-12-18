@@ -50,6 +50,35 @@ public sealed class HtmlWebApiTests
     }
 
     [Fact]
+    public async Task JauntAnimationFrameCallbacksRunAndCanScheduleTimers()
+    {
+        var errors = new ConcurrentQueue<HtmlScriptError>();
+        await using var server = new BrowserHttpFixture(_ => BrowserHttpFixture.Response.Text("""
+            <title>pending</title><script>
+              requestAnimationFrame(() => setTimeout(() => document.title = 'passed', 0));
+            </script>
+            """));
+        using var browser = new HtmlBrowser(new HtmlBrowserOptions
+        {
+            ScriptMode = HtmlBrowserScriptMode.TrustedInProcess,
+            ScriptOptions = new() { ScriptEngine = JsEngineEnum.Jaunt, OnScriptError = errors.Enqueue }
+        });
+        await browser.NavigateAsync(server.Root).WaitAsync(TimeSpan.FromSeconds(8));
+        await browser.RunAsync(async () =>
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (browser.Page!.Title == "pending" && !timeout.IsCancellationRequested)
+            {
+                browser.Page.PumpTasks();
+                await Task.Delay(10);
+            }
+        });
+
+        Assert.Empty(errors);
+        Assert.Equal("passed", browser.Page!.Title);
+    }
+
+    [Fact]
     public async Task InputShowPickerReportsNotSupportedWhenHostPickerIsUnavailable()
     {
         await using var server = new BrowserHttpFixture(_ => BrowserHttpFixture.Response.Text("""

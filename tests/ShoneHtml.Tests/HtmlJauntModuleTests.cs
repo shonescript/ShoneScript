@@ -6,6 +6,20 @@ namespace ShoneHtml.Tests;
 public sealed class HtmlJauntModuleTests
 {
     [Fact]
+    public void JauntDispatchesLegacyPageInteractiveEventAfterWindowLoad()
+    {
+        var errors = new List<HtmlScriptError>();
+        using var page = HtmlPage.Parse("""
+            <title></title><script>
+              window.sj_evt = {fire(name) { if (name === 'onP1') document.title = 'interactive'; }};
+            </script>
+            """, new() { ScriptEngine = JsEngineEnum.Jaunt, OnScriptError = errors.Add });
+
+        Assert.Empty(errors);
+        Assert.Equal("interactive", page.Title);
+    }
+
+    [Fact]
     public async Task InlineAndExternalModulesShareLiveBindingsAcrossRedirectsAndReExports()
     {
         var errors = new ConcurrentQueue<HtmlScriptError>();
@@ -80,6 +94,41 @@ public sealed class HtmlJauntModuleTests
 
         Assert.True(browser.Page!.Title == "loaded", $"title='{browser.Page.Title}', requests={string.Join(',', requests)}, errors={string.Join(" | ", errors.Select(error => error.Exception.Message))}");
         Assert.Empty(errors);
+        Assert.Contains(requests, path => path == "/scripts/chunk.js");
+        Assert.Contains(requests, path => path == "/scripts/dependency.js");
+    }
+
+    [Fact]
+    public async Task JauntDynamicImportResolvesBareSpecifiersThroughImportMap()
+    {
+        var errors = new ConcurrentQueue<HtmlScriptError>();
+        var requests = new ConcurrentQueue<string>();
+        await using var server = new BrowserHttpFixture(request =>
+        {
+            requests.Enqueue(request.Target);
+            return request.Target switch
+            {
+                "/" => Response.Text("<title></title><script type='importmap'>{\"imports\":{\"app/chunk\":\"./scripts/chunk.js\"}}</script><script src='/scripts/entry.js'></script>"),
+                "/scripts/entry.js" => Response.Text("import('app/chunk').then(module => document.title = module.message);", "text/javascript"),
+                "/scripts/chunk.js" => Response.Text("export { message } from './dependency.js';", "application/javascript"),
+                "/scripts/dependency.js" => Response.Text("export const message = 'mapped';", "text/javascript"),
+                _ => new("text/plain", [], "404 Not Found")
+            };
+        });
+        using var browser = TrustedJaunt(errors);
+        await browser.NavigateAsync(server.Root).WaitAsync(TimeSpan.FromSeconds(8));
+        await browser.RunAsync(async () =>
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            while (browser.Page!.Title.Length == 0 && !timeout.IsCancellationRequested)
+            {
+                browser.Page.PumpTasks();
+                await Task.Delay(10);
+            }
+        });
+
+        Assert.Empty(errors);
+        Assert.Equal("mapped", browser.Page!.Title);
         Assert.Contains(requests, path => path == "/scripts/chunk.js");
         Assert.Contains(requests, path => path == "/scripts/dependency.js");
     }

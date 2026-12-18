@@ -80,7 +80,8 @@ internal sealed partial class HtmlScriptHost
             try
             {
                 var request = CreateRequest(Arg(args, 0), Arg(args, 1));
-                StartFetch(request, resolve, reject, Arg(args, 0).Data as RequestObject);
+                StartFetch(request, resolve, reject, Arg(args, 0).Data as RequestObject,
+                    withCredentials: request.Credentials == "include");
             }
             catch (JsException error) { reject(error.Value); }
             return promise;
@@ -98,7 +99,7 @@ internal sealed partial class HtmlScriptHost
         var cross = !HtmlResources.SameOrigin(origin, request.Address);
         var headers = new Dictionary<string, string>(request.Headers.Fields, StringComparer.OrdinalIgnoreCase);
         if (withCredentials && (renderer is not null || !HtmlResources.IsHttpAddress(origin)))
-            throw TypeError("Credentialed XMLHttpRequest requires a trusted HTTP(S) page");
+            throw TypeError("Credentialed requests require a trusted HTTP(S) page");
         var trusted = !withCredentials && renderer is null && browser?.AllowsTrustedCrossOriginRequests == true;
         if (cross && request.Mode == "same-origin") throw TypeError("Request requires a same-origin URL");
         if (cross && !trusted && !IsSimpleRequest(request.Method, headers)) throw TypeError("This cross-origin request would require unsupported CORS preflight");
@@ -231,7 +232,8 @@ internal sealed partial class HtmlScriptHost
                 ? await renderer.LoadAsync(new(HtmlPublicRequestKind.Fetch, request.Address.AbsoluteUri, request.Method, body, headers,
                     request.Mode, request.Redirect), linked.Token).ConfigureAwait(false)
                 : await browser!.Resources.LoadAsync(request.Address, linked.Token, new HttpMethod(request.Method), body, headers: headers,
-                    allowRedirect: AllowRedirect, xhrCookies: jar, includeCookies: request.Credentials == "same-origin" && !cross).ConfigureAwait(false);
+                    allowRedirect: AllowRedirect, xhrCookies: jar,
+                    includeCookies: request.Credentials == "include" || request.Credentials == "same-origin" && !cross).ConfigureAwait(false);
             if (renderer is not null && (!HtmlResources.SameOrigin(request.Address, response.Address) ||
                 response.Redirected && (cross || request.Redirect == "error"))) throw new HttpRequestException("Redirect blocked by fetch policy");
             bool opaque = cross && request.Mode == "no-cors";
@@ -300,7 +302,8 @@ internal sealed partial class HtmlScriptHost
         var mode = ReadText("mode", existing?.Mode ?? "cors");
         var redirect = ReadText("redirect", existing?.Redirect ?? "follow");
         if (mode is not ("cors" or "same-origin" or "no-cors") || redirect is not ("follow" or "error")) throw TypeError("Unsupported fetch mode or redirect policy");
-        if (ReadText("credentials", "omit") is not ("omit" or "same-origin")) throw TypeError("Credentialed cross-origin fetch is not supported");
+        if (ReadText("credentials", existing?.Credentials ?? "omit") is not ("omit" or "same-origin" or "include"))
+            throw TypeError("Unsupported fetch credentials mode");
         var headers = CreateHeaders(Read("headers") is { Type: not JsType.Undefined } explicitHeaders ? explicitHeaders :
             existing is null ? JsValue.Undefined : JsValue.From(existing.Headers));
         (string? Text, string? Type) body = Read("body") is { Type: not (JsType.Undefined or JsType.Null) } value ? ReadBody(value) : (existing?.Text, null);

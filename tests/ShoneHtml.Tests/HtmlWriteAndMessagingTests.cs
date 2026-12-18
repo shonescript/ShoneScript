@@ -8,6 +8,7 @@ public sealed class HtmlWriteAndMessagingTests
     [Theory]
     [InlineData(JsEngineEnum.ShoneJs)]
     [InlineData(JsEngineEnum.ClearScriptV8)]
+    [InlineData(JsEngineEnum.Jaunt)]
     public void WindowAliasesShareTheSameMessageHandler(JsEngineEnum engine)
     {
         var errors = new List<HtmlScriptError>();

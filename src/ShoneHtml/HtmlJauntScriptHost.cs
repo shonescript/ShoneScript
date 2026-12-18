@@ -15,6 +15,7 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
     internal bool IsFaulted => _engine.IsFaulted;
     private CancellationToken _executionToken;
     private bool _disposePending;
+    private bool _bindingsInstalled;
     private string? _currentScriptAddress;
     private readonly Jaunt.JsFunction _bridge;
     private readonly Jaunt.JsFunction _queueMicrotask;
@@ -47,6 +48,7 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
                 deref: weak => apply(deref, weak, []),
                 get: (obj, key) => obj[key], keys,
                 jsonObject: () => api.json,
+                setGlobal(name, value) { globalThis[name] = value; return true; },
                 invoke(fn, receiver, ...args) {
                     try { return {value: apply(fn, receiver, args), failed: false}; }
                     catch (value) { return {value, failed: true}; }
@@ -91,11 +93,19 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
     }
 
     public JsValue GetGlobal(string name) => name == "JSON" ? Import(Bridge("jsonObject")) : Window.Get(name);
-    public void SetGlobal(string name, JsValue value) => Window.Set(name, value);
+    public void SetGlobal(string name, JsValue value)
+    {
+        Window.Set(name, value);
+        if (!_bindingsInstalled) return;
+        var exported = Export(value);
+        if (_callback != 0) Callback.Call(_bridge.Value, default, ["setGlobal", name, exported]);
+        else Bridge("setGlobal", name, exported);
+    }
     public void RegisterConstructor(JsFunction function, Func<JsValue[], JsValue> create) => _constructors.Add(function, create);
     public void InstallBindings()
     {
         DefineProperties(Window, ExportObject(Window));
+        _bindingsInstalled = true;
         Bridge("installIterators");
         Bridge("installHandlers");
     }
@@ -201,6 +211,13 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
     }
 
     internal string? CurrentScriptAddress => _currentScriptAddress;
+
+    internal void DispatchLegacyPageEvent(string eventName)
+    {
+        using var execution = _engine.BeginExecution(new Jaunt.JsExecutionOptions { MaxInstructions = _maxInstructions }, _lifetime);
+        execution.Evaluate($"if (typeof globalThis.sj_evt?.fire === 'function') globalThis.sj_evt.fire({System.Text.Json.JsonSerializer.Serialize(eventName)});");
+        execution.Complete();
+    }
 
     internal void RunContinuation(Action action)
     {

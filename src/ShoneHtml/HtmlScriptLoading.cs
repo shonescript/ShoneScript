@@ -1,4 +1,5 @@
 using AngleSharp.Dom;
+using System.Text.Json;
 using ShoneJs;
 using ShoneJs.Runtime;
 
@@ -11,6 +12,7 @@ internal sealed partial class HtmlScriptHost
     private TaskCompletionSource? _loadCompletion;
     private bool _domContentLoaded;
     private int _asyncScripts;
+    private readonly Dictionary<string, Uri> _moduleImports = new(StringComparer.Ordinal);
 
     internal static bool IsLanguageTag(string name) => name is "js" or "lua" or "py" or "lisp" or "prolog" or "cs";
 
@@ -47,6 +49,7 @@ internal sealed partial class HtmlScriptHost
     private void ConfigureImports()
     {
         if (!IsTrustedInProcess || _page.BaseAddress is not { } baseAddress) return;
+        ConfigureModuleImportMap(baseAddress);
         _v8?.ConfigureImports((parent, specifier) => ResolveDynamicModule(parent ?? baseAddress, specifier));
         if (_engine is HtmlShoneScriptRuntime runtime)
             runtime.Engine.DynamicImport = (parent, specifier) =>
@@ -58,6 +61,38 @@ internal sealed partial class HtmlScriptHost
                     ? scriptAddress : baseAddress;
                 _ = LoadDynamicModuleAsync(jaunt, parent, specifier, phase, merge, complete);
             });
+    }
+
+    private void ConfigureModuleImportMap(Uri baseAddress)
+    {
+        var element = _page.Document.QuerySelector("script[type='importmap']");
+        if (element is null || element.TextContent.Length > 1_048_576) return;
+        try
+        {
+            using var json = JsonDocument.Parse(element.TextContent);
+            if (!json.RootElement.TryGetProperty("imports", out var imports) || imports.ValueKind != JsonValueKind.Object) return;
+            foreach (var mapping in imports.EnumerateObject())
+            {
+                if (mapping.Value.ValueKind != JsonValueKind.String) continue;
+                var target = mapping.Value.GetString();
+                if (string.IsNullOrWhiteSpace(target) || !TryResolveModuleAddress(baseAddress, target, out var address)) continue;
+                if (mapping.Name.EndsWith('/') != target.EndsWith('/')) continue;
+                _moduleImports[mapping.Name] = HtmlResources.WithoutFragment(address);
+            }
+        }
+        catch (JsonException) { }
+    }
+
+    private bool TryResolveModuleSpecifier(Uri? parent, string specifier, out Uri address)
+    {
+        if (_moduleImports.TryGetValue(specifier, out address!)) return true;
+        foreach (var (prefix, target) in _moduleImports.OrderByDescending(item => item.Key.Length))
+        {
+            if (!prefix.EndsWith('/', StringComparison.Ordinal) || !specifier.StartsWith(prefix, StringComparison.Ordinal)) continue;
+            var suffix = specifier[prefix.Length..];
+            if (TryResolveModuleAddress(target, suffix, out address)) return true;
+        }
+        return TryResolveModuleAddress(parent, specifier, out address);
     }
 
     public Task StartLoading()
@@ -152,6 +187,8 @@ internal sealed partial class HtmlScriptHost
     private void FireLoad()
     {
         Dispatch(_window, NewEvent("load", false, false));
+        if (_engine is HtmlJauntScriptHost jaunt)
+            jaunt.DispatchLegacyPageEvent("onP1");
         DrainJobs("load");
     }
 
@@ -380,7 +417,7 @@ internal sealed partial class HtmlScriptHost
                 !specifier.StartsWith('/') && !Uri.TryCreate(specifier, UriKind.Absolute, out _))
                 throw new HttpRequestException($"Unsupported bare module specifier '{specifier}'.");
             var baseAddress = parent == rootRequest && inlineText is not null ? inlineBase : parent;
-            if (!TryResolveModuleAddress(baseAddress, specifier, out var dependency))
+            if (!TryResolveModuleSpecifier(baseAddress, specifier, out var dependency))
                 throw new HttpRequestException($"Invalid module specifier '{specifier}'.");
             address = await Visit(HtmlResources.WithoutFragment(dependency)).ConfigureAwait(false);
             map.Add(specifier, address);
@@ -493,8 +530,9 @@ internal sealed partial class HtmlScriptHost
     private Uri DynamicModuleAddress(Uri parent, string specifier)
     {
         if (!specifier.StartsWith("./", StringComparison.Ordinal) && !specifier.StartsWith("../", StringComparison.Ordinal) &&
-            !specifier.StartsWith('/') && !Uri.TryCreate(specifier, UriKind.Absolute, out _) ||
-            !TryResolveModuleAddress(parent, specifier, out var url))
+            !specifier.StartsWith('/') && !Uri.TryCreate(specifier, UriKind.Absolute, out _) && !_moduleImports.ContainsKey(specifier) &&
+            !_moduleImports.Keys.Any(prefix => prefix.EndsWith('/', StringComparison.Ordinal) && specifier.StartsWith(prefix, StringComparison.Ordinal)) ||
+            !TryResolveModuleSpecifier(parent, specifier, out var url))
             throw new IOException("Invalid dynamic module specifier.");
         return HtmlResources.WithoutFragment(url);
     }

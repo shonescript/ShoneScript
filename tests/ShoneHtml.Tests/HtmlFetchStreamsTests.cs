@@ -5,7 +5,60 @@ namespace ShoneHtml.Tests;
 public sealed class HtmlFetchStreamsTests
 {
     [Fact]
-    public async Task ResponseBodiesPreserveBytesAndEnforceOneShotConsumption()
+    public async Task FetchIncludeCredentialsPassesCredentialedCorsChecksInJaunt()
+    {
+        var errors = new ConcurrentQueue<HtmlScriptError>();
+        await using var target = new BrowserHttpFixture(request => BrowserHttpFixture.Response.Text("included") with
+        {
+            Headers = $"Access-Control-Allow-Origin: {request.Headers["Origin"]}\r\nAccess-Control-Allow-Credentials: true\r\n"
+        });
+        await using var server = new BrowserHttpFixture(_ => BrowserHttpFixture.Response.Text($$"""
+            <title>pending</title><script type="module">
+              try {
+                const response = await fetch('{{target.Root}}data', {credentials: 'include'});
+                document.title = await response.text();
+              } catch (error) { document.title = error.name + ':' + error.message; }
+            </script>
+            """));
+        using var browser = new HtmlBrowser(new HtmlBrowserOptions
+        {
+            ScriptMode = HtmlBrowserScriptMode.TrustedInProcess,
+            AllowTrustedCrossOriginRequests = true,
+            ScriptOptions = new() { ScriptEngine = JsEngineEnum.Jaunt, OnScriptError = errors.Enqueue }
+        });
+
+        await browser.NavigateAsync(server.Root).WaitAsync(TimeSpan.FromSeconds(8));
+
+        Assert.Empty(errors);
+        Assert.Equal("included", browser.Page!.Title);
+    }
+
+    [Theory]
+    [InlineData(JsEngineEnum.Jaunt)]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    public void TrustedTypesPoliciesApplyTheirConfiguredTransform(JsEngineEnum engine)
+    {
+        var errors = new List<HtmlScriptError>();
+        using var page = HtmlPage.Parse("""
+            <title></title><script>
+              const policy = trustedTypes.createPolicy('page-policy', {
+                createHTML: value => value + '-html',
+                createScript: value => value + '-script',
+                createScriptURL: value => value + '-url'
+              });
+              document.title = [policy.createHTML('a'), policy.createScript('b'), policy.createScriptURL('c'),
+                trustedTypes.getPolicy('page-policy') === policy].join('|');
+            </script>
+            """, new() { ScriptEngine = engine, OnScriptError = errors.Add });
+
+        Assert.Empty(errors);
+        Assert.Equal("a-html|b-script|c-url|true", page.Title);
+    }
+
+    [Theory]
+    [InlineData(JsEngineEnum.Jaunt)]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    public async Task ResponseBodiesPreserveBytesAndEnforceOneShotConsumption(JsEngineEnum engine)
     {
         var errors = new ConcurrentQueue<HtmlScriptError>();
         var bytes = new byte[] { 0x41, 0xFF, 0x42 };
@@ -33,8 +86,8 @@ public sealed class HtmlFetchStreamsTests
                 """));
         using var browser = new HtmlBrowser(new HtmlBrowserOptions
         {
-            EnableTrustedScripts = true,
-            ScriptOptions = new() { OnScriptError = errors.Enqueue }
+            ScriptMode = HtmlBrowserScriptMode.TrustedInProcess,
+            ScriptOptions = new() { ScriptEngine = engine, OnScriptError = errors.Enqueue }
         });
 
         await browser.NavigateAsync(server.Root).WaitAsync(TimeSpan.FromSeconds(8));

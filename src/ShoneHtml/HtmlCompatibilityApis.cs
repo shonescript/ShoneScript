@@ -433,8 +433,39 @@ internal sealed partial class HtmlScriptHost
             var prototype = new JsObject { Prototype = _eventTargetPrototype };
             Constructor(name, 0, _ => JsValue.From(new StandaloneEventTarget { Prototype = prototype }), prototype);
         }
-        Constructor("TrustedTypePolicy", 0, _ => JsValue.From(NewObject()), NewObject());
-        _window.DefineOwnProperty("trustedTypes", PropertyDescriptor.Data(JsValue.From(NewObject()), configurable: true));
+        var policyPrototype = NewObject();
+        Constructor("TrustedTypePolicy", 0, _ => throw TypeError("Illegal constructor"), policyPrototype);
+        var policies = new Dictionary<string, JsObject>(StringComparer.Ordinal);
+        var trustedTypes = NewObject();
+        Method(trustedTypes, "createPolicy", 2, (_, args) =>
+        {
+            var name = Arg(args, 0).ToJsString();
+            if (name.Length == 0 || Arg(args, 1).Data is not JsObject rules)
+                throw TypeError("TrustedTypes.createPolicy requires a name and policy rules");
+            if (policies.TryGetValue(name, out var existing)) return JsValue.From(existing);
+
+            var policy = new JsObject { Prototype = policyPrototype };
+            foreach (var methodName in new[] { "createHTML", "createScript", "createScriptURL" })
+            {
+                var rule = rules.Get(methodName).Data as JsFunction;
+                policy.DefineOwnProperty(methodName, PropertyDescriptor.Data(JsValue.From(new JsFunction((_, values) =>
+                {
+                    var input = values.Length == 0 ? JsValue.Undefined : values[0];
+                    return rule is null
+                        ? JsValue.From(input.ToJsString())
+                        : rule.Call(JsValue.From(policy), [JsValue.From(input.ToJsString())]);
+                }))));
+            }
+            policies.Add(name, policy);
+            return JsValue.From(policy);
+        });
+        Method(trustedTypes, "getPolicy", 1, (_, args) =>
+            policies.TryGetValue(Arg(args, 0).ToJsString(), out var policy) ? JsValue.From(policy) : JsValue.Null);
+        foreach (var predicate in new[] { "isHTML", "isScript", "isScriptURL" })
+            Method(trustedTypes, predicate, 1, (_, _) => JsValue.From(false));
+        trustedTypes.DefineOwnProperty("emptyHTML", PropertyDescriptor.Data(JsValue.From(""), writable: false));
+        trustedTypes.DefineOwnProperty("emptyScript", PropertyDescriptor.Data(JsValue.From(""), writable: false));
+        _window.DefineOwnProperty("trustedTypes", PropertyDescriptor.Data(JsValue.From(trustedTypes), configurable: true));
     }
 
     private void BindPerformanceAndEnvironment()
