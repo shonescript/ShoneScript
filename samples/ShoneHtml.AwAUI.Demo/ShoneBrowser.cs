@@ -47,6 +47,7 @@ public sealed class ShoneBrowser : Component
         .active { color: #164528; background-color: #c8f2d4; }
         pre { background-color: light-dark(#f0f2f4, #1f2937); padding: 8px; }
         img { border: 1px solid CanvasText; }
+        .logo-image { background-color: #17324d; }
       </style>
     </head>
     <body>
@@ -64,7 +65,7 @@ public sealed class ShoneBrowser : Component
 
       <div class="panel">
         <h2>2. Png图像</h2>
-        <img width="180" height="60" alt="测试图加载失败"
+        <img class="logo-image" width="180" height="60" alt="测试图加载失败"
           src="https://xqimg.imedao.com/18cafd6fcd467fa93fe1bf7e.png">
         <p class="hint">预期：雪球LOG。</p>
       </div>
