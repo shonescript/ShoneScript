@@ -21,6 +21,7 @@ internal sealed partial class HtmlScriptHost
         BindStreams();
         BindCompressionStreams();
         BindFetch();
+        BindJauntWebAssembly();
         BindScheduling();
         BindCompatibilityApis();
         Global("setTimeout", 2, (_, args) => ScheduleTimer(args, repeat: false));

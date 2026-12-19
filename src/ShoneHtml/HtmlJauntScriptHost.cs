@@ -285,6 +285,7 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
         JsType.Boolean => (bool)value.Data!,
         JsType.Number => (double)value.Data!,
         JsType.String => (string)value.Data!,
+        JsType.BigInt => Value.FromBigInteger(System.Numerics.BigInteger.Parse(((Sdcb.Arithmetic.BigInt)value.Data!).ToString(), System.Globalization.CultureInfo.InvariantCulture)),
         JsType.Object or JsType.Function => ExportObject((JsObject)value.Data!),
         _ => value.ToJsString()
     };
@@ -352,6 +353,7 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
         if (value.IsBoolean) return JsValue.From(value.AsBoolean());
         if (value.IsNumber) return JsValue.From(value.AsNumber());
         if (value.IsString) return JsValue.From(value.AsString());
+        if (value.IsBigInt) return JsValue.From(Sdcb.Arithmetic.BigInt.Parse(value.AsBigInteger().ToString(System.Globalization.CultureInfo.InvariantCulture), 10));
         if (!value.IsObject) return JsValue.Undefined;
         var known = Bridge("lookup", value);
         if (known.IsNumber)

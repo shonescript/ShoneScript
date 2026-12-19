@@ -340,6 +340,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         DisposeMutationObservers();
         _geometryObservers.Clear();
         DisposeTimers();
+        DisposeWasmInstances();
         _engine.Dispose();
     }
 
