@@ -91,6 +91,7 @@ public sealed class HtmlXmlHttpRequestTests
             </script>
             """);
         await Reply(server, "GET /cancel", "canceled");
+        await Reply(other, "OPTIONS /preflight", "", "204 No Content");
         await Reply(other, "GET /denied", "secret");
         var headers = await Reply(other, "GET /allowed", "ok", extra: "Access-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: X-Visible\r\nX-Visible: yes\r\nX-Private: no\r\n");
         await navigate.WaitAsync(TimeSpan.FromSeconds(8));

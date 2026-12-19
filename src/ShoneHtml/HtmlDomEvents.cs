@@ -153,7 +153,10 @@ internal sealed partial class HtmlScriptHost
         ? (JsObject)value.Data : value.Type == JsType.Undefined || ReferenceEquals(value.Data, _window) ? _window : throw TypeError("Expected an event target");
 
     private static string RequiredEventType(JsValue[] args) => args.Length != 0 ? args[0].ToJsString() : throw TypeError("Expected an event type");
-    private sealed class StandaloneEventTarget : JsObject;
+    private class StandaloneEventTarget : JsObject
+    {
+        public override string HostObjectTag => "EventTarget";
+    }
 
     private DomEvent NewEvent(string type, bool bubbles, bool cancelable, bool trustedUserActivation = false) =>
         new(type, bubbles, cancelable) { Prototype = _eventPrototype, TrustedUserActivation = trustedUserActivation };

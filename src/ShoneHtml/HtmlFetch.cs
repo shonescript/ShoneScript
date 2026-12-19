@@ -102,7 +102,12 @@ internal sealed partial class HtmlScriptHost
             throw TypeError("Credentialed requests require a trusted HTTP(S) page");
         var trusted = !withCredentials && renderer is null && browser?.AllowsTrustedCrossOriginRequests == true;
         if (cross && request.Mode == "same-origin") throw TypeError("Request requires a same-origin URL");
-        if (cross && !trusted && !IsSimpleRequest(request.Method, headers)) throw TypeError("This cross-origin request would require unsupported CORS preflight");
+        var preflight = false;
+        if (cross && !trusted && !IsSimpleRequest(request.Method, headers))
+        {
+            if (renderer is not null) throw TypeError("This cross-origin request would require unsupported CORS preflight");
+            preflight = true;
+        }
         if (renderer is null && cross) headers["origin"] = UrlPart(origin, "origin");
         if (renderer is not null) ValidateRendererFetch(request, headers);
         CookieContainer? jar = null;
@@ -126,7 +131,7 @@ internal sealed partial class HtmlScriptHost
             throw BudgetError("Page fetch limit exceeded");
         }
         if (original is not null && request.Text is not null) original.Used = true;
-        _ = FetchAsync(browser, renderer, origin, request, headers, cross, trusted, resolve, reject, jar);
+        _ = FetchAsync(browser, renderer, origin, request, headers, cross, trusted, preflight, resolve, reject, jar);
     }
 
     private void BindBody(JsObject prototype)
@@ -214,7 +219,7 @@ internal sealed partial class HtmlScriptHost
     }
 
     private async Task FetchAsync(HtmlBrowser? browser, HtmlRendererDocument? renderer, Uri origin, RequestObject request,
-        Dictionary<string, string> headers, bool cross, bool trusted, Action<JsValue> resolve, Action<JsValue> reject, CookieContainer? jar)
+        Dictionary<string, string> headers, bool cross, bool trusted, bool preflight, Action<JsValue> resolve, Action<JsValue> reject, CookieContainer? jar)
     {
         bool AllowRedirect(Uri current, Uri next)
         {
@@ -227,6 +232,25 @@ internal sealed partial class HtmlScriptHost
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(_page.Lifetime, request.Signal.Token);
         try
         {
+            if (preflight)
+            {
+                var originText = UrlPart(origin, "origin");
+                var requestedHeaders = request.Headers.Fields
+                    .Where(pair => !IsCorsSafelistedHeader(pair.Key, pair.Value))
+                    .Select(pair => pair.Key.ToLowerInvariant())
+                    .Distinct(StringComparer.Ordinal)
+                    .Order(StringComparer.Ordinal)
+                    .ToArray();
+                var options = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["Origin"] = originText,
+                    ["Access-Control-Request-Method"] = request.Method
+                };
+                if (requestedHeaders.Length > 0) options["Access-Control-Request-Headers"] = string.Join(", ", requestedHeaders);
+                var checkedResponse = await browser!.Resources.LoadAsync(request.Address, linked.Token, HttpMethod.Options,
+                    headers: options, allowRedirect: (_, _) => false, includeCookies: false).ConfigureAwait(false);
+                ValidatePreflight(checkedResponse, originText, request.Address, request.Method, requestedHeaders, jar is not null);
+            }
             var body = request.Text is null ? null : Encoding.UTF8.GetBytes(request.Text);
             var response = renderer is not null
                 ? await renderer.LoadAsync(new(HtmlPublicRequestKind.Fetch, request.Address.AbsoluteUri, request.Method, body, headers,
@@ -272,9 +296,7 @@ internal sealed partial class HtmlScriptHost
         }
         catch (OperationCanceledException) when (linked.IsCancellationRequested) { Post(() => reject(request.Signal.Reason)); }
         catch (Exception error) when (error is HttpRequestException or IOException or ArgumentException or InvalidOperationException)
-        {
-            Post(() => reject(Error("TypeError", error.Message)));
-        }
+            { Post(() => reject(Error("TypeError", error.Message))); }
 
         void Post(Action settle)
         {
@@ -345,15 +367,44 @@ internal sealed partial class HtmlScriptHost
     private static (string? Text, string? Type) ReadBody(JsValue value) => value.Data is UrlParams p ? (p.Encode(), "application/x-www-form-urlencoded;charset=UTF-8")
         : value.Type is JsType.Undefined or JsType.Null ? (null, null) : (value.ToJsString(), "text/plain;charset=UTF-8");
 
-    private static bool IsSimpleRequest(string method, IReadOnlyDictionary<string, string> headers) => (method is "GET" or "HEAD" or "POST") &&
-        headers.All(header => header.Value.Length <= 128 && header.Key switch
+    private static bool IsSimpleRequest(string method, IReadOnlyDictionary<string, string> headers) =>
+        method is "GET" or "HEAD" or "POST" && headers.All(header => IsCorsSafelistedHeader(header.Key, header.Value));
+
+    private static bool IsCorsSafelistedHeader(string name, string value) => value.Length <= 128 && name.ToLowerInvariant() switch
+    {
+        "accept" => !value.Any(IsCorsUnsafeByte),
+        "accept-language" or "content-language" => value.All(c => char.IsAsciiLetterOrDigit(c) || " *,-.;=".Contains(c)),
+        "content-type" => !value.Any(IsCorsUnsafeByte) && value.Split(';', 2)[0].Trim().ToLowerInvariant() is
+            "application/x-www-form-urlencoded" or "multipart/form-data" or "text/plain",
+        _ => false
+    };
+
+    private static void ValidatePreflight(HtmlResource response, string origin, Uri requestAddress, string method, string[] headers, bool credentials)
+    {
+        if (!response.IsSuccess || response.Redirected || !Uri.Equals(HtmlResources.WithoutFragment(response.Address), HtmlResources.WithoutFragment(requestAddress)))
+            throw new HttpRequestException("CORS preflight failed");
+        var allow = response.Headers.TryGetValue("Access-Control-Allow-Origin", out var allowedOrigin) ? allowedOrigin.Trim() : "";
+        if (allow.Length == 0 || allow == "*" && credentials || allow != "*" && !string.Equals(allow, origin, StringComparison.Ordinal))
+            throw new HttpRequestException("Response is not exposed by CORS policy");
+        if (credentials && (!response.Headers.TryGetValue("Access-Control-Allow-Credentials", out var allowedCredentials) ||
+            !string.Equals(allowedCredentials.Trim(), "true", StringComparison.OrdinalIgnoreCase)))
+            throw new HttpRequestException("Response is not exposed by CORS policy");
+        if (method is not ("GET" or "HEAD" or "POST"))
         {
-            "accept" => !header.Value.Any(IsCorsUnsafeByte),
-            "accept-language" or "content-language" => header.Value.All(c => char.IsAsciiLetterOrDigit(c) || " *,-.;=".Contains(c)),
-            "content-type" => !header.Value.Any(IsCorsUnsafeByte) && header.Value.Split(';', 2)[0].Trim().ToLowerInvariant() is
-                "application/x-www-form-urlencoded" or "multipart/form-data" or "text/plain",
-            _ => false
-        });
+            var allowedMethods = response.Headers.TryGetValue("Access-Control-Allow-Methods", out var methods)
+                ? methods.Split(',').Select(item => item.Trim()).ToArray() : [];
+            if (!allowedMethods.Contains(method, StringComparer.Ordinal) && !(!credentials && allowedMethods.Contains("*")))
+                throw new HttpRequestException("Response is not exposed by CORS policy");
+        }
+        if (headers.Length > 0)
+        {
+            var allowedHeaders = response.Headers.TryGetValue("Access-Control-Allow-Headers", out var names)
+                ? names.Split(',').Select(item => item.Trim()).ToArray() : [];
+            if (headers.Any(name => !allowedHeaders.Contains(name, StringComparer.OrdinalIgnoreCase) &&
+                !(!credentials && !name.Equals("authorization", StringComparison.OrdinalIgnoreCase) && allowedHeaders.Contains("*"))))
+                throw new HttpRequestException("Response is not exposed by CORS policy");
+        }
+    }
 
     private static bool IsCorsUnsafeByte(char c) => c < ' ' && c != '\t' || c == 127 || "\"():<>?@[\\]{}".Contains(c);
     private static bool IsCookieHeader(string name) => name.Equals("set-cookie", StringComparison.OrdinalIgnoreCase) || name.Equals("set-cookie2", StringComparison.OrdinalIgnoreCase);

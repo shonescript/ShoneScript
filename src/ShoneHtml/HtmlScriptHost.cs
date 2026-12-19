@@ -125,6 +125,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             BindCanvas();
             BindDocument();
             BindDomProperties();
+            BindAttributes();
             BindHtmlElementSemantics();
             BindDomTree();
             BindDomTokens();
@@ -147,7 +148,8 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             // Link WebIDL interface objects after their base constructors have been registered.
             foreach (var prototype in _htmlPrototypes.Values.Append(_imagePrototype).Append(_canvasPrototype)
                 .Concat([_htmlElementPrototype, _elementPrototype, _nodePrototype, _documentPrototype, _fragmentPrototype,
-                    _shadowRootPrototype, _textPrototype, _commentPrototype, _textPrototype.Prototype!, _htmlPrototypes["video"].Prototype!]))
+                    _shadowRootPrototype, _textPrototype, _commentPrototype, _textPrototype.Prototype!, _htmlPrototypes["video"].Prototype!,
+                    _attrPrototype, _namedNodeMapPrototype]))
             {
                 if (prototype.Get("constructor").Data is JsFunction ctor && prototype.Prototype?.Get("constructor").Data is JsFunction parent && ctor != parent)
                     ctor.Prototype = parent;
@@ -395,7 +397,12 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         AttributeProperty("id", "id");
         AttributeProperty("className", "class");
         Method(_elementPrototype, "querySelector", 1, (receiver, args) => Wrap(Element(receiver).QuerySelector(Arg(args, 0).ToJsString())));
-        Method(_elementPrototype, "getAttribute", 1, (receiver, args) => NullableString(Element(receiver).GetAttribute(Arg(args, 0).ToJsString())));
+        Method(_elementPrototype, "getAttribute", 1, (receiver, args) =>
+        {
+            var element = Element(receiver);
+            var name = Arg(args, 0).ToJsString();
+            return NullableString(name.Equals("style", StringComparison.OrdinalIgnoreCase) ? AuthorStyle(element) : element.GetAttribute(name));
+        });
         Method(_elementPrototype, "setAttribute", 2, (receiver, args) =>
         {
             var name = Arg(args, 0).ToJsString();
@@ -406,6 +413,11 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
                 CheckDomText(value, "Attribute value");
             }
             var element = Element(receiver);
+            if (name.Equals("style", StringComparison.OrdinalIgnoreCase))
+            {
+                SetStyle(element, value);
+                return JsValue.Undefined;
+            }
             element.SetAttribute(name, value);
             ResetCanvasDimension(element, name);
             if (element is IHtmlImageElement image && name.Equals("src", StringComparison.OrdinalIgnoreCase))
@@ -421,6 +433,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             element.RemoveAttribute(name);
             if (existed)
             {
+                if (name.Equals("style", StringComparison.OrdinalIgnoreCase)) OnAuthorStyleSet(element, "");
                 ResetCanvasDimension(element, name);
                 if (element is IHtmlImageElement image && name.Equals("src", StringComparison.OrdinalIgnoreCase))
                     UpdateImageSource(image);
@@ -596,6 +609,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             IDocumentFragment => _fragmentPrototype,
             IText => _textPrototype,
             IComment => _commentPrototype,
+            IAttr => _attrPrototype,
             _ => _nodePrototype
         }
     };
@@ -649,6 +663,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             IDocumentFragment => "DocumentFragment",
             IText => "Text",
             IComment => "Comment",
+            IAttr => "Attr",
             DetachedXmlDocument => "XMLDocument",
             IDocument => "Document",
             IDocumentType => "DocumentType",

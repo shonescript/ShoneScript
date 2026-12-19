@@ -46,6 +46,37 @@ internal static class HtmlShadowDom
     private static IElement? Slot(IShadowRoot root, string name) => root.QuerySelectorAll("slot")
         .FirstOrDefault(slot => (slot.GetAttribute("name") ?? "") == name);
 
+    internal static IEnumerable<INode> AssignedNodes(IElement slot, bool flatten = false)
+    {
+        if (Scope(slot) is not IShadowRoot root) return [];
+        var name = slot.GetAttribute("name") ?? "";
+        if (!ReferenceEquals(Slot(root, name), slot)) return [];
+        return flatten ? Flatten(root.Host.FirstChild, name) : Direct(root.Host.FirstChild, name);
+    }
+
+    private static IEnumerable<INode> Direct(INode? child, string name)
+    {
+        for (; child is not null; child = child.NextSibling)
+            if (child is IText or IElement && Name(child) == name) yield return child;
+    }
+
+    private static IEnumerable<INode> Flatten(INode? child, string name)
+    {
+        foreach (var node in Direct(child, name))
+        {
+            if (node is IElement { LocalName: "slot" } nested)
+            {
+                var assigned = AssignedNodes(nested, flatten: true).ToArray();
+                if (assigned.Length > 0)
+                {
+                    foreach (var item in assigned) yield return item;
+                    continue;
+                }
+            }
+            yield return node;
+        }
+    }
+
     private static INode? Assigned(INode? child, string name)
     {
         for (; child is not null; child = child.NextSibling)

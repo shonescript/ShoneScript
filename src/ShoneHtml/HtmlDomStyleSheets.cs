@@ -219,9 +219,9 @@ internal sealed partial class HtmlScriptHost
     {
         private readonly HtmlScriptHost _host;
         private string? _source;
-        private sealed class RuleEntry(string text)
+        internal sealed class RuleEntry(string text)
         {
-            public string Text { get; } = text;
+            public string Text { get; set; } = text;
             public JsObject? Wrapper { get; set; }
         }
 
@@ -265,9 +265,59 @@ internal sealed partial class HtmlScriptHost
             if (entry.Wrapper is { } existing) return JsValue.From(existing);
             var text = entry.Text;
             var rule = entry.Wrapper = _host.NewObject();
-            _host.Accessor(rule, "cssText", _ => JsValue.From(text));
-            if (!text.StartsWith('@')) _host.Accessor(rule, "selectorText", _ => JsValue.From(text[..text.IndexOf('{')].Trim()));
+            _host.Accessor(rule, "cssText", _ => JsValue.From(entry.Text), (_, value) =>
+            {
+                var next = value.ToJsString();
+                if (HtmlStyles.SplitSheet(next, single: true) is not [var parsed])
+                    throw new JsException(Error("SyntaxError", "Expected one CSS rule"));
+                entry.Text = parsed;
+                CommitCurrent(entry);
+            });
+            if (!text.StartsWith('@'))
+            {
+                _host.Accessor(rule, "selectorText", _ => JsValue.From(Selector(entry.Text)),
+                    (_, value) => SetSelector(entry, value.ToJsString()));
+                var style = new CssRuleStyle(_host, this, entry) { Prototype = _host._engine.Prototype("Object") };
+                _host.Accessor(rule, "style", _ => JsValue.From(style));
+            }
             return JsValue.From(rule);
+        }
+
+        private static string Selector(string text)
+        {
+            var open = text.IndexOf('{');
+            return open < 0 ? "" : text[..open].Trim();
+        }
+
+        private void SetSelector(RuleEntry entry, string selector)
+        {
+            var text = entry.Text;
+            var open = text.IndexOf('{');
+            if (open < 0) throw new JsException(Error("InvalidStateError", "Rule has no style block"));
+            entry.Text = selector.Trim() + text[open..];
+            CommitCurrent(entry);
+        }
+
+        public string RuleBody(RuleEntry entry)
+        {
+            var text = entry.Text;
+            var open = text.IndexOf('{');
+            var close = text.LastIndexOf('}');
+            return open < 0 || close <= open ? "" : text[(open + 1)..close];
+        }
+
+        public void SetRuleBody(RuleEntry entry, string declarations)
+        {
+            var selector = Selector(entry.Text);
+            entry.Text = declarations.Length == 0 ? selector + "{}" : $"{selector} {{ {declarations} }}";
+            CommitCurrent(entry);
+        }
+
+        private void CommitCurrent(RuleEntry entry)
+        {
+            var rules = Rules;
+            if (!rules.Contains(entry)) return;
+            Commit([.. rules]);
         }
 
         public void Replace(string css)
@@ -323,6 +373,113 @@ internal sealed partial class HtmlScriptHost
                 return base.GetOwnProperty(key);
             var rule = sheet.Item(index);
             return rule.Type == JsType.Null ? null : PropertyDescriptor.Data(rule, enumerable: true, configurable: true);
+        }
+    }
+
+    // CSSStyleRule.style: declarations backed by the rule's style block so custom-property
+    // writers used by component libraries (adopted sheets, :root blocks) update the cascade.
+    private sealed class CssRuleStyle : JsObject, ILiveScriptObject
+    {
+        private readonly HtmlScriptHost _host;
+        private readonly CssSheet _sheet;
+        private readonly CssSheet.RuleEntry _entry;
+
+        public CssRuleStyle(HtmlScriptHost host, CssSheet sheet, CssSheet.RuleEntry entry)
+        {
+            _host = host;
+            _sheet = sheet;
+            _entry = entry;
+            _host.Accessor(this, "cssText", _ => JsValue.From(Format(Read())), (_, value) =>
+                _sheet.SetRuleBody(_entry, value.ToJsString()));
+            _host.Accessor(this, "length", _ => JsValue.From((double)Read().Count));
+            _host.Method(this, "item", 1, (_, a) =>
+            {
+                var index = (int)Arg(a, 0).ToNumber();
+                var names = Read().Keys.ToList();
+                return index >= 0 && index < names.Count ? JsValue.From(names[index]) : JsValue.From("");
+            });
+            _host.Method(this, "getPropertyValue", 1, (_, a) => JsValue.From(GetValue(Arg(a, 0).ToJsString())));
+            _host.Method(this, "getPropertyPriority", 1, (_, a) => JsValue.From(GetPriority(Arg(a, 0).ToJsString())));
+            _host.Method(this, "setProperty", 2, (_, a) =>
+            {
+                SetValue(Arg(a, 0).ToJsString(), Arg(a, 1).ToJsString(), a.Length > 2 ? a[2].ToJsString() : "");
+                return JsValue.Undefined;
+            });
+            _host.Method(this, "removeProperty", 1, (_, a) =>
+            {
+                var name = Arg(a, 0).ToJsString();
+                var previous = GetValue(name);
+                SetValue(name, "", "");
+                return JsValue.From(previous);
+            });
+        }
+
+        public override JsValue Get(string key, JsValue receiver) =>
+            HasProperty(key) ? base.Get(key, receiver) : JsValue.From(GetValue(Keb(key)));
+
+        public override bool Set(string key, JsValue value, JsValue receiver)
+        {
+            if (HasProperty(key)) return base.Set(key, value, receiver);
+            SetValue(Keb(key), value.Type == JsType.Null ? "" : value.ToJsString(), "");
+            return true;
+        }
+
+        private string GetValue(string name) => Read().TryGetValue(Normalize(name), out var value) ? value.Value : "";
+        private string GetPriority(string name) => Read().TryGetValue(Normalize(name), out var value) && value.Important ? "important" : "";
+
+        private void SetValue(string name, string value, string priority)
+        {
+            name = Normalize(name.Trim());
+            if (name.Length == 0 || priority.Length != 0 && !priority.Equals("important", StringComparison.OrdinalIgnoreCase)) return;
+            var values = Read();
+            if (value.Length == 0) values.Remove(name);
+            else
+            {
+                var normalizedValue = value.Trim();
+                if (normalizedValue.Length == 0) return;
+                values[name] = (normalizedValue, priority.Length != 0);
+            }
+            _sheet.SetRuleBody(_entry, Format(values));
+        }
+
+        private static string Format(Dictionary<string, (string Value, bool Important)> values) =>
+            string.Join(' ', values.Select(pair => $"{pair.Key}: {pair.Value.Value}{(pair.Value.Important ? " !important" : "")};"));
+
+        private static string Normalize(string name) => HtmlStyles.NormalizePropertyName(name);
+
+        private static string Keb(string key) => key switch
+        {
+            "cssFloat" => "float",
+            "cssText" => "css-text",
+            _ => string.Concat(key.Select(c => c is >= 'A' and <= 'Z' ? "-" + char.ToLowerInvariant(c) : c.ToString()))
+        };
+
+        private Dictionary<string, (string Value, bool Important)> Read()
+        {
+            var values = new Dictionary<string, (string, bool)>(StringComparer.Ordinal);
+            var css = _sheet.RuleBody(_entry);
+            var start = 0;
+            var nesting = 0;
+            char quote = '\0';
+            for (var i = 0; i <= css.Length; i++)
+            {
+                var ch = i < css.Length ? css[i] : ';';
+                if (i < css.Length && ch == '\\') { i++; continue; }
+                if (quote != '\0') { if (ch == quote) quote = '\0'; continue; }
+                if (ch is '\'' or '"') { quote = ch; continue; }
+                if (ch == '(') nesting++;
+                if (ch == ')' && nesting > 0) nesting--;
+                if (ch != ';' || nesting != 0) continue;
+                var declaration = css.AsSpan(start, i - start);
+                start = i + 1;
+                var colon = declaration.IndexOf(':');
+                if (colon <= 0) continue;
+                var value = declaration[(colon + 1)..].Trim();
+                var important = value.EndsWith("!important", StringComparison.OrdinalIgnoreCase);
+                if (important) value = value[..^10].TrimEnd();
+                values[Normalize(declaration[..colon].Trim().ToString())] = (value.ToString(), important);
+            }
+            return values;
         }
     }
 }

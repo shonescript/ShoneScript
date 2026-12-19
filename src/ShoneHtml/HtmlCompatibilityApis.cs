@@ -18,6 +18,7 @@ internal sealed partial class HtmlScriptHost
         BindObserverConstructors();
         BindDataConstructors();
         BindMediaConstructors();
+        BindAnimations();
         BindDomExceptionAndPlugins();
         BindMessagingConstructors();
         BindPerformanceAndEnvironment();
@@ -62,19 +63,16 @@ internal sealed partial class HtmlScriptHost
 
     private void BindElementCapabilityMethods()
     {
-        Method(_elementPrototype, "getAnimations", 0, (_, _) => JsValue.From(NewArray()));
         Method(_elementPrototype, "checkVisibility", 0, (e, _) => JsValue.From(IsVisible(Element(e))));
         Method(_elementPrototype, "scrollIntoView", 0, (_, _) => JsValue.Undefined);
         Method(_elementPrototype, "requestPointerLock", 0, (_, _) => JsValue.Undefined);
         Method(_elementPrototype, "requestFullscreen", 0, (_, _) => throw new JsException(Error("NotAllowedError", "Fullscreen requires a user gesture")));
         Method(_elementPrototype, "setPointerCapture", 1, (_, _) => JsValue.Undefined);
         Method(_documentPrototype, "exitPointerLock", 0, (_, _) => JsValue.Undefined);
-        Method(_elementPrototype, "animate", 1, (_, _) => JsValue.From(NewObject()));
         Method(_elementPrototype, "getHTML", 0, (e, _) => JsValue.From(Element(e).InnerHtml));
         Method(_elementPrototype, "setHTML", 1, (_, _) => throw new JsException(Error("NotSupportedError", "Sanitizer API is not available")));
 
         Accessor(_documentPrototype, "hidden", e => JsValue.From(Document(e) != _page.Document));
-        _documentPrototype.DefineOwnProperty("timeline", PropertyDescriptor.Data(JsValue.From(NewObject()), writable: false, enumerable: true, configurable: true));
         _documentPrototype.DefineOwnProperty("prerendering", PropertyDescriptor.Data(JsValue.From(false), configurable: true));
         _documentPrototype.DefineOwnProperty("pictureInPictureEnabled", PropertyDescriptor.Data(JsValue.From(false), configurable: true));
         _window.DefineOwnProperty("documentPictureInPicture", PropertyDescriptor.Data(JsValue.From(NewObject()), configurable: true));
@@ -357,11 +355,8 @@ internal sealed partial class HtmlScriptHost
     private void BindMediaConstructors()
     {
         BindSvgGeometry();
-        foreach (var name in new[] { "SVGForeignObjectElement", "SVGAnimateElement", "KeyframeEffect", "DocumentTimeline", "ImageDecoder", "WebGLRenderingContext", "WebGL2RenderingContext", "AudioContext", "OfflineAudioContext", "EyeDropper" })
+        foreach (var name in new[] { "SVGForeignObjectElement", "SVGAnimateElement", "ImageDecoder", "WebGLRenderingContext", "WebGL2RenderingContext", "AudioContext", "OfflineAudioContext", "EyeDropper" })
             Constructor(name, 0, _ => JsValue.From(NewObject()), NewObject());
-        var animationPrototype = NewObject();
-        Constructor("Animation", 0, _ => JsValue.From(NewObject()), animationPrototype);
-        Method(animationPrototype, "commitStyles", 0, (_, _) => JsValue.Undefined);
         var media = new JsObject { Prototype = _htmlElementPrototype };
         Method(media, "pause", 0, (_, _) => JsValue.Undefined);
         Method(media, "load", 0, (_, _) => JsValue.Undefined);

@@ -116,6 +116,19 @@ internal sealed partial class HtmlScriptHost
     {
         if (BrowserOptions is null) { element.InnerHtml = html; return; }
         CheckDomText(html, "Markup");
+        if (element is IHtmlTemplateElement template)
+        {
+            // Template markup parses into Content, not into the element's own child list.
+            var stagedTemplate = (IHtmlTemplateElement)template.Clone(false);
+            stagedTemplate.InnerHtml = html;
+            var content = template.Content;
+            var staged = stagedTemplate.Content;
+            CheckInsert(content, staged, includeRoot: false);
+            AccountNode(staged, includeRoot: false);
+            foreach (var child in content.ChildNodes.ToArray()) content.RemoveChild(child);
+            foreach (var child in staged.ChildNodes.ToArray()) content.AppendChild(child);
+            return;
+        }
         var staging = (IElement)element.Clone(false);
         staging.InnerHtml = html;
         CheckInsert(element, staging, includeRoot: false);

@@ -333,7 +333,7 @@ internal sealed partial class HtmlScriptHost
         var classes = new DomTokens(e, "class") { Prototype = _tokenListPrototype };
         var dataset = new DatasetObject(this, e) { Prototype = _engine.Prototype("Object") };
         var style = new InlineStyleObject(this, e) { Prototype = _engine.Prototype("Object") };
-        Accessor(style, "cssText", _ => JsValue.From(e.GetAttribute("style") ?? ""), (_, v) => SetStyle(e, v.ToJsString()));
+        Accessor(style, "cssText", _ => JsValue.From(AuthorStyle(e)), (_, v) => SetStyle(e, v.ToJsString()));
         Accessor(style, "length", _ => JsValue.From((double)style.Declarations().Count));
         Method(style, "item", 1, (_, a) =>
         {
@@ -362,6 +362,11 @@ internal sealed partial class HtmlScriptHost
 
     private void SetStyle(IElement element, string value)
     {
+        if (!_waapiStyleWriting && _waapiElements.ContainsKey(element))
+        {
+            OnAuthorStyleSet(element, value);
+            return;
+        }
         element.SetAttribute("style", value);
         MarkDomDirty(element);
     }
@@ -431,7 +436,7 @@ internal sealed partial class HtmlScriptHost
         private Dictionary<string, (string Value, bool Important)> Read()
         {
             var values = new Dictionary<string, (string, bool)>(StringComparer.Ordinal);
-            var css = element.GetAttribute("style") ?? "";
+            var css = host.AuthorStyle(element);
             var start = 0;
             var nesting = 0;
             char quote = '\0';

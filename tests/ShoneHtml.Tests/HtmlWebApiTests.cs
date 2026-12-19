@@ -162,6 +162,33 @@ public sealed class HtmlWebApiTests
         Assert.Equal("margin: 2px; padding: 4px !important;", page.Document.GetElementById("e")!.GetAttribute("style"));
     }
 
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
+    [InlineData(JsEngineEnum.Jaunt)]
+    public void AttributeNodesUseExactNamespacesAndDetachedValuesRemainMutable(JsEngineEnum engine)
+    {
+        var errors = new List<HtmlScriptError>();
+        using var page = HtmlPage.Parse("""
+            <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="/asset"></svg>
+            <script>
+            const svg = document.querySelector('svg');
+            const xlink = svg.getAttributeNodeNS('http://www.w3.org/1999/xlink', 'href');
+            const noNamespace = svg.getAttributeNodeNS(null, 'href');
+            const named = svg.attributes.getNamedItemNS(null, 'href');
+            const div = document.createElement('div');
+            div.setAttribute('data-value', 'old');
+            const attr = div.getAttributeNode('data-value');
+            div.removeAttributeNode(attr);
+            attr.value = 'new';
+            div.setAttributeNode(attr);
+            document.title = [xlink !== null, noNamespace === null, named === null, div.getAttribute('data-value'), attr.value].join('|');
+            </script>
+            """, new() { ScriptEngine = engine, OnScriptError = errors.Add });
+        Assert.Empty(errors);
+        Assert.Equal("true|true|true|new|new", page.Title);
+    }
+
     [Fact]
     public void ReplaceWithMovesNodesAndInsertsLiteralTextInArgumentOrder()
     {
@@ -326,8 +353,81 @@ public sealed class HtmlWebApiTests
         await browser.NavigateAsync(server.Root).WaitAsync(TimeSpan.FromSeconds(8));
         Assert.Empty(errors);
         Assert.Equal("passed", browser.Page!.Title);
-        Assert.Equal(["/allowed", "/blocked"], reached.Select(x => x.Target));
+        Assert.Equal(["/allowed", "/blocked", "/preflight"], reached.Select(x => x.Target));
         Assert.All(reached, x => Assert.Equal(server.Root.GetLeftPart(UriPartial.Authority), x.Headers["Origin"]));
+    }
+
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
+    [InlineData(JsEngineEnum.Jaunt)]
+    public async Task FetchPreflightAuthorizesCustomHeadersAndCredentials(JsEngineEnum engine)
+    {
+        var errors = new ConcurrentQueue<HtmlScriptError>();
+        var preflight = new ConcurrentQueue<Request>();
+        await using var other = new BrowserHttpFixture(request =>
+        {
+            if (request.Method == "OPTIONS")
+            {
+                preflight.Enqueue(request);
+                return Response.Text("", "text/plain") with
+                {
+                    Headers = $"Access-Control-Allow-Origin: {request.Headers["Origin"]}\r\nAccess-Control-Allow-Credentials: true\r\n" +
+                        "Access-Control-Allow-Methods: GET, POST\r\nAccess-Control-Allow-Headers: muid, ads-referer, taboola-sessionid\r\n"
+                };
+            }
+            return Response.Text("feed", "text/plain") with
+            {
+                Headers = $"Access-Control-Allow-Origin: {request.Headers["Origin"]}\r\nAccess-Control-Allow-Credentials: true\r\n"
+            };
+        });
+        await using var server = new BrowserHttpFixture(_ => Response.Text($$"""
+            <title>pending</title><script type="module">
+              try {
+                const response = await fetch('{{other.Root}}feed', {
+                  credentials: 'include',
+                  headers: { muid: 'abc', 'ads-referer': 'https://cn.bing.com/', 'taboola-sessionid': 'init' }
+                });
+                document.title = response.type + '|' + await response.text();
+              } catch (error) { document.title = error.name + ':' + error.message; }
+            </script>
+            """));
+        using var browser = Trusted(errors, engine);
+        await browser.NavigateAsync(server.Root).WaitAsync(TimeSpan.FromSeconds(8));
+
+        var request = Assert.Single(preflight);
+        Assert.Equal("GET", request.Headers["Access-Control-Request-Method"]);
+        Assert.Equal("ads-referer, muid, taboola-sessionid", request.Headers["Access-Control-Request-Headers"]);
+        Assert.Equal(server.Root.GetLeftPart(UriPartial.Authority), request.Headers["Origin"]);
+        Assert.Empty(errors);
+        Assert.Equal("cors|feed", browser.Page!.Title);
+    }
+
+    [Fact]
+    public async Task FetchPreflightRejectsRedirectedAuthorization()
+    {
+        var errors = new ConcurrentQueue<HtmlScriptError>();
+        var requests = new ConcurrentQueue<Request>();
+        await using var other = new BrowserHttpFixture(request =>
+        {
+            requests.Enqueue(request);
+            return request.Method == "OPTIONS"
+                ? Response.Redirect("/preflight-ok")
+                : request.Target == "/preflight-ok"
+                    ? Response.Text("") with { Headers = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET\r\nAccess-Control-Allow-Headers: x-test\r\n" }
+                    : Response.Text("unexpected");
+        });
+        await using var server = new BrowserHttpFixture(_ => Response.Text($$$"""
+            <title>pending</title><script type=module>
+              try { await fetch('{{{other.Root}}}feed', {headers: {'x-test': 'yes'}}); document.title = 'unexpected'; }
+              catch (error) { document.title = error.name; }
+            </script>
+            """));
+        using var browser = Trusted(errors);
+        await browser.NavigateAsync(server.Root).WaitAsync(TimeSpan.FromSeconds(8));
+        Assert.Empty(errors);
+        Assert.Equal("TypeError", browser.Page!.Title);
+        Assert.Equal(["OPTIONS"], requests.Select(request => request.Method));
     }
 
     [Fact]

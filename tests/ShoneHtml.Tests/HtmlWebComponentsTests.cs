@@ -226,6 +226,56 @@ public sealed class HtmlWebComponentsTests
         Assert.Equal("ready|NotSupportedError|gone|true|0|NotSupportedError", page.Title);
     }
 
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
+    [InlineData(JsEngineEnum.Jaunt)]
+    public async Task TemplateInnerHtmlPopulatesContentUnderBrowserLimits(JsEngineEnum engine)
+    {
+        using var browser = new HtmlBrowser(new HtmlBrowserOptions
+        {
+            ScriptMode = HtmlBrowserScriptMode.TrustedInProcess,
+            ScriptOptions = new HtmlPageOptions { ScriptEngine = engine }
+        });
+        await browser.LoadHtmlAsync("""
+            <template id='t'></template>
+            <script>
+            var t = document.getElementById('t');
+            t.innerHTML = '<div class="a"><span>hi</span></div>';
+            document.title = [t.content.childNodes.length, t.content.querySelector('span').textContent,
+                t.innerHTML.indexOf('span') > 0, t.childNodes.length].join(':');
+            </script>
+            """);
+        Assert.Equal("1:hi:true:0", browser.Page?.Title);
+    }
+
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
+    [InlineData(JsEngineEnum.Jaunt)]
+    public async Task SlotAssignedNodesAndElementsExposeDistributedChildren(JsEngineEnum engine)
+    {
+        using var browser = new HtmlBrowser(new HtmlBrowserOptions
+        {
+            ScriptMode = HtmlBrowserScriptMode.TrustedInProcess,
+            ScriptOptions = new HtmlPageOptions { ScriptEngine = engine }
+        });
+        await browser.LoadHtmlAsync("""
+            <div id="host"><span id="named" slot="x">named</span><i id="fallback">light</i></div>
+            <script>
+            const host = document.getElementById('host');
+            const root = host.attachShadow({mode: 'open'});
+            root.innerHTML = '<slot name="x"></slot><slot></slot>';
+            const slots = root.querySelectorAll('slot');
+            const named = slots[0], fallback = slots[1];
+            document.title = [named.assignedNodes().length, named.assignedNodes({flatten: true}).length,
+                named.assignedElements()[0].id, fallback.assignedNodes().length,
+                fallback.assignedElements()[0].id].join(':');
+            </script>
+            """);
+        Assert.Equal("1:1:named:1:fallback", browser.Page?.Title);
+    }
+
     [Fact]
     public void NativeSubclassConstructorReceivesTheUpgradedNodeInV8() => Check(JsEngineEnum.ClearScriptV8, """
         class Counter extends HTMLElement {

@@ -47,6 +47,9 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
                 record(obj, id) { register(obj, id); api.track(obj, id); },
                 deref: weak => apply(deref, weak, []),
                 get: (obj, key) => obj[key], keys,
+                set: (obj, key, value) => { obj[key] = value; return true; },
+                delete: (obj, key) => delete obj[key],
+                has: (obj, key) => key in obj,
                 jsonObject: () => api.json,
                 setGlobal(name, value) { globalThis[name] = value; return true; },
                 invoke(fn, receiver, ...args) {
@@ -161,7 +164,7 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
             return op switch
             {
                 "get" => Export(target.Get(key)),
-                "set" => target.Set(key, Import(current[3]), JsValue.From(target)),
+                "set" => SetHostProperty(target, key, Import(current[3])),
                 "delete" => target.Delete(key),
                 "has" => target.HasProperty(key),
                 "keys" => current.CreateArray(target.OwnPropertyKeys().Select(Value.From).ToArray()),
@@ -172,6 +175,20 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
         }
         catch (JsException error) { return Bridge("failure", Export(error.Value)); }
         finally { _callback = previous; }
+    }
+
+    private Value SetHostProperty(JsObject target, string key, JsValue value)
+    {
+        var success = target.Set(key, value, JsValue.From(target));
+        if (success) PinBinding(target);
+        return success;
+    }
+
+    private void PinBinding(JsObject target)
+    {
+        if (!_bindings.TryGetValue(target, out var binding) || !binding.Weak) return;
+        var script = Bridge("deref", binding.Script);
+        if (!script.IsUndefined) _bindings.AddOrUpdate(target, new(script, Weak: false));
     }
 
     private unsafe ref Jaunt.JsCallContext Callback => ref Unsafe.AsRef<Jaunt.JsCallContext>((void*)_callback);
@@ -292,11 +309,26 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
         };
         // Register before walking descriptors: constructors and prototypes are cyclic.
         _hosts.Add(id, obj);
-        _bindings.AddOrUpdate(obj, new(Bridge("remember", result, id), Weak: true));
+        // Keep only a weak realm reference. The managed object owns expandos and
+        // handlers through the host dispatch table; retaining every script proxy here
+        // would keep detached DOM subtrees alive for the whole page lifetime.
+        var remembered = Bridge("remember", result, id);
+        // DOM and host event objects can be observed again from asynchronous native
+        // callbacks. Keep their realm wrapper stable; ordinary records remain weak.
+        var strong = NeedsStableWrapper(obj);
+        _bindings.AddOrUpdate(obj, new(strong ? result : remembered, Weak: !strong));
         if (obj is JsFunction { Prototype: JsFunction parent }) Bridge("setPrototype", result, ExportObject(parent));
         if (obj is not (TypedArrayBuiltins.ViewObject or JsError or ILiveScriptObject)) DefineProperties(obj, result);
         if (!obj.IsExtensible) Bridge("preventExtensions", result);
         return result;
+    }
+
+    private static bool NeedsStableWrapper(JsObject obj)
+    {
+        if (obj is ILiveScriptObject) return true;
+        var tag = obj.HostObjectTag;
+        return tag == "EventTarget" || tag == "Attr" || tag is "Document" or "DocumentFragment" or "ShadowRoot" or
+            "Text" or "Comment" or "XMLDocument" || tag?.StartsWith("HTML", StringComparison.Ordinal) == true;
     }
 
     private void DefineProperties(JsObject source, Value target)

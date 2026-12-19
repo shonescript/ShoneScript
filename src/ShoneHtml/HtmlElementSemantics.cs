@@ -17,6 +17,7 @@ internal sealed partial class HtmlScriptHost
         var input = RegisterHtmlElement("input", "HTMLInputElement");
         var form = RegisterHtmlElement("form", "HTMLFormElement");
         var template = RegisterHtmlElement("template", "HTMLTemplateElement");
+        var slot = RegisterHtmlElement("slot", "HTMLSlotElement");
         var datalist = RegisterHtmlElement("datalist", "HTMLDataListElement");
         var script = RegisterHtmlElement("script", "HTMLScriptElement");
         var anchor = RegisterHtmlElement("a", "HTMLAnchorElement");
@@ -55,6 +56,16 @@ internal sealed partial class HtmlScriptHost
         foreach (var prototype in new[] { input, select, textarea, button, output, fieldset }) BindValidation(prototype);
 
         Accessor(template, "content", e => Wrap((Element(e) as IHtmlTemplateElement ?? throw TypeError("Expected a template")).Content));
+        ReflectString(slot, "name", "name");
+        foreach (var (method, elementsOnly) in new[] { ("assignedNodes", false), ("assignedElements", true) })
+            Method(slot, method, 0, (e, a) =>
+            {
+                var flatten = Arg(a, 0).Data is JsObject options && options.Get("flatten").ToBoolean();
+                var result = NewArray();
+                foreach (var node in HtmlShadowDom.AssignedNodes(Element(e), flatten))
+                    if (!elementsOnly || node is IElement) result.Add(Wrap(node));
+                return JsValue.From(result);
+            });
         Accessor(datalist, "options", e => Element(e) is IHtmlDataListElement list
             ? LiveCollection(list, "options", () => list.Options) : throw TypeError("Expected a datalist"));
         Method(input, "showPicker", 0, (e, _) =>
