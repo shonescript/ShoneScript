@@ -860,7 +860,7 @@ public sealed partial class HtmlLayout
             if (replacement is { } substitute)
             {
                 // Hidden replaced elements participate in layout but have no paint or hit target.
-                if (!style.Visible)
+                if (!style.Visible || substitute.Hidden)
                 {
                     Leave(frame);
                     contentPlane.Items[item] = contentPlane.Items[item] with { Item = default };
@@ -870,7 +870,7 @@ public sealed partial class HtmlLayout
                 var paint = contentPlane.Items[item];
                 contentPlane.Items[item] = paint with { Item = paint.Item with
                 {
-                    ImageBounds = !substitute.Control && substitute.Alt is null && substitute.Intrinsic is not null ? surface : null,
+                    ImageBounds = (substitute.Poster || (!substitute.Control && substitute.Alt is null && substitute.Intrinsic is not null)) ? surface : null,
                     ControlBounds = substitute.Control ? surface : null,
                     ControlRowHeight = substitute.ControlRowHeight,
                     ObjectFit = style.ObjectFit
@@ -1186,6 +1186,23 @@ public sealed partial class HtmlLayout
             if (element.LocalName == "iframe")
                 return new(new Size(300, 150), ImageDimension(element.GetAttribute("width")),
                     ImageDimension(element.GetAttribute("height")), null, false);
+            if (element.LocalName == "video")
+            {
+                var elementWidth = ImageDimension(element.GetAttribute("width"));
+                var elementHeight = ImageDimension(element.GetAttribute("height"));
+                var media = imageSize?.Invoke(element);
+                var hasMetadata = media is { Width: > 0, Height: > 0 } && double.IsFinite(media.Value.Width) && double.IsFinite(media.Value.Height);
+                var intrinsic = hasMetadata ? new Size(Nonnegative(media!.Value.Width), Nonnegative(media.Value.Height)) : new Size(300, 150);
+                var poster = !string.IsNullOrWhiteSpace(element.GetAttribute("poster"));
+                return new(intrinsic, elementWidth, elementHeight, null, true, HasRatio: hasMetadata)
+                { Poster = poster, IsVideo = true };
+            }
+            if (element.LocalName == "audio")
+            {
+                if (!element.HasAttribute("controls"))
+                    return new(default, null, null, null, false) { Hidden = true };
+                return Control(300, 54);
+            }
             if (element.LocalName == "img")
             {
                 var w = ImageDimension(element.GetAttribute("width"));
@@ -1905,7 +1922,10 @@ public sealed partial class HtmlLayout
         private readonly record struct Replacement(Size? Intrinsic, double? AttributeWidth, double? AttributeHeight, string? Alt, bool Control, bool HasRatio = true)
         {
             internal double ControlRowHeight { get; init; }
-            internal double? AspectRatio => HasRatio && Alt is null && !Control && Intrinsic is { Width: > 0, Height: > 0 } size
+            internal bool Hidden { get; init; }
+            internal bool Poster { get; init; }
+            internal bool IsVideo { get; init; }
+            internal double? AspectRatio => HasRatio && Alt is null && (!Control || IsVideo) && Intrinsic is { Width: > 0, Height: > 0 } size
                 ? size.Width / size.Height : null;
         }
 

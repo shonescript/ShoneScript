@@ -68,6 +68,7 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         _page.ScrollNested = ScrollNested;
         _page.ScrollSurface = ScrollPage;
         NativeControlHost = new HtmlAwAUIControlHost { Page = page };
+        MediaOverlayHost = new HtmlMediaHost(page);
     }
 
     internal void UseMeasurementContext(HtmlAwAUILayoutSurface previous)
@@ -88,6 +89,11 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
 
     /// <summary>Stable registry that an embedding shell can connect to native input/select controls.</summary>
     public HtmlAwAUIControlHost? NativeControlHost { get; set; }
+
+    internal HtmlMediaHost MediaOverlayHost { get; }
+
+    /// <summary>Returns the current clipped viewport bounds of a visible native media overlay.</summary>
+    public bool TryGetMediaOverlayBounds(IElement element, out UiRect bounds) => MediaOverlayHost.TryGetOverlayBounds(element, out bounds);
 
     /// <summary>Raised when a control overlay needs to be attached or repositioned.</summary>
     public event Action<IElement, UiRect>? ControlOverlayRequested;
@@ -112,7 +118,8 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
                 OnPointerMove = OnSurfacePointerMove,
                 OnPointerLeave = _ => _page.SetHoverTarget(null, 0, 0),
             },
-            (UiNode?)NativeControlHost ?? new Fragment()
+            (UiNode?)NativeControlHost ?? new Fragment(),
+            MediaOverlayHost
         }
     };
 
@@ -252,6 +259,7 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         finally { dc.Restore(); }
         _paintedFrame = frame;
         NativeControlHost?.EndFrame();
+        MediaOverlayHost.EndFrame();
         if (frame.NeedsAnimationFrame)
             _animationTimer ??= Root?.Clock?.Schedule(TimeSpan.FromMilliseconds(16), OnAnimationFrame);
         else if (_animationTimer is not null)
@@ -326,6 +334,13 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
             if (item.ControlBounds is { } controlBounds)
             {
                 var controlRect = ToUiRect(frame.Place(item, controlBounds).Bounds);
+                if (item.Element.LocalName is "audio" or "video")
+                {
+                    var overlayX = (float)_viewportScroll.X;
+                    var overlayY = (float)_viewportScroll.Y;
+                    MediaOverlayHost.Place(item.Element, controlRect.Offset(overlayX, overlayY), ToUiRect(clip).Offset(overlayX, overlayY), item.ObjectFit);
+                    return;
+                }
                 var overlayRect = controlRect.Offset((float)_viewportScroll.X, (float)_viewportScroll.Y);
                 ControlHost?.Invoke(item.Element, overlayRect);
                 NativeControlHost?.Place(item.Element, overlayRect);
@@ -569,6 +584,8 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
 
     private LayoutSize? GetImageSize(IElement element)
     {
+        if (element.LocalName == "video" && _page.MediaState(element) is { VideoWidth: > 0, VideoHeight: > 0 } media)
+            return new LayoutSize(media.VideoWidth, media.VideoHeight);
         if (_page.ImageState(element) is { NaturalWidth: > 0, NaturalHeight: > 0 } image)
             return new LayoutSize(image.NaturalWidth, image.NaturalHeight);
         var pixels = _page.GetPixels(element);

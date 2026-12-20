@@ -1,8 +1,10 @@
 using AwAUI;
 using AwAUI.Desktop;
+using AwAUI.Media.Desktop;
 using AwAUI.Themes.Fluent;
 using AwAUI.WebView.Desktop;
 #if SHONE_WINDOWS_WEBVIEW
+using AwAUI.Media.Win32;
 using AwAUI.WebView.Win32;
 #endif
 using ShoneBrowser;
@@ -15,6 +17,7 @@ internal static class Program
     {
 #if SHONE_WINDOWS_WEBVIEW
         DesktopWebView.Register("Windows", () => new Win32WebViewBackend());
+        DesktopMedia.Register("Windows", () => new Win32MediaBackend());
 #endif
 
         // Optional launch options so the same demo can be driven site-by-site from a script:
@@ -28,10 +31,13 @@ internal static class Program
         };
         ShoneBrowserApp.StartupSystemKernel = Array.IndexOf(args, "--system") >= 0;
 
-        return AwAppBuilder.Create()
+        var builder = AwAppBuilder.Create()
             .UsePlatformDetect()
-            .UseWebView()
-            .UseGpuRenderer(Array.IndexOf(args, "--software") < 0)
+            .UseWebView();
+        // The 0.2.25 desktop meta-package defaults to its Linux backend when
+        // no native implementation is registered. Do not install it on macOS.
+        if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux()) builder.UseMedia();
+        return builder.UseGpuRenderer(Array.IndexOf(args, "--software") < 0)
             .UseDefaultTextEngine()
             .ConfigureHost(host => host.UseFluentTheme())
             .Run<ShoneBrowserApp>(args);

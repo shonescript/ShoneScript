@@ -60,7 +60,10 @@ public sealed class HtmlBrowserView : Component
         {
             if (_useLayoutSurface == value) return;
             _useLayoutSurface = value;
-            if (!_disposed) Invalidate();
+            if (_disposed) return;
+            if (value) _layoutSurface?.MediaOverlayHost.AttachIfAvailable();
+            else _layoutSurface?.MediaOverlayHost.Release();
+            Invalidate();
         }
     }
 
@@ -154,6 +157,7 @@ public sealed class HtmlBrowserView : Component
         _disposed = true;
         if (Browser is not null) Browser.Changed -= OnBrowserChanged;
         ViewportRef.Current?.ClearStyleOverrides();
+        _layoutSurface?.MediaOverlayHost.Release();
         _ownedPage?.Dispose();
         _document = null;
         _layoutSurface = null;
@@ -218,12 +222,13 @@ public sealed class HtmlBrowserView : Component
     {
         if (_disposed) return;
         // Navigation publishes the new page before running its inline scripts. Install
-        // its lazy layout provider now, rather than waiting for the next UI frame.
-        if (UseLayoutSurface && Browser?.Page is { } page && _layoutSurface is { } previous &&
-            !ReferenceEquals(previous.Page, page))
+        // the lazy layout provider and media bridge before scripts run, not on first paint.
+        if (UseLayoutSurface && Browser?.Page is { } page && !ReferenceEquals(_layoutSurface?.Page, page))
         {
+            var previous = _layoutSurface;
             _layoutSurface = NewSurface(page);
-            _layoutSurface.UseMeasurementContext(previous);
+            if (previous is not null) _layoutSurface.UseMeasurementContext(previous);
+            _layoutSurface.MediaOverlayHost.AttachIfAvailable();
         }
         Invalidate();
     }

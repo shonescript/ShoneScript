@@ -147,7 +147,11 @@ internal sealed partial class HtmlScriptHost
         if (document is not null && (attribute is null || attribute.Equals("id", StringComparison.OrdinalIgnoreCase) ||
             attribute.Equals("name", StringComparison.OrdinalIgnoreCase) || attribute.Equals("form", StringComparison.OrdinalIgnoreCase)))
             DocumentNames.Remove(document);
-        if (document == _page.Document) _page.MarkDirty();
+        if (document == _page.Document)
+        {
+            _page.MarkDirty();
+            _page.MediaDomChanged(node, attribute);
+        }
         if (node is IElement element)
         {
             if (HtmlPage.IsHtmlLink(element) && (attribute is null || attribute.Equals("rel", StringComparison.OrdinalIgnoreCase) ||

@@ -11,15 +11,22 @@ internal sealed class HtmlImage
     internal long Revision;
     internal bool Pending;
     internal byte[]? Bytes;
-    internal HtmlRendererPixels? Pixels { get; private set; }
+    private HtmlRendererPixels? _still;
+    internal CancellationTokenSource? Request;
+    internal HtmlPage.ImagePlayback? Playback { get; private set; }
+    internal IElement? Element { get; set; }
+    internal HtmlRendererPixels? Pixels => Playback?.Current ?? _still;
     internal int NaturalWidth { get; private set; }
     internal int NaturalHeight { get; private set; }
     internal string CurrentSrc = "";
 
-    internal void Load(byte[] bytes, HtmlRendererPixels image, string source)
+    internal void Load(byte[] bytes, HtmlRendererPixels image, string source, HtmlPage.ImagePlayback? playback = null)
     {
+        Playback?.Detach(this);
+        Playback = playback;
+        Playback?.Attach(this);
         Bytes = bytes;
-        Pixels = image;
+        _still = playback is null ? image : null;
         (NaturalWidth, NaturalHeight) = NaturalSize(bytes, image);
         CurrentSrc = source;
     }
@@ -52,8 +59,12 @@ internal sealed class HtmlImage
 
     internal void Reset()
     {
+        Request?.Cancel();
+        Request = null;
+        Playback?.Detach(this);
+        Playback = null;
         Bytes = null;
-        Pixels = null;
+        _still = null;
         NaturalWidth = NaturalHeight = 0;
         CurrentSrc = "";
     }
@@ -145,7 +156,9 @@ internal sealed partial class HtmlScriptHost
 
     private async Task DownloadImageAsync(IHtmlImageElement element, HtmlImage state, long revision, string address, int limit)
     {
-        var lifetime = _page.Lifetime;
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_page.Lifetime);
+        state.Request = cancellation;
+        var lifetime = cancellation.Token;
         try
         {
             await _imageDownloads.WaitAsync(lifetime).ConfigureAwait(false);
@@ -182,14 +195,18 @@ internal sealed partial class HtmlScriptHost
 
     private void FinishImage(IHtmlImageElement element, HtmlImage state, long revision, string? address, HtmlResource? resource)
     {
-        if (state.Revision != revision) return;
+        if (state.Revision != revision || _page.Lifetime.IsCancellationRequested) return;
+        state.Request = null;
         state.Pending = false;
-        if (resource is { IsSuccess: true } &&
-            _page.CountResourceBytes(resource.Bytes.Length, BrowserOptions?.MaximumPageResourceBytes ?? DefaultImagePageLimit) &&
-            _page.DecodePageImage(resource, _page.Lifetime) is { } image)
+        if (resource is { IsSuccess: true } && resource.Bytes.Length <= (BrowserOptions?.MaximumResponseBytes ?? DefaultImageResponseLimit) &&
+            _page.CountResourceBytes(resource.Bytes.Length, BrowserOptions?.MaximumPageResourceBytes ?? DefaultImagePageLimit))
         {
-            state.Load(resource.Bytes, image, address!);
-            _page.RememberImage(address!, image);
+            using var image = _page.OpenPageImage(resource, _page.Lifetime, out _);
+            if (image is not null)
+            {
+                state.Load(resource.Bytes, image.Pixels, address!, _page.StartImagePlayback(image));
+                _page.RememberImage(address!, image.Pixels);
+            }
         }
         MarkDomDirty(element);
         DispatchImageEvent(element, state.Bytes is not null);

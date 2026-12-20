@@ -104,7 +104,7 @@ public sealed partial class HtmlAwAUILayoutSurface
         _ => new(width)
     };
 
-    private static void PaintImage(DrawingContext dc, Bitmap image, UiRect box, string? fit)
+    internal static void PaintImage(DrawingContext dc, Bitmap image, UiRect box, string? fit)
     {
         if (fit is "contain" or "cover" or "none" or "scale-down")
         {

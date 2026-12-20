@@ -372,7 +372,12 @@ public sealed partial class HtmlPage : IDisposable
     public event Action? Changed;
     internal string? GetExternalStyle(IElement link) => _styles.GetValueOrDefault(link);
     internal byte[]? GetImage(IElement image) => _images.TryGetValue(image, out var state) ? state.Bytes : null;
-    internal HtmlImage ImageState(IElement image) => _images.GetOrCreateValue(image);
+    internal HtmlImage ImageState(IElement image)
+    {
+        var state = _images.GetOrCreateValue(image);
+        state.Element = image;
+        return state;
+    }
     internal HtmlRendererPixels? GetPixels(IElement image) => _pixels?.GetValueOrDefault(image) ??
         (_images.TryGetValue(image, out var state) ? state.Pixels : null);
     internal int GetRendererId(IElement element)
@@ -409,6 +414,7 @@ public sealed partial class HtmlPage : IDisposable
         token.ThrowIfCancellationRequested();
         HtmlShadowDom.ApplyDeclarativeRoots(document);
         var page = new HtmlPage(document, pageOptions: options);
+        page.InitializeMedia(null);
         if (!options.EnableScripts) return page;
         try
         {
@@ -442,8 +448,9 @@ public sealed partial class HtmlPage : IDisposable
     {
         var mediaType = resource.ContentType?.Split(';', 2)[0].Trim().ToLowerInvariant();
         var imageResponse = mediaType?.StartsWith("image/", StringComparison.Ordinal) == true;
-        var directImage = imageResponse && publicScope is null && resource.IsSuccess && resource.Bytes.Length <= options.MaximumPageResourceBytes
-            ? await Task.Run(() => HtmlImageDecoder.Decode(resource.Bytes, token, resource.ContentType), token) : null;
+        using var directImage = imageResponse && publicScope is null && resource.IsSuccess &&
+            resource.Bytes.Length <= Math.Min(options.MaximumResponseBytes, options.MaximumPageResourceBytes)
+            ? await Task.Run(() => HtmlImageDecoder.Open(resource.Bytes, token, resource.ContentType, HtmlRaster.MaximumImagePixels, out _), token) : null;
         var document = await Task.Run(() =>
         {
             var parser = new HtmlParser();
@@ -471,13 +478,15 @@ public sealed partial class HtmlPage : IDisposable
             {
                 page._pageResourceCount = 1;
                 page._pageResourceBytes = resource.Bytes.Length;
-                page._pageImagePixels = (long)directImage.Width * directImage.Height;
-                page.ImageState(document.QuerySelector("img")!).Load(resource.Bytes, directImage, resource.Address.AbsoluteUri);
+                page._pageImagePixels = (long)directImage.Pixels.Width * directImage.Pixels.Height;
+                page.ImageState(document.QuerySelector("img")!).Load(resource.Bytes, directImage.Pixels, resource.Address.AbsoluteUri,
+                    page.StartImagePlayback(directImage));
             }
             else if (imageResponse)
                 page.ResourceStatus = "Unsupported or invalid image.";
             else if (resource.IsSuccess)
                 await page.LoadAssetsAsync(options, token);
+            page.InitializeMedia(resource.Headers.GetValueOrDefault("Content-Security-Policy"));
             return page;
         }
         catch
@@ -660,12 +669,13 @@ public sealed partial class HtmlPage : IDisposable
                         $"Expected image content type, received '{mediaType ?? "none"}'."));
                     continue;
                 }
-                var image = DecodePageImage(result, token, out var exceededPixelBudget);
+                using var image = OpenPageImage(result, token, out var exceededPixelBudget);
                 if (image is not null)
                 {
-                    RememberImage(sample.Key.Reference!, image);
+                    RememberImage(sample.Key.Reference!, image.Pixels);
+                    var playback = StartImagePlayback(image);
                     foreach (var asset in item)
-                        ImageState(asset.Element).Load(result.Bytes, image, sample.Key.Reference!);
+                        ImageState(asset.Element).Load(result.Bytes, image.Pixels, sample.Key.Reference!, playback);
                 }
                 else if (exceededPixelBudget)
                     diagnostics.Add(new(sample.Address, sample.KindName, HtmlResourceFailureCategory.Budget,
@@ -722,8 +732,8 @@ public sealed partial class HtmlPage : IDisposable
 
     internal HtmlRendererPixels? DecodePageImage(HtmlResource resource, CancellationToken token)
     {
-        if (!HasValidImageContentType(resource)) return null;
-        return DecodePageImage(resource, token, out _);
+        using var image = OpenPageImage(resource, token, out _);
+        return image?.Pixels;
     }
 
     private bool HasValidImageContentType(HtmlResource resource) =>
@@ -731,8 +741,10 @@ public sealed partial class HtmlPage : IDisposable
             ? contentType.Split(';', 2)[0].Trim().StartsWith("image/", StringComparison.OrdinalIgnoreCase)
             : _publicScope is null && RendererContext is null;
 
-    private HtmlRendererPixels? DecodePageImage(HtmlResource resource, CancellationToken token, out bool exceededPixelBudget)
+    internal HtmlDecodedImage? OpenPageImage(HtmlResource resource, CancellationToken token, out bool exceededPixelBudget)
     {
+        exceededPixelBudget = false;
+        if (!HasValidImageContentType(resource)) return null;
         var remaining = MaximumPageImagePixels - _pageImagePixels;
         var rasterPixels = remaining > 0 ? HtmlRaster.GetPixelCount(resource.Bytes) : 0;
         exceededPixelBudget = remaining <= 0 || rasterPixels > remaining;
@@ -740,9 +752,9 @@ public sealed partial class HtmlPage : IDisposable
 
         // Charge raster sizes before decoding, even if the rest of the file is invalid.
         _pageImagePixels += rasterPixels;
-        var image = HtmlImageDecoder.Decode(resource.Bytes, token, resource.ContentType, remaining);
+        var image = HtmlImageDecoder.Open(resource.Bytes, token, resource.ContentType, remaining, out exceededPixelBudget);
         if (rasterPixels == 0 && image is not null)
-            _pageImagePixels += (long)image.Width * image.Height;
+            _pageImagePixels += (long)image.Pixels.Width * image.Pixels.Height;
         return image;
     }
 
@@ -763,14 +775,14 @@ public sealed partial class HtmlPage : IDisposable
             : null;
     }
 
-    private static HtmlResource? DecodeEmbeddedImage(string reference, int limit)
+    private static HtmlResource? DecodeEmbeddedImage(string reference, int limit, bool playback = false)
     {
         var comma = reference.IndexOf(',');
         if (comma <= 5) return null;
         var metadata = reference.AsSpan(5, comma - 5);
         var parameterStart = metadata.IndexOf(';');
         var media = (parameterStart < 0 ? metadata : metadata[..parameterStart]).Trim().ToString().ToLowerInvariant();
-        if (media is not ("image/png" or "image/jpeg" or "image/gif" or "image/bmp" or "image/webp" or "image/svg+xml"))
+        if (playback ? !IsMediaType(media) : media is not ("image/png" or "image/apng" or "image/jpeg" or "image/gif" or "image/bmp" or "image/webp" or "image/svg+xml"))
             return null;
 
         var payload = reference.AsSpan(comma + 1);
@@ -1125,6 +1137,8 @@ public sealed partial class HtmlPage : IDisposable
             _editingValues.Remove(focused);
             FocusedElement = null;
         }
+        if (!_canvasOnlyDirty && _mediaDirty) SyncMedia();
+        if (!_canvasOnlyDirty) DetachRemovedImageConsumers();
         _dirty = false;
         LastPublishedChangeWasCanvasOnly = _canvasOnlyDirty;
         _canvasOnlyDirty = false;
@@ -1146,6 +1160,7 @@ public sealed partial class HtmlPage : IDisposable
         CancelLifetime();
         _renderer?.Dispose();
         _renderer = null;
+        StopMedia();
         _scripts?.Dispose();
         _scripts = null;
         ClearDrawingCache();

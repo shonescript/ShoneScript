@@ -23,22 +23,30 @@ internal static class HtmlImageDecoder
     internal static HtmlRendererPixels? Decode(ReadOnlySpan<byte> bytes, CancellationToken token = default,
         string? contentType = null, long maximumPixels = HtmlRaster.MaximumImagePixels)
     {
-        var pixelCount = HtmlRaster.GetPixelCount(bytes);
-        if (maximumPixels <= 0 || pixelCount > maximumPixels) return null;
+        using var decoded = Open(bytes, token, contentType, maximumPixels, out _);
+        return decoded?.Pixels;
+    }
+
+    internal static HtmlDecodedImage? Open(ReadOnlySpan<byte> bytes, CancellationToken token, string? contentType,
+        long maximumPixels, out bool exceededBudget)
+    {
+        exceededBudget = false;
         token.ThrowIfCancellationRequested();
+        var pixelCount = HtmlRaster.GetPixelCount(bytes);
+        if (maximumPixels <= 0 || pixelCount > maximumPixels)
+        {
+            exceededBudget = true;
+            return null;
+        }
         try
         {
             var format = ImageCodecs.DetectFormat(bytes);
             if (format == ImageFormat.Unknown)
                 return string.Equals(contentType?.Split(';', 2)[0].Trim(), "image/svg+xml", StringComparison.OrdinalIgnoreCase)
-                    ? DecodeSvg(bytes, token, maximumPixels) : null;
+                    && DecodeSvg(bytes, token, maximumPixels) is { } svg ? new(svg) : null;
 
             var source = format == ImageFormat.Png ? NormalizePngCrc(bytes) : bytes.ToArray();
             if (!ImageCodecs.TryReadInfo(source, out var info)) return null;
-            // Canvas snapshots and HTML <img> expose a still bitmap; preserve that
-            // behavior for animation containers instead of selecting arbitrary frame 0.
-            if (info.FrameCount > 1 || format == ImageFormat.Webp &&
-                (source.AsSpan().IndexOf("ANIM"u8) >= 0 || source.AsSpan().IndexOf("ANMF"u8) >= 0)) return null;
             var width = info.Width;
             var height = info.Height;
             var maxDimension = format == ImageFormat.Png ? HtmlRaster.MaximumPngDimension : HtmlRaster.MaximumImageDimension;
@@ -48,8 +56,16 @@ internal static class HtmlImageDecoder
                 pixelCount != 0 && pixelCount != decodedPixelCount)
                 return null;
 
+            if (info.FrameCount > 1 || format == ImageFormat.Webp && source.Length >= 21 &&
+                source.AsSpan(12, 4).SequenceEqual("VP8X"u8) && (source[20] & 2) != 0)
+            {
+                // Other multi-frame containers are pages/icons, not timed images.
+                if (format is not (ImageFormat.Gif or ImageFormat.Png or ImageFormat.Webp)) return null;
+                return HtmlImageAnimation.Open(source, info, token, out exceededBudget);
+            }
+
             using var decoded = ImageCodecs.Decode(source, CodecPixelFormat.Rgba32, cancellationToken: token);
-            return new(decoded.Width, decoded.Height, decoded.Pixels.ToArray());
+            return new(new(decoded.Width, decoded.Height, decoded.Pixels.ToArray()));
         }
         catch (Exception error) when (error is ArgumentException or InvalidOperationException or IOException or InvalidDataException or
             NotSupportedException or OverflowException or SvgParseException)
@@ -77,13 +93,6 @@ internal static class HtmlImageDecoder
         token.ThrowIfCancellationRequested();
         return new(width, height, target.Bitmap.ToRgbaUnpremultiplied()) { Svg = svg.HasViewBox ? svg : null };
     }
-
-    private static bool IsAnimatedImage(ImageFormat format, ReadOnlySpan<byte> bytes) => format switch
-    {
-        ImageFormat.Webp => bytes.Length >= 21 && bytes.Slice(12, 4).SequenceEqual("VP8X"u8) && (bytes[20] & 2) != 0,
-        ImageFormat.Gif => bytes.IndexOf("NETSCAPE2.0"u8) >= 0,
-        _ => false
-    };
 
     private static byte[] NormalizePngCrc(ReadOnlySpan<byte> source)
     {

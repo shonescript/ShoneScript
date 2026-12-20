@@ -176,7 +176,7 @@ public sealed class HtmlCompatibilityReportTests
                 {
                     var result = Find(page, "#" + id).TextContent;
                     settled &= result != "pending";
-                    if (result != "pending") Assert.Equal(id == "animation" ? "unsupported" : "supported", result);
+                    if (result != "pending") Assert.Equal("supported", result);
                 }
                 return Task.CompletedTask;
             }).WaitAsync(TestTimeout);

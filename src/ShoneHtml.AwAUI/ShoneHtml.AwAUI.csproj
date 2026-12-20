@@ -12,5 +12,6 @@
     <PackageReference Include="AwAUI.Css" Version="0.2.25" />
     <PackageReference Include="AwAUI.Layout" Version="0.2.25" />
     <PackageReference Include="AwAUI.Graphics" Version="0.2.25" />
+    <PackageReference Include="AwAUI.Media" Version="0.2.25" />
   </ItemGroup>
 </Project>

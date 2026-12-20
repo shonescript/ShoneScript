@@ -9,7 +9,7 @@ using System.Text;
 
 namespace ShoneHtml;
 
-internal enum HtmlPublicRequestKind { Navigation, Style, Image, Script, Fetch }
+internal enum HtmlPublicRequestKind { Navigation, Style, Image, Script, Fetch, Media }
 
 internal sealed class HtmlPublicNetworkLimitException(string message) : HttpRequestException(message);
 
@@ -378,7 +378,7 @@ internal sealed class HtmlPublicNetwork : IDisposable
         if (!(kind switch
         {
             HtmlPublicRequestKind.Navigation => method == HttpMethod.Get || method == HttpMethod.Post,
-            HtmlPublicRequestKind.Style or HtmlPublicRequestKind.Image or HtmlPublicRequestKind.Script => method == HttpMethod.Get,
+            HtmlPublicRequestKind.Style or HtmlPublicRequestKind.Image or HtmlPublicRequestKind.Script or HtmlPublicRequestKind.Media => method == HttpMethod.Get,
             HtmlPublicRequestKind.Fetch => method.Method is "GET" or "HEAD" or "POST" or "PUT" or "PATCH" or "DELETE" or "OPTIONS",
             _ => false
         }) || body is not null && (method == HttpMethod.Get || method == HttpMethod.Head) || contentType is not null && body is null)

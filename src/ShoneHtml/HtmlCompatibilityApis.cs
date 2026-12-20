@@ -375,21 +375,58 @@ internal sealed partial class HtmlScriptHost
         foreach (var name in new[] { "SVGForeignObjectElement", "SVGAnimateElement", "ImageDecoder", "WebGLRenderingContext", "WebGL2RenderingContext", "AudioContext", "OfflineAudioContext", "EyeDropper" })
             Constructor(name, 0, _ => JsValue.From(NewObject()), NewObject());
         var media = new JsObject { Prototype = _htmlElementPrototype };
-        Method(media, "pause", 0, (self, _) =>
+        HtmlMedia State(JsValue self) => self.Data is NodeObject { Node: IElement { NamespaceUri: "http://www.w3.org/1999/xhtml", LocalName: "audio" or "video" } node }
+            ? _page.MediaState(node) : throw TypeError("Expected an HTMLMediaElement");
+        Method(media, "pause", 0, (self, _) => { State(self).Pause(); return JsValue.Undefined; });
+        Method(media, "load", 0, (self, _) => { State(self).Sync(reload: true); return JsValue.Undefined; });
+        Method(media, "play", 0, (self, _) =>
         {
-            if (self.Data is not NodeObject { Node: IElement { NamespaceUri: "http://www.w3.org/1999/xhtml", LocalName: "audio" or "video" } })
-                throw TypeError("Expected an HTMLMediaElement");
-            return JsValue.Undefined;
+            var state = State(self);
+            var promise = _engine.CreatePromise(out var resolve, out var reject);
+            state.Play(error =>
+            {
+                if (error is null) resolve(JsValue.Undefined);
+                else reject(Error(error, "Media playback is unavailable or was interrupted"));
+            });
+            return promise;
         });
-        Method(media, "load", 0, (_, _) => JsValue.Undefined);
-        Method(media, "play", 0, (_, _) => ResolvedPromise());
-        Method(media, "canPlayType", 1, (_, args) => CanPlayType(Arg(args, 0).ToJsString(), audio: false));
-        Accessor(media, "paused", _ => JsValue.From(true));
-        Accessor(media, "ended", _ => JsValue.From(false));
-        Accessor(media, "currentTime", _ => JsValue.From(0d), (_, _) => { });
-        Accessor(media, "duration", _ => JsValue.From(double.NaN));
-        Accessor(media, "volume", _ => JsValue.From(1d), (_, _) => { });
-        Accessor(media, "muted", _ => JsValue.From(false), (_, _) => { });
+        Method(media, "canPlayType", 1, (self, args) => JsValue.From(State(self).CanPlayType(Arg(args, 0).ToJsString()) ? "maybe" : ""));
+        Accessor(media, "currentSrc", self => JsValue.From(State(self).CurrentSrc));
+        Accessor(media, "paused", self => JsValue.From(State(self).Paused));
+        Accessor(media, "ended", self => JsValue.From(State(self).Ended));
+        Accessor(media, "currentTime", self => JsValue.From(State(self).CurrentTime), (self, value) =>
+        {
+            var time = value.ToNumber();
+            if (!double.IsFinite(time)) throw TypeError("Media time must be finite");
+            State(self).Seek(time);
+        });
+        Accessor(media, "duration", self => JsValue.From(State(self).Duration));
+        Accessor(media, "volume", self => JsValue.From(State(self).Volume), (self, value) =>
+        {
+            var volume = value.ToNumber();
+            if (!double.IsFinite(volume)) throw TypeError("Media volume must be finite");
+            if (volume is < 0 or > 1) throw new JsException(Error("IndexSizeError", "Volume must be between zero and one"));
+            var state = State(self);
+            state.SetVolume(volume, state.Muted);
+        });
+        Accessor(media, "muted", self => JsValue.From(State(self).Muted), (self, value) => State(self).SetMuted(value.ToBoolean()));
+        foreach (var attribute in new[] { "controls", "autoplay", "loop" }) ReflectBoolean(media, attribute, attribute);
+        ReflectBoolean(media, "defaultMuted", "muted");
+        ReflectString(_htmlPrototypes["source"], "type", "type");
+        ReflectUrl(_htmlPrototypes["video"], "poster");
+        foreach (var dimension in new[] { "width", "height" })
+            Accessor(_htmlPrototypes["video"], dimension,
+                self => JsValue.From(uint.TryParse(State(self).Element.GetAttribute(dimension), NumberStyles.None, CultureInfo.InvariantCulture, out var size) ? (double)size : 0d),
+                (self, value) =>
+                {
+                    var n = Math.Truncate(value.ToNumber());
+                    var size = double.IsFinite(n) ? (uint)((n % 4294967296d + 4294967296d) % 4294967296d) : 0;
+                    SetReflectedString(State(self).Element, dimension, size.ToString(CultureInfo.InvariantCulture));
+                });
+        Accessor(_htmlPrototypes["video"], "videoWidth", self => JsValue.From((double)State(self).VideoWidth));
+        Accessor(_htmlPrototypes["video"], "videoHeight", self => JsValue.From((double)State(self).VideoHeight));
+        foreach (var name in new[] { "play", "playing", "pause", "ended", "volumechange", "timeupdate", "durationchange", "loadedmetadata", "loadstart", "seeking", "seeked" })
+            media.DefineOwnProperty("on" + name, PropertyDescriptor.Data(JsValue.Null, writable: true, configurable: true));
         Constructor("HTMLMediaElement", 0, _ => throw TypeError("Illegal constructor"), media);
         _htmlPrototypes["video"].Prototype = _htmlPrototypes["audio"].Prototype = media;
         Constructor("HTMLCanvasElement", 0, _ => throw TypeError("Illegal constructor"), _canvasPrototype);
@@ -401,20 +438,10 @@ internal sealed partial class HtmlScriptHost
             Method(videoPrototype, "requestVideoFrameCallback", 1, (_, _) => throw new JsException(Error("NotSupportedError", "Video frames are not available")));
             Method(videoPrototype, "requestPictureInPicture", 0, (_, _) => throw new JsException(Error("NotAllowedError", "Picture-in-picture is not available")));
         }
-        if (_window.Get("HTMLMediaElement").Data is JsObject mediaCtor && mediaCtor.Get("prototype").Data is JsObject mediaPrototype)
-            mediaPrototype.DefineOwnProperty("preservesPitch", PropertyDescriptor.Data(JsValue.From(true), configurable: true));
-
         _elementPrototype.DefineOwnProperty("createSVGRect", PropertyDescriptor.Data(JsValue.From(new JsFunction(_ => JsValue.From(NewObject()))), configurable: true));
         BindCanvasImages();
         Method(_canvasPrototype, "captureStream", 0, (_, _) => throw new JsException(Error("NotSupportedError", "Canvas capture is not available")));
         Constructor("CanvasRenderingContext2D", 0, _ => throw TypeError("Illegal constructor"), _canvasContextPrototype);
-        foreach (var tag in new[] { "video", "audio" })
-        {
-            var prototype = _htmlPrototypes.GetValueOrDefault(tag);
-            if (prototype is null) continue;
-            Method(prototype, "canPlayType", 1, (_, args) => CanPlayType(Arg(args, 0).ToJsString(), tag == "audio"));
-            Method(prototype, "captureStream", 0, (_, _) => JsValue.Undefined);
-        }
         Method(_imagePrototype, "decode", 0, (_, _) => ResolvedPromise());
         ReflectCompatibilityMediaProperty(_imagePrototype, "loading");
         ReflectCompatibilityMediaProperty(_imagePrototype, "decoding");
@@ -424,15 +451,7 @@ internal sealed partial class HtmlScriptHost
     private void ReflectCompatibilityMediaProperty(JsObject prototype, string property) =>
         Accessor(prototype, property, _ => JsValue.From(""), (_, _) => { });
 
-    private JsValue CanPlayType(string mime, bool audio)
-    {
-        var lower = mime.ToLowerInvariant();
-        if (audio && (lower.StartsWith("audio/mpeg") || lower.StartsWith("audio/wav") || lower.StartsWith("audio/ogg") || lower.StartsWith("audio/flac")))
-            return JsValue.From("maybe");
-        if (!audio && (lower.StartsWith("video/webm") || lower.StartsWith("video/ogg")))
-            return JsValue.From("maybe");
-        return JsValue.From("");
-    }
+    internal void QueueMediaTask(Action action) => PostTask("media", action);
 
     private JsValue ResolvedPromise()
     {
