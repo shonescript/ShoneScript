@@ -29,17 +29,22 @@ internal enum HtmlClear { None, Left, Right, Both }
 internal enum HtmlVerticalAlign { Baseline, Middle, Top, Bottom, TextTop, TextBottom, Sub, Super, Length }
 public enum HtmlOverflow { Visible, Hidden, Clip, Auto, Scroll }
 internal enum HtmlAlign { Normal, Start, Center, End, Stretch, SpaceBetween, SpaceAround, SpaceEvenly }
-internal readonly record struct CssTrack(CssLength? Length, double Fraction = 0, CssLength? Minimum = null);
+internal enum CssTrackBreadth { Auto, MinContent, MaxContent, Length, Fraction }
+internal readonly record struct CssTrack(CssLength? Length, double Fraction = 0, CssLength? Minimum = null,
+    CssTrackBreadth MinKind = CssTrackBreadth.Auto, CssTrackBreadth MaxKind = CssTrackBreadth.Auto);
 internal enum HtmlWhiteSpace { Normal, NoWrap, Pre, PreWrap }
-internal enum CssUnit { Pixels, Em, Rem, Percent, Auto, MinPercentPixels }
+internal enum CssUnit { Pixels, Em, Rem, Percent, Auto, MinPercentPixels, Ch }
 
-internal readonly record struct CssLength(double Value, CssUnit Unit = CssUnit.Pixels, float PixelOffset = 0, float EmOffset = 0, float RemOffset = 0)
+internal readonly record struct CssLength(double Value, CssUnit Unit = CssUnit.Pixels, float PixelOffset = 0, float EmOffset = 0, float RemOffset = 0, double MaxPixels = 0)
 {
     internal double Resolve(double width, double font, double rootFont) => Unit == CssUnit.MinPercentPixels
-        ? Math.Min(PixelOffset, Value * width / 100) : Math.Clamp(PixelOffset + EmOffset * font + RemOffset * rootFont + (Unit switch
+        ? Math.Min(MaxPixels, PixelOffset + EmOffset * font + RemOffset * rootFont + Value * width / 100)
+        : Math.Clamp(PixelOffset + EmOffset * font + RemOffset * rootFont + (Unit switch
     {
         CssUnit.Em => Value * font,
         CssUnit.Rem => Value * rootFont,
+        // CSS fallback when a font's zero-glyph advance is unavailable.
+        CssUnit.Ch => Value * font * .5,
         CssUnit.Percent => Value * width / 100,
         CssUnit.Auto => 0,
         _ => Value
@@ -88,6 +93,7 @@ internal record struct HtmlStyle(HtmlTextStyle Text)
     internal CssFade? Fade;
     internal string ObjectFit = "fill";
     internal string? BackgroundImage, BackgroundSize, BackgroundPosition, BackgroundRepeat;
+    internal bool BackgroundClipsToText;
     internal string? MaskImage, MaskComposite;
     internal bool Ellipsis;
     internal HtmlVerticalAlign VerticalAlign;
@@ -111,8 +117,9 @@ internal record struct HtmlStyle(HtmlTextStyle Text)
     internal double FlexShrink = 1;
     internal bool FlexColumn, FlexReverse, FlexWrap, FlexWrapReverse;
     internal int Order;
-    internal HtmlAlign JustifyContent, AlignItems, AlignSelf;
-    internal CssTrack[]? GridColumns, GridRows;
+    internal HtmlAlign JustifyContent, AlignItems, AlignSelf, JustifyItems, JustifySelf;
+    internal CssTrack[]? GridColumns, GridRows, GridAutoColumns, GridAutoRows;
+    internal bool GridFlowColumn;
     internal int GridColumn, GridRow, GridColumnSpan = 1, GridRowSpan = 1;
     internal CssLength? LineHeight;
     internal bool BorderBox, BorderCollapse, CaptionBottom;
@@ -149,8 +156,10 @@ internal sealed partial class HtmlStyles
     private static readonly Regex Comments = new("/\\*[^*]*\\*+(?:[^/*][^*]*\\*+)*/|\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'", RegexOptions.NonBacktracking | RegexOptions.Singleline);
     private readonly Dictionary<string, List<Rule>> _rules = new(StringComparer.Ordinal);
     private readonly List<Rule> _matching = [];
-    private readonly Dictionary<Rule, Dictionary<(IElement Element, int Part), bool>> _matches = new(ReferenceEqualityComparer.Instance);
+    private readonly List<Rule> _matchingHost = [];
+    private readonly Dictionary<Rule, Dictionary<(IElement Element, int Part, IElement? Host), bool>> _matches = new(ReferenceEqualityComparer.Instance);
     private readonly Stack<(IElement Element, int Part, bool Expanded)> _selectorStack = new();
+    private bool _matchingHas;
     private List<(string Text, string Media)> _sources = [];
     private readonly Dictionary<IShadowRoot, HtmlStyles> _shadowStyles = new(ReferenceEqualityComparer.Instance);
     private double _width;
@@ -179,6 +188,7 @@ internal sealed partial class HtmlStyles
     {
         foreach (var scoped in _shadowStyles.Values) scoped.EndLayout();
         _matching.Clear();
+        _matchingHost.Clear();
         _matches.Clear();
         _selectorStack.Clear();
         _priorBoxes = null;
@@ -250,9 +260,9 @@ internal sealed partial class HtmlStyles
             ReadSheet(source.Text, ref order, string.IsNullOrWhiteSpace(source.Media) ? [] : [source.Media]);
     }
 
-    private static INode? NextNode(INode node, INode root)
+    private static INode? NextNode(INode node, INode root, bool descend = true)
     {
-        if (node.FirstChild is { } child)
+        if (descend && node.FirstChild is { } child)
             return child;
         for (INode? cursor = node; cursor is not null && !ReferenceEquals(cursor, root); cursor = cursor.Parent)
         {
@@ -264,26 +274,47 @@ internal sealed partial class HtmlStyles
 
     internal HtmlStyle Compute(IElement element, in HtmlStyle parent, double rootFont, Dictionary<string, string>? values = null, bool forPaint = true, string? pseudo = null)
     {
-        if (_shadowStyles.Count != 0 && HtmlShadowDom.Scope(element) is { } root && _shadowStyles.TryGetValue(root, out var scoped))
+        HtmlStyles? attached = null;
+        if (_shadowStyles.Count != 0)
         {
-            // Match in the node's own tree, but inherit through the composed parent.
-            scoped.BeginLayout(_width, _height, _focused, _hovered, _active, _dark, _viewportRange, _reducedMotion, _groupOpacity);
-            return scoped.Compute(element, parent, rootFont, values, forPaint, pseudo);
+            if (HtmlShadowDom.GetRoot(element) is { } owned) _shadowStyles.TryGetValue(owned, out attached);
+            if (attached is not null) BeginScopedLayout(attached);
+            if (HtmlShadowDom.Scope(element) is { } root && _shadowStyles.TryGetValue(root, out var scoped))
+            {
+                // Match in the node's own tree, but inherit through the composed parent.
+                BeginScopedLayout(scoped);
+                return scoped.ComputeInScope(element, parent, rootFont, values, forPaint, pseudo, root.Host, attached);
+            }
         }
+        return ComputeInScope(element, parent, rootFont, values, forPaint, pseudo, null, attached);
+
+        void BeginScopedLayout(HtmlStyles scoped) => scoped.BeginLayout(_width, _height, _focused, _hovered,
+            _active, _dark, _viewportRange, _reducedMotion, _groupOpacity);
+    }
+
+    private HtmlStyle ComputeInScope(IElement element, in HtmlStyle parent, double rootFont, Dictionary<string, string>? values,
+        bool forPaint, string? pseudo, IElement? scopeHost, HtmlStyles? attached)
+    {
         var parentStyle = parent;
         if (parentStyle.UnpaintedTextColor is { } inheritedColor)
             parentStyle.Text = parentStyle.Text with { Color = inheritedColor };
         var style = DefaultStyle(element, parentStyle, _dark, pseudo is not null);
+        _matching.Clear();
+        _matchingHost.Clear();
         if (_rules.Count > 0)
         {
-            _matching.Clear();
-            AddMatches("*");
-            AddMatches(element.LocalName);
+            AddMatches(this, "*", scopeHost, _matching);
+            AddMatches(this, element.LocalName, scopeHost, _matching);
             if (element.Id is { Length: > 0 } id)
-                AddMatches("#" + id);
+                AddMatches(this, "#" + id, scopeHost, _matching);
             foreach (var className in element.ClassList)
-                AddMatches("." + className);
+                AddMatches(this, "." + className, scopeHost, _matching);
             _matching.Sort(Rule.Compare);
+        }
+        if (attached is not null)
+        {
+            AddMatches(attached, ":host", element, _matchingHost);
+            _matchingHost.Sort(Rule.Compare);
         }
 
         var inlineText = pseudo is null ? element.GetAttribute("style") : null;
@@ -300,7 +331,7 @@ internal sealed partial class HtmlStyles
         ApplyRules(true, CascadePhase.Color);
         ApplyRules(false, CascadePhase.Other);
         ApplyRules(true, CascadePhase.Other);
-        if (forPaint && pseudo is null) style.Animations = ReadAnimations(style);
+        if (forPaint && pseudo is null) style.Animations = ReadAnimations(style, attached);
         // Only unitless numbers are inherited as multipliers. Relative lengths compute
         // against the final font size here, irrespective of declaration order.
         var font = style.Text.FontSize;
@@ -328,10 +359,12 @@ internal sealed partial class HtmlStyles
         if (forPaint)
         {
             style.Fade = _groupOpacity ? null : parentStyle.Fade;
-            if (pseudo is null && style.Display != HtmlDisplay.None && _matching.Exists(static r => r.Starting))
+            if (pseudo is null && style.Display != HtmlDisplay.None &&
+                (_matching.Exists(static r => r.Starting) || _matchingHost.Exists(static r => r.Starting)))
                 ApplyEntry(element, ref style, parentStyle, rootFont, inline);
         }
         _matching.Clear();
+        _matchingHost.Clear();
         var (overflowX, overflowY) = (style.OverflowX, style.OverflowY);
         style.OverflowX = ComputeOverflow(overflowX, overflowY);
         style.OverflowY = ComputeOverflow(overflowY, overflowX);
@@ -346,6 +379,13 @@ internal sealed partial class HtmlStyles
         {
             style.Background = style.Background is { } background ? background with { A = ScaleAlpha(background.A, paintOpacity) } : null;
             style.Text = style.Text with { Color = style.Text.Color with { A = ScaleAlpha(style.Text.Color.A, paintOpacity) } };
+        }
+        if (style.BackgroundClipsToText)
+        {
+            // Until the layout backend can use glyph ink as the background clip,
+            // retain the authored foreground rather than paint the image over the box.
+            style.Background = null;
+            style.BackgroundImage = null;
         }
         if (!style.Visible)
         {
@@ -365,15 +405,15 @@ internal sealed partial class HtmlStyles
         Color? Fade(Color? color) => color is { } c ? c with { A = ScaleAlpha(c.A, style.Visible ? paintOpacity : 0) } : null;
         static byte ScaleAlpha(byte alpha, double opacity) => (byte)Math.Clamp(Math.Round(alpha * opacity), 0, 255);
 
-        void AddMatches(string key)
+        void AddMatches(HtmlStyles index, string key, IElement? host, List<Rule> matching)
         {
-            if (!_rules.TryGetValue(key, out var rules))
+            if (!index._rules.TryGetValue(key, out var rules))
                 return;
             foreach (var rule in rules)
             {
-                if (!rule.Media.All(MatchesMedia) || !Matches(rule, element)) continue;
+                if (!rule.Media.All(MatchesMedia) || !index.Matches(rule, element, host)) continue;
                 if (rule.Starting && (!forPaint || pseudo is not null || rule.Pseudo is not null)) continue;
-                if (rule.Pseudo == pseudo) _matching.Add(rule);
+                if (rule.Pseudo == pseudo) matching.Add(rule);
                 else if (pseudo is null && rule.Pseudo == "before") style.HasBefore = true;
                 else if (pseudo is null && rule.Pseudo == "after") style.HasAfter = true;
             }
@@ -381,16 +421,25 @@ internal sealed partial class HtmlStyles
 
         void ApplyRules(bool important, CascadePhase phase)
         {
-            foreach (var rule in _matching)
-            {
-                if (rule.Starting) continue;
-                foreach (var declaration in rule.Declarations)
-                    if (declaration.Important == important && declaration.Phase == phase)
-                        ApplyDeclaration(declaration);
-            }
+            // Encapsulation gives the outer tree priority for normal declarations,
+            // and the inner tree priority for important declarations.
+            if (!important) ApplyMatched(_matchingHost);
+            ApplyMatched(_matching);
             foreach (var declaration in inline)
                 if (declaration.Important == important && declaration.Phase == phase)
                     ApplyDeclaration(declaration);
+            if (important) ApplyMatched(_matchingHost);
+
+            void ApplyMatched(List<Rule> rules)
+            {
+                foreach (var rule in rules)
+                {
+                    if (rule.Starting) continue;
+                    foreach (var declaration in rule.Declarations)
+                        if (declaration.Important == important && declaration.Phase == phase)
+                            ApplyDeclaration(declaration);
+                }
+            }
         }
 
         void ApplyDeclaration(Declaration declaration)
@@ -439,36 +488,37 @@ internal sealed partial class HtmlStyles
         return result;
     }
 
-    private bool Matches(Rule rule, IElement element)
+    private bool Matches(Rule rule, IElement element, IElement? scopeHost = null)
     {
         var target = rule.Parts.Length - 1;
-        if (!rule.Parts[target].Matches(element, this)) return false;
+        if (!rule.Parts[target].Matches(element, this, scopeHost)) return false;
         if (target == 0) return true;
         var relation = rule.Combinators[target - 1];
-        var first = Previous(element, relation);
+        var first = Previous(element, relation, scopeHost);
         if (first is null) return false;
         if (!_matches.TryGetValue(rule, out var cached)) _matches.Add(rule, cached = new());
 
         // Cache prefix searches (including sibling/ancestor scans) so failed chains do not
         // backtrack exponentially and deeply nested documents do not recurse on the CLR stack.
-        var start = (first, target - 1);
+        var start = (first, target - 1, scopeHost);
+        var stackDepth = _selectorStack.Count;
         _selectorStack.Push((first, target - 1, false));
-        while (_selectorStack.TryPop(out var frame))
+        while (_selectorStack.Count > stackDepth)
         {
-            var (candidate, part, expanded) = frame;
-            var key = (candidate, part);
+            var (candidate, part, expanded) = _selectorStack.Pop();
+            var key = (candidate, part, scopeHost);
             if (cached.ContainsKey(key)) continue;
             var lookup = rule.Combinators[part];
-            var next = lookup is ' ' or '~' ? Previous(candidate, lookup) : null;
-            var matches = rule.Parts[part].Matches(candidate, this);
+            var next = lookup is ' ' or '~' ? Previous(candidate, lookup, scopeHost) : null;
+            var matches = rule.Parts[part].Matches(candidate, this, scopeHost);
             if (matches && part == 0)
             {
                 cached[key] = true;
                 continue;
             }
-            var left = matches ? Previous(candidate, rule.Combinators[part - 1]) : null;
+            var left = matches ? Previous(candidate, rule.Combinators[part - 1], scopeHost) : null;
             if (expanded)
-                cached[key] = (left is not null && cached[(left, part - 1)]) || (next is not null && cached[(next, part)]);
+                cached[key] = (left is not null && cached[(left, part - 1, scopeHost)]) || (next is not null && cached[(next, part, scopeHost)]);
             else
             {
                 _selectorStack.Push((candidate, part, true));
@@ -479,32 +529,90 @@ internal sealed partial class HtmlStyles
         return cached[start];
     }
 
-    private static IElement? Previous(IElement element, char relation) => relation is ' ' or '>'
-        ? element.ParentElement : element.PreviousElementSibling;
+    private static IElement? Previous(IElement element, char relation, IElement? scopeHost) => ReferenceEquals(element, scopeHost)
+        ? null : relation is ' ' or '>' ? element.ParentElement ?? (element.Parent is IShadowRoot ? scopeHost : null)
+        : element.PreviousElementSibling;
 
-    private bool MatchesSelectorList(IElement element, string selectors, bool negate)
+    private bool MatchesSelectorList(IElement element, string selectors, IElement? scopeHost, bool negate)
     {
         var matched = false;
         foreach (var selector in SplitSelectorList(selectors))
         {
             if (!Rule.TryParse(selector, [], [], 0, out var rule)) continue;
-            if (Matches(rule, element)) { matched = true; break; }
+            if (Matches(rule, element, scopeHost)) { matched = true; break; }
         }
         return negate ? !matched : matched;
     }
 
-    private bool MatchesHasSelector(IElement element, string selectors)
+    private bool MatchesHasSelector(IElement element, string selectors, IElement? scopeHost)
     {
-        foreach (var selector in SplitSelectorList(selectors))
+        if (_matchingHas) return false; // :has() cannot be nested.
+        _matchingHas = true;
+        try
         {
-            var childOnly = selector.StartsWith('>');
-            var candidateSelector = childOnly ? selector[1..].TrimStart() : selector;
-            if (!Rule.TryParse(candidateSelector, [], [], 0, out var rule)) continue;
-            var candidates = childOnly ? element.Children : element.QuerySelectorAll("*");
-            foreach (var candidate in candidates)
-                if (Matches(rule, candidate)) return true;
+            foreach (var selector in SplitSelectorList(selectors))
+            {
+                if (!TryRelativeSelector(selector, out var relation, out var rule)) continue;
+                // Each step starts at the previous compound, with the anchor itself as
+                // the initial input. A leading '>' constrains the first, not the last, match.
+                HashSet<IElement> current = new(ReferenceEqualityComparer.Instance) { element };
+                HashSet<IElement> next = new(ReferenceEqualityComparer.Instance);
+                for (var part = 0; part < rule.Parts.Length && current.Count != 0; part++)
+                {
+                    var compound = rule.Parts[part];
+                    var last = part == rule.Parts.Length - 1;
+                    var combinator = part == 0 ? relation : rule.Combinators[part - 1];
+                    // Descendant and general-sibling searches from multiple matches can
+                    // overlap. Walk their union once rather than rescanning every subtree.
+                    HashSet<IElement>? visited = current.Count > 1 && combinator is ' ' or '~' ? new(ReferenceEqualityComparer.Instance) : null;
+                    foreach (var start in current)
+                        foreach (var candidate in Related(start, combinator, visited))
+                            if (compound.Matches(candidate, this, scopeHost))
+                            {
+                                if (last) return true;
+                                next.Add(candidate);
+                            }
+                    (current, next) = (next, current);
+                    next.Clear();
+                }
+            }
+            return false;
         }
-        return false;
+        finally { _matchingHas = false; }
+
+        static IEnumerable<IElement> Related(IElement anchor, char relation, HashSet<IElement>? visited)
+        {
+            switch (relation)
+            {
+                case '>':
+                    foreach (var child in anchor.Children) yield return child;
+                    break;
+                case '+':
+                    if (anchor.NextElementSibling is { } sibling) yield return sibling;
+                    break;
+                case '~':
+                    for (var next = anchor.NextElementSibling; next is not null && visited?.Add(next) != false; next = next.NextElementSibling)
+                        yield return next;
+                    break;
+                default:
+                    var node = anchor.FirstChild;
+                    while (node is not null)
+                    {
+                        var fresh = true;
+                        if (node is IElement child && (fresh = visited?.Add(child) != false)) yield return child;
+                        node = NextNode(node, anchor, descend: fresh);
+                    }
+                    break;
+            }
+        }
+    }
+
+    private static bool TryRelativeSelector(string selector, out char relation, out Rule rule)
+    {
+        relation = selector[0] is '>' or '+' or '~' ? selector[0] : ' ';
+        var relative = relation == ' ' ? selector.AsSpan() : selector.AsSpan(1);
+        return Rule.TryParse(relative, [], [], 0, out rule) && rule.Pseudo is null &&
+               !rule.Parts.Any(static part => part.Pseudos.Any(static p => p.StartsWith("has(", StringComparison.Ordinal)));
     }
 
     private static IEnumerable<string> SplitSelectorList(string text)
@@ -534,7 +642,7 @@ internal sealed partial class HtmlStyles
 
     private static readonly char[] HtmlSpace = [' ', '\t', '\r', '\n', '\f'];
 
-    private bool MatchesPseudo(IElement element, string pseudo) => pseudo switch
+    private bool MatchesPseudo(IElement element, string pseudo, IElement? scopeHost) => pseudo switch
     {
         "checked" => element is IHtmlInputElement input && IsCheckable(input) && input.IsChecked ||
             element is IHtmlOptionElement { IsSelected: true },
@@ -551,11 +659,11 @@ internal sealed partial class HtmlStyles
         "root" => element.Parent is IDocument,
         _ when pseudo.StartsWith("state(", StringComparison.Ordinal) => HtmlScriptHost.HasCustomState(element, pseudo[6..^1]),
         _ when pseudo.StartsWith("is(", StringComparison.Ordinal) || pseudo.StartsWith("where(", StringComparison.Ordinal)
-            => MatchesSelectorList(element, pseudo.StartsWith("is(", StringComparison.Ordinal) ? pseudo[3..^1] : pseudo[6..^1], negate: false),
+            => MatchesSelectorList(element, pseudo.StartsWith("is(", StringComparison.Ordinal) ? pseudo[3..^1] : pseudo[6..^1], scopeHost, negate: false),
         _ when pseudo.StartsWith("not(", StringComparison.Ordinal)
-            => MatchesSelectorList(element, pseudo[4..^1], negate: true),
+            => MatchesSelectorList(element, pseudo[4..^1], scopeHost, negate: true),
         _ when pseudo.StartsWith("has(", StringComparison.Ordinal)
-            => MatchesHasSelector(element, pseudo[4..^1]),
+            => MatchesHasSelector(element, pseudo[4..^1], scopeHost),
         "first-child" => element.PreviousElementSibling is null,
         "last-child" => element.NextElementSibling is null,
         "only-child" => element.PreviousElementSibling is null && element.NextElementSibling is null,
@@ -728,6 +836,9 @@ internal sealed partial class HtmlStyles
                 break;
             case "datalist": case "template": case "source": case "track":
                 style.Display = HtmlDisplay.None;
+                break;
+            case "slot":
+                style.Display = HtmlDisplay.Contents;
                 break;
             case "img": case "meter": case "progress":
                 style.Display = HtmlDisplay.InlineBlock;
@@ -1072,8 +1183,14 @@ internal sealed partial class HtmlStyles
             "border-radius" => TryLength(keyword, false, out _),
             "columns" or "column-count" or "column-width" => TryColumns(name, keyword, out _, out _),
             "column-fill" => keyword is "balance" or "auto",
-            "gap" or "row-gap" or "column-gap" => ValidGap(name, keyword.Split(HtmlSpace, StringSplitOptions.RemoveEmptyEntries), out _),
+            "gap" or "row-gap" or "column-gap" => TryGaps(name, keyword, out _, out _),
+            "margin-block-start" or "margin-block-end" or "margin-inline-start" or "margin-inline-end" => TryEdge(keyword, true, out _),
+            "padding-block-start" or "padding-block-end" or "padding-inline-start" or "padding-inline-end" => TryEdge(keyword, false, out _),
             "grid-template-columns" or "grid-template-rows" => TryTracks(keyword, out _),
+            "grid-auto-columns" or "grid-auto-rows" => keyword == "initial" || TryTracks(keyword, out var implicitTracks, false) && implicitTracks is not null,
+            "grid-auto-flow" => keyword is "row" or "column" or "initial",
+            "justify-items" or "justify-self" => TryAlign(keyword, out var alignment) && alignment <= HtmlAlign.Stretch,
+            "place-items" or "place-self" => TryPlaceAlignment(keyword, out _, out _),
             _ => false
         };
     }
@@ -1090,7 +1207,8 @@ internal sealed partial class HtmlStyles
                 part.Attributes.All(attribute => ValidName(attribute.Name) && attribute.Flag != 's') &&
                 part.Pseudos.All(pseudo => pseudo is "checked" or "disabled" or "enabled" or "required" or "optional" or
                     "focus" or "focus-within" or "popover-open" or "hover" or "active" or "link" or "any-link" or "root" or
-                    "first-child" or "last-child" or "only-child" || pseudo.StartsWith("is(") || pseudo.StartsWith("where(") || pseudo.StartsWith("not(") || pseudo.StartsWith("has(")));
+                    "first-child" or "last-child" or "only-child" || pseudo.StartsWith("is(") || pseudo.StartsWith("where(") || pseudo.StartsWith("not(") ||
+                    pseudo.StartsWith("has(", StringComparison.Ordinal) && SupportsRelativeSelectors(pseudo[4..^1])));
         }
         if (text.Length < 3) return false;
         // CSS.supports accepts a bare declaration as well as a parenthesized condition.
@@ -1134,6 +1252,17 @@ internal sealed partial class HtmlStyles
             _ => axis
         };
 
+    private static bool SupportsRelativeSelectors(string selectors)
+    {
+        var found = false;
+        foreach (var selector in SplitSelectorList(selectors))
+        {
+            if (!TryRelativeSelector(selector, out _, out _)) return false;
+            found = true;
+        }
+        return found;
+    }
+
     private static bool TryColumns(string name, string value, out int count, out CssLength? width)
     {
         count = 0;
@@ -1154,11 +1283,13 @@ internal sealed partial class HtmlStyles
         return true;
     }
 
-    private static bool ValidGap(string name, string[] parts, out CssLength first)
+    private static bool TryGaps(string name, string value, out CssLength first, out CssLength second)
     {
-        first = default;
-        return parts.Length is 1 or 2 && TryGap(parts[0], out first) &&
-            (parts.Length == 1 || name == "gap" && TryGap(parts[1], out _));
+        first = second = default;
+        var parts = CssTokens(value);
+        if (parts.Count is < 1 or > 2 || parts.Count == 2 && name != "gap" || !TryGap(parts[0], out first)) return false;
+        second = first;
+        return parts.Count == 1 || TryGap(parts[1], out second);
     }
 
     internal static string NormalizePropertyName(string name)
@@ -1321,7 +1452,7 @@ internal sealed partial class HtmlStyles
             case "font-size":
                 if (inherit || initial || keyword == "unset")
                     style.Text = style.Text with { FontSize = initial ? HtmlTextStyle.Default.FontSize : parent.Text.FontSize };
-                else if (TryLength(value, false, out var size))
+                else if (TryLength(value, false, out var size, parent.Text.FontSize, rootFont))
                     style.Text = style.Text with { FontSize = Math.Clamp(size.Resolve(parent.Text.FontSize, parent.Text.FontSize, rootFont), 1, 512) };
                 else if (keyword is "small" or "medium" or "large" or "x-large" or "xx-large" or "smaller" or "larger")
                     style.Text = style.Text with { FontSize = Math.Clamp(keyword switch
@@ -1368,6 +1499,9 @@ internal sealed partial class HtmlStyles
             case "background-size": style.BackgroundSize = inherit ? parent.BackgroundSize : keyword; break;
             case "background-position": style.BackgroundPosition = inherit ? parent.BackgroundPosition : keyword; break;
             case "background-repeat": style.BackgroundRepeat = inherit ? parent.BackgroundRepeat : keyword; break;
+            case "background-clip": case "-webkit-background-clip":
+                style.BackgroundClipsToText = inherit ? parent.BackgroundClipsToText : keyword == "text";
+                break;
             case "background": case "background-color":
                 if (declaration.Name == "background")
                 {
@@ -1375,6 +1509,7 @@ internal sealed partial class HtmlStyles
                     style.BackgroundSize = inherit ? parent.BackgroundSize : null;
                     style.BackgroundPosition = inherit ? parent.BackgroundPosition : null;
                     style.BackgroundRepeat = inherit ? parent.BackgroundRepeat : null;
+                    style.BackgroundClipsToText = inherit && parent.BackgroundClipsToText;
                     if (!inherit && style.BackgroundImage is not null)
                     {
                         // The final layer can carry a solid fallback below all the images.
@@ -1635,12 +1770,10 @@ internal sealed partial class HtmlStyles
                     }
                 break;
             case "gap": case "row-gap": case "column-gap":
-                var gaps = keyword.Split(HtmlSpace, StringSplitOptions.RemoveEmptyEntries);
-                if (ValidGap(declaration.Name, gaps, out var firstGap))
+                if (TryGaps(declaration.Name, keyword, out var rowGap, out var columnGap))
                 {
-                    if (declaration.Name != "column-gap") style.RowGap = firstGap;
-                    if (declaration.Name != "row-gap") style.ColumnGap = gaps[^1] == "normal" ? new(0, CssUnit.Auto) :
-                        gaps.Length == 2 && TryGap(gaps[1], out var secondGap) ? secondGap : firstGap;
+                    if (declaration.Name != "column-gap") style.RowGap = rowGap;
+                    if (declaration.Name != "row-gap") style.ColumnGap = columnGap;
                 }
                 break;
             case "flex-flow":
@@ -1671,12 +1804,36 @@ internal sealed partial class HtmlStyles
             case "align-self":
                 if (TryAlign(keyword, out var alignSelf)) style.AlignSelf = alignSelf;
                 break;
+            case "justify-items": case "justify-self":
+                if (TryAlign(keyword, out var inlineAlign) && inlineAlign <= HtmlAlign.Stretch)
+                {
+                    if (declaration.Name == "justify-items") style.JustifyItems = inlineAlign;
+                    else style.JustifySelf = inlineAlign;
+                }
+                break;
+            case "place-items": case "place-self":
+                if (TryPlaceAlignment(keyword, out var blockAlignment, out var inlineAlignment))
+                {
+                    if (declaration.Name == "place-items") (style.AlignItems, style.JustifyItems) = (blockAlignment, inlineAlignment);
+                    else (style.AlignSelf, style.JustifySelf) = (blockAlignment, inlineAlignment);
+                }
+                break;
             case "grid-template-columns": case "grid-template-rows":
                 if (TryTracks(keyword, out var tracks))
                 {
                     if (declaration.Name == "grid-template-columns") style.GridColumns = tracks;
                     else style.GridRows = tracks;
                 }
+                break;
+            case "grid-auto-columns": case "grid-auto-rows":
+                if (TryTracks(keyword, out var implicitTracks, false) && (implicitTracks is not null || keyword == "initial"))
+                {
+                    if (declaration.Name == "grid-auto-columns") style.GridAutoColumns = implicitTracks;
+                    else style.GridAutoRows = implicitTracks;
+                }
+                break;
+            case "grid-auto-flow":
+                if (keyword is "column" or "row" or "initial") style.GridFlowColumn = keyword == "column";
                 break;
             case "grid-column":
                 if (TryPlacement(keyword, out var column, out var columnSpan)) (style.GridColumn, style.GridColumnSpan) = (column, columnSpan);
@@ -1697,11 +1854,26 @@ internal sealed partial class HtmlStyles
                     else style.Padding = edges;
                 }
                 break;
+            case "margin-inline": case "margin-block": case "padding-inline": case "padding-block":
+                var marginPair = declaration.Name.StartsWith("margin", StringComparison.Ordinal);
+                var blockPair = declaration.Name.EndsWith("block", StringComparison.Ordinal);
+                var delimiter = FindDelimiter(keyword, " \t\r\n\f");
+                if (TryEdge(delimiter < 0 ? keyword : keyword[..delimiter], marginPair, out var firstEdge) &&
+                    TryEdge(delimiter < 0 ? keyword : keyword[(delimiter + 1)..].TrimStart(), marginPair, out var secondEdge))
+                {
+                    var pair = marginPair ? style.Margin : style.Padding;
+                    pair = blockPair ? pair with { Top = firstEdge, Bottom = secondEdge } : pair with { Left = firstEdge, Right = secondEdge };
+                    if (marginPair) style.Margin = pair;
+                    else style.Padding = pair;
+                }
+                break;
             case "margin-top": case "margin-right": case "margin-bottom": case "margin-left":
+            case "margin-block-start": case "margin-block-end": case "margin-inline-start": case "margin-inline-end":
                 if (TryEdge(value, true, out var margin))
                     style.Margin = SetEdge(style.Margin, declaration.Name.AsSpan(7), margin);
                 break;
             case "padding-top": case "padding-right": case "padding-bottom": case "padding-left":
+            case "padding-block-start": case "padding-block-end": case "padding-inline-start": case "padding-inline-end":
                 if (TryEdge(value, false, out var padding))
                     style.Padding = SetEdge(style.Padding, declaration.Name.AsSpan(8), padding);
                 break;
@@ -1776,7 +1948,12 @@ internal sealed partial class HtmlStyles
         (style.SpecifiedBorderWidths, style.BorderStyles, style.BorderColors) = (widths, styles, colors);
     }
 
-    private static bool TryGap(string value, out CssLength length) => TryLength(value, false, out length) || value == "normal";
+    private static bool TryGap(string value, out CssLength length)
+    {
+        if (value != "normal") return TryLength(value, false, out length);
+        length = new(0, CssUnit.Auto);
+        return true;
+    }
 
     private static bool TryOffset(string value, out CssLength? offset)
     {
@@ -1863,6 +2040,14 @@ internal sealed partial class HtmlStyles
         return align != HtmlAlign.Normal || value is "normal" or "auto" or "initial";
     }
 
+    private static bool TryPlaceAlignment(string value, out HtmlAlign block, out HtmlAlign inline)
+    {
+        block = inline = HtmlAlign.Normal;
+        var parts = value.Split(HtmlSpace, StringSplitOptions.RemoveEmptyEntries);
+        return parts.Length is 1 or 2 && TryAlign(parts[0], out block) && block <= HtmlAlign.Stretch &&
+            TryAlign(parts[^1], out inline) && inline <= HtmlAlign.Stretch;
+    }
+
     private static bool TryTracks(ReadOnlySpan<char> value, out CssTrack[]? tracks, bool allowRepeat = true)
     {
         tracks = null;
@@ -1894,30 +2079,37 @@ internal sealed partial class HtmlStyles
     private static bool TryTrack(ReadOnlySpan<char> token, out CssTrack track)
     {
         track = default;
-        if (token is "auto" or "min-content" or "max-content") return true;
-        if (TryLength(token, false, out var length)) { track = new(length); return true; }
+        if (IntrinsicBreadth(token) is { } intrinsic) { track = new(null, MinKind: intrinsic, MaxKind: intrinsic); return true; }
+        if (TryLength(token, false, out var length)) { track = new(length, MaxKind: CssTrackBreadth.Length); return true; }
         if (token.EndsWith("fr") && TryNumber(token[..^2], out var fraction) && fraction >= 0)
         {
-            track = new(null, Math.Min(fraction, 1_000_000));
+            track = new(null, Math.Min(fraction, 1_000_000), MaxKind: CssTrackBreadth.Fraction);
             return true;
         }
         if (!token.StartsWith("minmax(", StringComparison.Ordinal) || !token.EndsWith(")")) return false;
         var args = token[7..^1];
-        var comma = args.IndexOf(',');
+        var comma = FindDelimiter(args, ",");
         if (comma < 0) return false;
         var min = args[..comma].Trim();
         var max = args[(comma + 1)..].Trim();
         CssLength? minimum = TryLength(min, false, out var parsedMin) ? parsedMin : null;
-        if (minimum is null && min is not ("auto" or "min-content" or "max-content")) return false;
-        if (TryLength(max, false, out var maximum)) { track = new(maximum, 0, minimum); return true; }
+        var minKind = minimum is not null ? CssTrackBreadth.Length : IntrinsicBreadth(min);
+        if (minKind is null) return false;
+        if (TryLength(max, false, out var maximum)) { track = new(maximum, 0, minimum, minKind.Value, CssTrackBreadth.Length); return true; }
         if (max.EndsWith("fr") && TryNumber(max[..^2], out fraction) && fraction >= 0)
         {
-            track = new(null, Math.Min(fraction, 1_000_000), minimum);
+            track = new(null, Math.Min(fraction, 1_000_000), minimum, minKind.Value, CssTrackBreadth.Fraction);
             return true;
         }
-        if (max is not ("auto" or "min-content" or "max-content")) return false;
-        track = new(null, 0, minimum);
+        if (IntrinsicBreadth(max) is not { } maxKind) return false;
+        track = new(null, 0, minimum, minKind.Value, maxKind);
         return true;
+
+        static CssTrackBreadth? IntrinsicBreadth(ReadOnlySpan<char> value) => value switch
+        {
+            "auto" => CssTrackBreadth.Auto, "min-content" => CssTrackBreadth.MinContent,
+            "max-content" => CssTrackBreadth.MaxContent, _ => null
+        };
     }
 
     private static bool TryPlacement(string value, out int start, out int span)
@@ -1938,8 +2130,10 @@ internal sealed partial class HtmlStyles
 
     private static CssEdges SetEdge(CssEdges edges, ReadOnlySpan<char> side, CssLength length) => side switch
     {
-        "top" => edges with { Top = length }, "right" => edges with { Right = length },
-        "bottom" => edges with { Bottom = length }, _ => edges with { Left = length }
+        "top" or "block-start" => edges with { Top = length },
+        "right" or "inline-end" => edges with { Right = length },
+        "bottom" or "block-end" => edges with { Bottom = length },
+        _ => edges with { Left = length }
     };
 
     private static bool TryEdges(string value, bool negative, out CssEdges edges)
@@ -1976,7 +2170,9 @@ internal sealed partial class HtmlStyles
             "width" or "height" or "min-width" or "max-width" or "min-height" or "max-height" or
             "inset" or "top" or "right" or "bottom" or "left" or "transform" or "transform-origin" or "filter" or "clip-path" or
             "margin" or "margin-top" or "margin-right" or "margin-bottom" or "margin-left" or
+            "margin-block-start" or "margin-block-end" or "margin-inline-start" or "margin-inline-end" or
             "padding" or "padding-top" or "padding-right" or "padding-bottom" or "padding-left" or
+            "padding-block-start" or "padding-block-end" or "padding-inline-start" or "padding-inline-end" or
             "font-size" or "line-height" or "letter-spacing" or "word-spacing" or "text-indent" or "vertical-align" or
             "columns" or "column-width" or "gap" or "row-gap" or "column-gap" or "flex" or "flex-basis" or
             "grid-template-rows" or "grid-template-columns" or "box-shadow" or "text-shadow" or "outline" or "outline-offset" or "outline-width") &&
@@ -2017,7 +2213,8 @@ internal sealed partial class HtmlStyles
         };
     }
 
-    internal static bool TryLength(ReadOnlySpan<char> value, bool negative, out CssLength length)
+    internal static bool TryLength(ReadOnlySpan<char> value, bool negative, out CssLength length,
+        double? fontMathBasis = null, double rootFont = 16)
     {
         length = default;
         if (value.IsEmpty)
@@ -2028,35 +2225,35 @@ internal sealed partial class HtmlStyles
         if ((min || clamp || value.StartsWith("max(", StringComparison.OrdinalIgnoreCase)) && value[^1] == ')')
         {
             var args = value[(clamp ? 6 : 4)..^1];
-            var comma = args.IndexOf(',');
-            if (comma < 0 || args.Contains('(') || !TryLength(args[..comma].Trim(), true, out var a)) return false;
+            var comma = FindDelimiter(args, ",");
+            if (comma < 0 || !TryMathLength(args[..comma].Trim(), out var a)) return false;
             args = args[(comma + 1)..];
-            var second = clamp ? args.IndexOf(',') : args.Length;
-            if (second < 0 || !TryLength(args[..second].Trim(), true, out var b)) return false;
+            var second = clamp ? FindDelimiter(args, ",") : args.Length;
+            if (second < 0 || !TryMathLength(args[..second].Trim(), out var b)) return false;
+            a = ResolveFontMath(a);
+            b = ResolveFontMath(b);
             if (min && b.Unit == CssUnit.Percent) (a, b) = (b, a);
             if (min && a.Unit == CssUnit.Percent && b.Unit == CssUnit.Pixels)
-                length = new(a.Value, CssUnit.MinPercentPixels, (float)b.Value);
+                length = a with { Unit = CssUnit.MinPercentPixels, MaxPixels = b.Value };
             else if (a.Unit != CssUnit.Pixels || b.Unit != CssUnit.Pixels) return false;
             else if (!clamp) length = new(min ? Math.Min(a.Value, b.Value) : Math.Max(a.Value, b.Value));
-            else if (TryLength(args[(second + 1)..].Trim(), true, out var c) && c.Unit == CssUnit.Pixels)
-                length = new(Math.Max(a.Value, Math.Min(b.Value, c.Value)));
+            else if (TryMathLength(args[(second + 1)..].Trim(), out var c) && ResolveFontMath(c) is { Unit: CssUnit.Pixels } max)
+                length = new(Math.Max(a.Value, Math.Min(b.Value, max.Value)));
             else return false;
             return true;
+
+            // A font-size comparison can resolve its em/rem/percentage terms now;
+            // dimensions must retain percentages for the eventual containing block.
+            CssLength ResolveFontMath(CssLength term) => fontMathBasis is { } font ? new(term.Resolve(font, font, rootFont)) : term;
         }
         if (value.StartsWith("calc(", StringComparison.OrdinalIgnoreCase) && value[^1] == ')')
-        {
-            var expression = value[5..^1].Trim();
-            if (expression.Length > 4096 || !TryCalc(ref expression, 0, 0, out var sum) || !expression.IsEmpty || sum.Scalar) return false;
-            length = sum.Percent != 0 ? new(sum.Percent, CssUnit.Percent, (float)sum.Px, (float)sum.Em, (float)sum.Rem) :
-                sum.Em != 0 ? new(sum.Em, CssUnit.Em, (float)sum.Px, 0, (float)sum.Rem) :
-                sum.Rem != 0 ? new(sum.Rem, CssUnit.Rem, (float)sum.Px) : new(sum.Px);
-            return true;
-        }
+            return TryMathLength(value[5..^1].Trim(), out length);
         var unit = CssUnit.Pixels;
         var scale = 1d;
         var number = value;
         if (value.EndsWith("rem", StringComparison.OrdinalIgnoreCase)) { unit = CssUnit.Rem; number = value[..^3]; }
         else if (value.EndsWith("em", StringComparison.OrdinalIgnoreCase)) { unit = CssUnit.Em; number = value[..^2]; }
+        else if (value.EndsWith("ch", StringComparison.OrdinalIgnoreCase)) { unit = CssUnit.Ch; number = value[..^2]; }
         else if (value.EndsWith("px", StringComparison.OrdinalIgnoreCase)) number = value[..^2];
         else if (value.EndsWith("pt", StringComparison.OrdinalIgnoreCase)) { number = value[..^2]; scale = 4d / 3; }
         else if (value.EndsWith("pc", StringComparison.OrdinalIgnoreCase)) { number = value[..^2]; scale = 16; }
@@ -2067,6 +2264,17 @@ internal sealed partial class HtmlStyles
         if (!TryNumber(number, out var magnitude) || (!negative && magnitude < 0) || (number.Length == value.Length && magnitude != 0))
             return false;
         length = new(Math.Clamp(magnitude, -1_000_000, 1_000_000) * scale, unit);
+        return true;
+    }
+
+    private static bool TryMathLength(ReadOnlySpan<char> expression, out CssLength length)
+    {
+        length = default;
+        if (expression.Length > 4096 || !TryCalc(ref expression, 0, 0, out var sum) || !expression.IsEmpty || sum.Scalar && sum.Px != 0)
+            return false;
+        length = sum.Percent != 0 ? new(sum.Percent, CssUnit.Percent, (float)sum.Px, (float)sum.Em, (float)sum.Rem) :
+            sum.Em != 0 ? new(sum.Em, CssUnit.Em, (float)sum.Px, 0, (float)sum.Rem) :
+            sum.Rem != 0 ? new(sum.Rem, CssUnit.Rem, (float)sum.Px) : new(sum.Px);
         return true;
     }
 
@@ -2094,7 +2302,7 @@ internal sealed partial class HtmlStyles
             var token = end < 0 ? text : text[..end];
             text = end < 0 ? [] : text[end..].TrimStart();
             if (TryNumber(token, out var number)) sum = new(number, Scalar: true);
-            else if (TryLength(token, true, out var length)) sum = length.Unit switch
+            else if (TryLength(token, true, out var length) && length.Unit != CssUnit.Ch) sum = length.Unit switch
             {
                 CssUnit.Em => new(0, Em: length.Value), CssUnit.Rem => new(0, Rem: length.Value),
                 CssUnit.Percent => new(0, Percent: length.Value), _ => new(length.Value)
@@ -2334,8 +2542,14 @@ internal sealed partial class HtmlStyles
                 if (!Compound.TryParse(current, out var compound)) return false;
                 parts.Add(compound);
                 ids += compound.Ids.Length;
-                classes += compound.Classes.Length + compound.Attributes.Length + compound.Pseudos.Length;
+                classes += compound.Classes.Length + compound.Attributes.Length + compound.Pseudos.Length + (compound.IsHost ? 1 : 0);
                 if (compound.Tag is not null) tags++;
+                if (compound.HostTest is { } hostTest)
+                {
+                    ids += hostTest.Ids.Length;
+                    classes += hostTest.Classes.Length + hostTest.Attributes.Length + hostTest.Pseudos.Length;
+                    if (hostTest.Tag is not null) tags++;
+                }
                 if (selector.IsEmpty) break;
                 var relation = selector[0];
                 if (relation is '>' or '+' or '~') selector = selector[1..].TrimStart();
@@ -2349,12 +2563,16 @@ internal sealed partial class HtmlStyles
         }
     }
 
-    private sealed record Compound(string? Tag, string[] Ids, string[] Classes, AttributeTest[] Attributes, string[] Pseudos)
+    private sealed record Compound(string? Tag, string[] Ids, string[] Classes, AttributeTest[] Attributes, string[] Pseudos,
+        bool IsHost, Compound? HostTest)
     {
-        internal string Key => Ids.Length > 0 ? "#" + Ids[0] : Classes.Length > 0 ? "." + Classes[0] : Tag ?? "*";
+        internal string Key => IsHost ? ":host" : Ids.Length > 0 ? "#" + Ids[0] : Classes.Length > 0 ? "." + Classes[0] : Tag ?? "*";
 
-        internal bool Matches(IElement element, HtmlStyles styles)
+        internal bool Matches(IElement element, HtmlStyles styles, IElement? scopeHost)
         {
+            // The scoping host is featureless in its shadow tree, except through :host.
+            if (IsHost != ReferenceEquals(element, scopeHost) || HostTest is { } test && !test.Matches(element, styles, null))
+                return false;
             if (Tag is not null && !Tag.Equals(element.LocalName, StringComparison.OrdinalIgnoreCase))
                 return false;
             foreach (var id in Ids)
@@ -2365,11 +2583,11 @@ internal sealed partial class HtmlStyles
             foreach (var attribute in Attributes)
                 if (!attribute.Matches(element)) return false;
             foreach (var pseudo in Pseudos)
-                if (!styles.MatchesPseudo(element, pseudo)) return false;
+                if (!styles.MatchesPseudo(element, pseudo, scopeHost)) return false;
             return true;
         }
 
-        internal static bool TryParse(ReadOnlySpan<char> text, out Compound compound)
+        internal static bool TryParse(ReadOnlySpan<char> text, out Compound compound, bool allowHost = true)
         {
             compound = null!;
             List<string>? ids = null;
@@ -2377,6 +2595,8 @@ internal sealed partial class HtmlStyles
             List<AttributeTest>? attributes = null;
             List<string>? pseudos = null;
             string? tag = null;
+            var isHost = false;
+            Compound? hostTest = null;
             if (text.IsEmpty) return false;
             if (text[0] == '*') text = text[1..];
             else if (text[0] is not ('#' or '.' or '[' or ':'))
@@ -2401,19 +2621,29 @@ internal sealed partial class HtmlStyles
                 if (name is null) return false;
                 if (prefix == '#') (ids ??= []).Add(name);
                 else if (prefix == '.') (classes ??= []).Add(name);
+                else if (name.Equals("host", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!allowHost || isHost) return false;
+                    isHost = true;
+                    if (text.StartsWith("("))
+                    {
+                        if (!ReadParenthesized(ref text, out var arg) || !TryParse(arg.AsSpan().Trim(), out hostTest, allowHost: false))
+                            return false;
+                    }
+                }
                 else if (text.StartsWith("(") && name.Equals("state", StringComparison.OrdinalIgnoreCase))
                 {
                     if (!ReadParenthesized(ref text, out var state)) return false;
                     (pseudos ??= []).Add($"state({state})");
                 }
-                else if (text.StartsWith("(") && name is "is" or "where" or "not")
+                else if (text.StartsWith("(") && name is "is" or "where" or "not" or "has")
                 {
                     if (!ReadParenthesized(ref text, out var selectors)) return false;
                     (pseudos ??= []).Add(name.ToLowerInvariant() + "(" + selectors + ")");
                 }
                 else (pseudos ??= []).Add(name.ToLowerInvariant());
             }
-            compound = new(tag, ids?.ToArray() ?? [], classes?.ToArray() ?? [], attributes?.ToArray() ?? [], pseudos?.ToArray() ?? []);
+            compound = new(tag, ids?.ToArray() ?? [], classes?.ToArray() ?? [], attributes?.ToArray() ?? [], pseudos?.ToArray() ?? [], isHost, hostTest);
             return true;
         }
 

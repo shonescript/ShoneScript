@@ -157,6 +157,9 @@ internal sealed partial class HtmlStyles
 
         IEnumerable<(Declaration Declaration, bool Starting)> Cascade()
         {
+            foreach (var rule in _matchingHost)
+                foreach (var d in rule.Declarations)
+                    if (!d.Important) yield return (d, rule.Starting);
             for (var i = 0; i < 2; i++)
             {
                 foreach (var rule in _matching)
@@ -165,6 +168,9 @@ internal sealed partial class HtmlStyles
                 foreach (var d in inline)
                     if (d.Important == (i == 1)) yield return (d, false);
             }
+            foreach (var rule in _matchingHost)
+                foreach (var d in rule.Declarations)
+                    if (d.Important) yield return (d, rule.Starting);
         }
     }
 

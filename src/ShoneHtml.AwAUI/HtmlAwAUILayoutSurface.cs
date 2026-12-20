@@ -66,7 +66,7 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         _page.ScrollPort = ScrollPort;
         _page.NestedMetrics = NestedMetrics;
         _page.ScrollNested = ScrollNested;
-        _page.ScrollSurface = (x, y) => SetScrollOffset((float)x, (float)y);
+        _page.ScrollSurface = ScrollPage;
         NativeControlHost = new HtmlAwAUIControlHost { Page = page };
     }
 
@@ -210,6 +210,12 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
 
     private void PaintDocument(DrawingSurfacePaintContext context, float width, float height)
     {
+        if (ReadViewportScroll()) ReportViewport();
+        var viewportSize = ViewportController?.Invoke()?.ViewportSize ?? default;
+        if (viewportSize.Width > 0) width = Math.Min(width, viewportSize.Width);
+        // The surface's content box is document-sized, but fixed/sticky positioning,
+        // clipping and the animation scheduler must only see the scrollport.
+        if (viewportSize.Height > 0) height = Math.Min(height, viewportSize.Height);
         EnsureLayout(width, height, context.TextEngine);
         if (_result is null) return;
         // Content-box notifications run after paint. Keep this frame alive for hit-testing until
@@ -217,22 +223,31 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         if (_frame is null || _frameSize.Width != width || _frameSize.Height != height)
         {
             _frameSize = new UiSize(width, height);
-            _frame = new HtmlScrollFrame(_result, new LayoutRect(0, 0, width, height), _scrollOffset, NestedOffset);
+            _frame = new HtmlScrollFrame(_result, new LayoutRect(0, 0, width, height), PageOffset, NestedOffset);
         }
 
         var frame = _frame;
         frame.NeedsAnimationFrame = false;
-        frame.AnimationTime = DocumentAnimationTime();
-        if (_result.HasPaintGroups)
-            PaintEffectGroups(context, frame);
-        else
+        frame.AnimationTime = DocumentAnimationTime(start: true);
+        var dc = context.DrawingContext;
+        dc.Save();
+        try
         {
-            foreach (var item in frame.VisibleItems())
+            // AwAUI already translates the canvas on scrolling. Convert the CSS-pixel
+            // viewport produced by HtmlScrollFrame back to the canvas's local space.
+            if (_viewportScroll != default) dc.Translate((float)_viewportScroll.X, (float)_viewportScroll.Y);
+            if (_result.HasPaintGroups)
+                PaintEffectGroups(context, frame);
+            else
             {
-                var placed = frame.Place(item);
-                PaintFragment(context, frame, item, placed.Bounds, placed.Clip);
+                foreach (var item in frame.VisibleItems())
+                {
+                    var placed = frame.Place(item);
+                    PaintFragment(context, frame, item, placed.Bounds, placed.Clip);
+                }
             }
         }
+        finally { dc.Restore(); }
         _paintedFrame = frame;
         NativeControlHost?.EndFrame();
         if (frame.NeedsAnimationFrame)
@@ -244,7 +259,7 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         }
     }
 
-    private TimeSpan DocumentAnimationTime()
+    private TimeSpan DocumentAnimationTime(bool start = false)
     {
         if (!ReferenceEquals(_animationDocument, _page.Document))
         {
@@ -254,7 +269,10 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
             _animationStart = null;
             _paintedFrame = null;
         }
-        if (Root?.Clock is not { } clock) return TimeSpan.Zero;
+        // Layout can run speculatively during navigation (including synchronous CSSOM
+        // queries), well before the document gets its first frame. Do not spend the
+        // entrance animation's duration while nothing can be presented.
+        if ((!start && _animationStart is null) || Root?.Clock is not { } clock) return TimeSpan.Zero;
         var now = clock.Now;
         return now - (_animationStart ??= now);
     }
@@ -305,9 +323,10 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
             if (item.ControlBounds is { } controlBounds)
             {
                 var controlRect = ToUiRect(frame.Place(item, controlBounds).Bounds);
-                ControlHost?.Invoke(item.Element, controlRect);
-                NativeControlHost?.Place(item.Element, controlRect);
-                ControlOverlayRequested?.Invoke(item.Element, controlRect);
+                var overlayRect = controlRect.Offset((float)_viewportScroll.X, (float)_viewportScroll.Y);
+                ControlHost?.Invoke(item.Element, overlayRect);
+                NativeControlHost?.Place(item.Element, overlayRect);
+                ControlOverlayRequested?.Invoke(item.Element, overlayRect);
                 // Keep a visible, deterministic fallback when no native host is attached.
                 if (ControlHost is null && ControlOverlayRequested is null && NativeControlHost?.Editing(item.Element) != true)
                 {
@@ -378,6 +397,8 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
                 FontWeight = htmlStyle.Bold ? FontWeight.Bold : FontWeight.Normal,
                 FontStyle = htmlStyle.Italic ? FontStyle.Italic : FontStyle.Normal,
                 Color = ToUiColor(htmlStyle.Color),
+                LetterSpacing = (float)htmlStyle.LetterSpacing,
+                WordSpacing = (float)htmlStyle.WordSpacing,
                 Decoration = lines,
                 // Leave room for both wave crests and CJK descenders below the baseline.
                 UnderlineOffset = decoration?.Style == "wavy" ? Math.Max(3f, (float)htmlStyle.FontSize * .28f) : float.NaN,
@@ -399,27 +420,9 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
             layout = context.TextEngine.CreateLayout(text, new ParagraphStyle { TextStyle = style });
             CacheTextLayout(key, layout);
         }
-        if (htmlStyle.LetterSpacing == 0 && htmlStyle.WordSpacing == 0)
-        {
-            layout.PaintDirect(context.DrawingContext, new UiPoint(bounds.X, bounds.Y));
-            return;
-        }
-
-        var x = bounds.X;
-        var enumerator = System.Globalization.StringInfo.GetTextElementEnumerator(text);
-        while (enumerator.MoveNext())
-        {
-            var grapheme = enumerator.GetTextElement();
-            var fragmentKey = new PaintTextKey(grapheme, htmlStyle, decoration);
-            if (!_paintTextLayouts.TryGetValue(fragmentKey, out var fragment))
-            {
-                fragment = context.TextEngine.CreateLayout(grapheme, new ParagraphStyle { TextStyle = style });
-                CacheTextLayout(fragmentKey, fragment);
-            }
-            fragment.PaintDirect(context.DrawingContext, new UiPoint(x, bounds.Y));
-            x += (float)(fragment.Width + htmlStyle.LetterSpacing * grapheme.Length +
-                (grapheme == " " ? htmlStyle.WordSpacing : 0));
-        }
+        // Keep the whole run shaped: an isolated layout for a space has zero
+        // paragraph width, and splitting graphemes also loses shaping context.
+        layout.PaintDirect(context.DrawingContext, new UiPoint(bounds.X, bounds.Y));
     }
 
     private void EnsureLayout(float width, float height, TextEngine textEngine)
@@ -602,14 +605,14 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
     public IElement? HitTest(float x, float y)
     {
         if (_result is null || _frame is null) return null;
-        return _frame.HitTest(new LayoutPoint(x, y))?.Element;
+        return _frame.HitTest(new LayoutPoint(x, y) - _viewportScroll)?.Element;
     }
 
     private IReadOnlyList<IElement>? ElementsFromPoint(double x, double y)
     {
         EnsureLayoutBoxes();
         if (_result is null || _width <= 0 || _height <= 0) return null;
-        var frame = _frame ?? new HtmlScrollFrame(_result, new LayoutRect(0, 0, _width, _height), _scrollOffset, NestedOffset)
+        var frame = _frame ?? new HtmlScrollFrame(_result, new LayoutRect(0, 0, _width, _height), PageOffset, NestedOffset)
         {
             AnimationTime = _paintedFrame?.AnimationTime ?? DocumentAnimationTime()
         };
@@ -629,10 +632,11 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
     {
         // Native blur may dirty layout between pointer down and click. Resolve against
         // the frame the user saw, then reject nodes removed by the blur listener.
-        var element = (_frame ?? _paintedFrame)?.HitTest(new LayoutPoint(x, y))?.Element;
+        var point = new LayoutPoint(x, y) - _viewportScroll;
+        var element = (_frame ?? _paintedFrame)?.HitTest(point)?.Element;
         if (element != null && !element.IsConnected()) return Task.CompletedTask;
         if (element is not null && _children.TryGetValue(element, out var child) && child.Surface is { } surface)
-            return surface.ClickAt(x - child.Bounds.X, y - child.Bounds.Y);
+            return surface.ClickAt((float)point.X - child.Bounds.X, (float)point.Y - child.Bounds.Y);
         var control = element?.Closest("input,textarea,select,button,a[href]");
         if (control != null && HtmlForms.IsDisabled(control)) return Task.CompletedTask;
         var bounds = control == null ? null : GetElementRect(control);
@@ -682,7 +686,7 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         if (_result is null) return null;
         foreach (var item in _result.Items.Reverse())
             if (ReferenceEquals(item.Element, element))
-                return ToUiRect(_frame is null ? item.Bounds : _frame.Place(_frame.Sample(item)).Bounds);
+                return ToUiRect(_frame is null ? item.Bounds : _frame.Place(_frame.Sample(item)).Bounds.Offset(_viewportScroll.X, _viewportScroll.Y));
         return null;
     }
 
@@ -719,7 +723,7 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
     public void HoverAt(float x, float y)
     {
         // A DOM mutation may have invalidated the frame between pointer moves.
-        if (_frame is not null) _page.SetHoverTarget(HitTest(x, y), x, y);
+        if (_frame is not null) _page.SetHoverTarget(HitTest(x, y), x - _viewportScroll.X, y - _viewportScroll.Y);
     }
 
     private void OnSurfacePointerMove(PointerEvent e)

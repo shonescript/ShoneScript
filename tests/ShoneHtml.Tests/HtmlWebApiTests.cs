@@ -507,8 +507,8 @@ public sealed class HtmlWebApiTests
                 document.title = [navigator.platform, screen.width, screen.height, window.devicePixelRatio].join('|');
                 document.body.dataset.css = [CSS.supports('display', 'flex'), CSS.supports('(display: grid)'),
                     CSS.supports('selector(div > [hidden]:first-child)'), CSS.supports('color', 'rgb(0 0 0 / 50%)'),
-                    CSS.supports('display', 'flow-root'), CSS.supports('selector(:has(a))'), CSS.supports('selector(:focus-visible)'),
-                    CSS.supports('width', '1qu'), CSS.supports('position', 'sticky'), CSS.supports('selector(#123)')].join('|');
+                    CSS.supports('display', 'flow-root'), CSS.supports('selector(:has(> a > img, + .next))'),
+                    CSS.supports('selector(:has(a >))'), CSS.supports('selector(:focus-visible)'), CSS.supports('width', '1qu'), CSS.supports('position', 'sticky'), CSS.supports('selector(#123)')].join('|');
                 </script>
                 """);
         });
@@ -531,7 +531,7 @@ public sealed class HtmlWebApiTests
         else Assert.Equal(agent, requestUserAgent);
         Assert.Equal(requestUserAgent, browser.Page!.Document.Body!.GetAttribute("data-agent"));
         Assert.Equal($"{HtmlBrowser.Platform}|1440|960|1.5", browser.Page.Title);
-        Assert.Equal("true|true|true|true|false|false|false|false|true|false",
+        Assert.Equal("true|true|true|true|false|true|false|false|false|true|false",
             browser.Page.Document.Body.GetAttribute("data-css"));
     }
 

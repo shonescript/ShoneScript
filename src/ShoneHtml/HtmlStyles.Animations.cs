@@ -193,9 +193,10 @@ internal sealed partial class HtmlStyles
         rules.Add((media, frames.OrderBy(f => f.At).ToArray()));
     }
 
-    private CssKeyframeAnimation[]? ReadAnimations(in HtmlStyle style)
+    private CssKeyframeAnimation[]? ReadAnimations(in HtmlStyle style, HtmlStyles? attached)
     {
-        if (style.AnimationValues is not { } lists || lists.Names is not { } names || _keyframes.Count == 0) return null;
+        if (style.AnimationValues is not { } lists || lists.Names is not { } names ||
+            (_keyframes.Count == 0 && (attached is null || attached._keyframes.Count == 0))) return null;
         List<CssKeyframeAnimation>? animations = null;
         Dictionary<string, KeyframeTracks>? resolved = null;
         int index;
@@ -204,8 +205,8 @@ internal sealed partial class HtmlStyles
             if (names[index] is not { } name) continue;
             if (resolved is null || !resolved.TryGetValue(name, out var tracks))
             {
-                if (!_keyframes.TryGetValue(name, out var rules) ||
-                    rules.LastOrDefault(r => r.Media.All(MatchesMedia)).Frames is not { } frames) continue;
+                var frames = Frames(this, name) ?? (attached is null ? null : Frames(attached, name));
+                if (frames is null) continue;
                 tracks = ReadTracks(frames, style.Variables, style.ImportantAnimationProperties);
                 if (names.Length > 1) (resolved ??= new(StringComparer.Ordinal))[name] = tracks;
             }
@@ -216,6 +217,8 @@ internal sealed partial class HtmlStyles
         }
         return animations?.ToArray();
 
+        KeyframeRule[]? Frames(HtmlStyles index, string name) => index._keyframes.TryGetValue(name, out var rules)
+            ? rules.LastOrDefault(r => r.Media.All(MatchesMedia)).Frames : null;
         T At<T>(T[]? list, T fallback) => list is null ? fallback : list[index % list.Length];
     }
 

@@ -26,6 +26,24 @@ public sealed class TextEffectsTests
     }
 
     [Fact]
+    public void LetterSpacingDoesNotDiscardTheSpaceBetweenPaintedWords()
+    {
+        var engine = new DefaultTextEngine(SystemFonts.CreateCollection());
+        using var spaced = new View("<div style='color:black;font-family:monospace;font-size:20px;letter-spacing:1px;word-spacing:8px'>I I</div>", engine);
+        using var compact = new View("<div style='color:black;font-family:monospace;font-size:20px;letter-spacing:1px'>II</div>", engine);
+
+        Assert.True(LastInkColumn(spaced) - LastInkColumn(compact) >= 12);
+
+        static int LastInkColumn(View view)
+        {
+            for (var x = 60; x >= 0; x--)
+                for (var y = 0; y < 30; y++)
+                    if (view.Pixel(x, y) == "000000FF") return x;
+            throw new InvalidOperationException("Expected painted text.");
+        }
+    }
+
+    [Fact]
     public void InheritedShadowPaintsOutsideTheGlyphWithoutMovingIt()
     {
         using var view = new View("<div style='font-size:16px;color:black;text-shadow:24px 2px 3px blue'><span>A</span></div>",

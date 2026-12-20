@@ -19,6 +19,12 @@ internal sealed class HtmlUsedLayout
         double? heightBasis = null, double? marginLeft = null, double? marginRight = null, double scrollWidth = 0) =>
         _boxes[element] = new(width, height, percentBasis, heightBasis, marginLeft, marginRight, scrollWidth);
 
+    internal void SetHorizontalMargins(IElement element, double left, double right)
+    {
+        if (_boxes.TryGetValue(element, out var box))
+            _boxes[element] = box with { MarginLeft = left, MarginRight = right };
+    }
+
     internal void SetGrid(IElement element, IReadOnlyList<double> columns, IReadOnlyList<double> rows) =>
         _grids[element] = new(columns, rows);
 

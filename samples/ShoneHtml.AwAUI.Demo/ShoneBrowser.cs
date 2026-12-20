@@ -216,7 +216,9 @@ public sealed class ShoneBrowser : Component
                         ? [new UiText(_status.Value), new UiText("系统内核直接联网，不经过 ShoneHtml HtmlPublicNetwork transport")]
                         : [new UiText(_status.Value), new UiText("轻量模式允许跨域请求，仅打开可信网页")]
                 },
-                new Div { Ref = _contentHost, Style = "flex: 1; display: flex; flex-direction: column; min-height: 0; overflow: auto;", Children = [content] }
+                // The HTML view owns its scroll controller. Scrolling this shell instead
+                // hides the new offset from DOM geometry and IntersectionObserver.
+                new Div { Ref = _contentHost, Style = "flex: 1; display: flex; flex-direction: column; min-height: 0; overflow: hidden;", Children = [content] }
             ]
         };
     }

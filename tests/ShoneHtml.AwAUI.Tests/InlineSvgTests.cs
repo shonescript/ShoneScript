@@ -29,6 +29,32 @@ public sealed class InlineSvgTests
     }
 
     [Fact]
+    public void MaskedFlexTrackRetainsAutoWidthSvgLogosAndGaps()
+    {
+        using var view = new View("""
+            <style>
+              #port { display:flex; width:90px; overflow:hidden;
+                mask-image:linear-gradient(90deg,transparent,#000 12%,#000 88%,transparent) }
+              #track, ul { display:flex; flex:none; gap:12px; margin:0; padding:0 }
+              #track { padding-right:12px; transform:translateX(-50%) }
+              li { display:inline-flex; flex:none; align-items:center; --size:20px }
+              svg { display:block; width:auto; height:calc(var(--size) * 1.2) }
+            </style>
+            <div id='port'><div id='track'><ul>
+              <li><svg viewBox='0 0 2 1'><path fill='red' d='M0 0H2V1H0Z'/></svg></li>
+              <li><svg id='logo' viewBox='0 0 2 1'><path fill='blue' d='M0 0H2V1H0Z'/></svg></li>
+            </ul></div></div>
+            """);
+        var items = view.Surface.LastLayout!.Items;
+        // Two 48px logos plus the gap and trailing padding. Translating by half
+        // the track brings the second logo into the first one's original slot.
+        Assert.Equal(120, Assert.Single(items, item => item.Element.Id == "track").Bounds.Width, 5);
+        Assert.Equal(48, Assert.Single(items, item => item.Element.Id == "logo").ImageBounds!.Value.Width, 5);
+        Assert.Equal("0000FFFF", view.Pixel(24, 12));
+        Assert.Equal("FFFFFFFF", view.Pixel(54, 12));
+    }
+
+    [Fact]
     public void CurrentColorPathPaintsAtContentOriginAndReusesListWhileScrolling()
     {
         using var view = new View("""

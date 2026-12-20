@@ -11,14 +11,37 @@ public sealed partial class HtmlAwAUILayoutSurface
     private readonly Dictionary<IElement, LayoutPoint> _nestedOffsets = new(ReferenceEqualityComparer.Instance);
 
     private LayoutPoint _viewportScroll;
+    internal Func<ScrollController?>? ViewportController { get; init; }
+    private LayoutPoint PageOffset => _scrollOffset + _viewportScroll;
 
-    // The outer AwAUI viewport already translates its children. Only DOM geometry
-    // needs this offset; applying it again in the paint frame would scroll twice.
-    internal void UpdateViewportScroll(ScrollController? controller)
+    internal void UpdateViewportScroll()
     {
-        if (controller == null || _disposed) return;
-        _viewportScroll = new(controller.OffsetX, controller.OffsetY);
+        if (_disposed || !ReadViewportScroll()) return;
         ReportViewport();
+        if (SurfaceRef.Current is DrawingSurfaceElement surface) surface.InvalidatePaint();
+    }
+
+    private void ScrollPage(double x, double y)
+    {
+        if (ViewportController?.Invoke() is { ViewportSize: { Width: > 0, Height: > 0 } } controller)
+        {
+            // DOM scrolling and user scrolling use the same scrollbar and reference box.
+            _scrollOffset = default;
+            _frame = null;
+            controller.JumpTo(x, y);
+            UpdateViewportScroll();
+        }
+        else SetScrollOffset((float)x, (float)y);
+    }
+
+    private bool ReadViewportScroll()
+    {
+        var controller = ViewportController?.Invoke();
+        var offset = controller is null ? default : new LayoutPoint(controller.OffsetX, controller.OffsetY);
+        if (offset == _viewportScroll) return false;
+        _viewportScroll = offset;
+        _frame = null;
+        return true;
     }
 
     private void ReportViewport()
@@ -32,7 +55,12 @@ public sealed partial class HtmlAwAUILayoutSurface
     private HtmlDomRect PlaceBox(IElement element, HtmlDomRect box)
     {
         if (!_boxItems.TryGetValue(element, out var item)) return box;
-        var offset = item.Fixed ? default : new LayoutPoint(_scrollOffset.X + _viewportScroll.X, _scrollOffset.Y + _viewportScroll.Y);
+        if (_frame is { } frame)
+        {
+            var placed = frame.Place(item).Bounds;
+            return box with { X = box.X + placed.X - item.Bounds.X, Y = box.Y + placed.Y - item.Bounds.Y };
+        }
+        var offset = item.Fixed ? default : PageOffset;
         for (var parent = item.ScrollParent; parent != null; parent = parent.Parent)
         {
             var scroll = parent.Clamp(NestedOffset(parent.Element));

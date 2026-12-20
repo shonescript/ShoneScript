@@ -41,6 +41,119 @@ public sealed class SharedHtmlLayoutTests
         Assert.Equal(0, region.MaxX);
     }
 
+    [Theory]
+    [InlineData(640, 32)]
+    [InlineData(1400, 380)]
+    public void HeaderKeepsContentSizedNavigationCenteredAndSideItemsAligned(int viewport, int inset)
+    {
+        using var page = HtmlPage.Parse("""
+            <style>
+              body { margin:0; font-size:16px; font-family:sans-serif; line-height:20px }
+              header { display:grid; width:min(100% - 64px,640px); min-height:76px; margin-inline:auto;
+                       grid-template-columns:minmax(max-content,1fr) auto minmax(max-content,1fr); gap:16px; align-items:center }
+              #brand { width:56px; height:26px; justify-self:start }
+              #nav { display:flex; gap:8px }
+              #nav a { display:inline-flex; padding:2px 6px; white-space:nowrap }
+              #actions { display:contents }
+              #end { width:80px; height:44px; justify-self:end }
+            </style>
+            <header id="header"><div id="brand">Logo</div><nav id="nav"><a id="docs">Docs</a><a id="guides">Guides</a></nav>
+              <div id="actions"><div id="end">Menu</div></div>
+            </header>
+            """);
+
+        var result = new Layout.HtmlLayout().Get(page.Document, page.Version, viewport, Measure, viewportHeight: 900);
+        var header = Box(result, "header");
+        var nav = Box(result, "nav");
+        Assert.Equal(inset, header.X);
+        Assert.Equal(viewport - inset * 2, header.Width);
+        Assert.Equal(new LayoutRect(viewport / 2d - 56, 26, 112, 24), nav);
+        Assert.Equal(nav.Left + 44 + 8, Box(result, "guides").Left);
+        Assert.Equal(new LayoutRect(inset, 25, 56, 26), Box(result, "brand"));
+        Assert.Equal(new LayoutRect(header.Right - 80, 16, 80, 44), Box(result, "end"));
+    }
+
+    [Fact]
+    public void FooterCreatesContentSizedImplicitColumnsBesideFlexibleIntro()
+    {
+        using var page = HtmlPage.Parse("""
+            <style>
+              body { margin:0; font-size:16px }
+              footer { display:grid; width:min(calc(100% - 64px),640px); grid-template-columns:minmax(0,1fr) auto;
+                       gap:32px; margin-inline:auto; align-items:start }
+              nav { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(64px,max-content); column-gap:12px }
+              #intro { max-width:20ch }
+            </style>
+            <footer><div id="intro">Intro</div><nav id="nav"><div id="first">One</div><div id="middle">Longlonglong</div><div id="last">Last</div></nav></footer>
+            """);
+
+        var result = new Layout.HtmlLayout().Get(page.Document, page.Version, 640,
+            static (text, style) => text == "0" ? new(9, style.FontSize) : Measure(text, style), viewportHeight: 900);
+        Assert.Equal(180, Box(result, "intro").Width);
+        Assert.Equal(248, Box(result, "nav").Width);
+        var first = Box(result, "first");
+        var middle = Box(result, "middle");
+        var last = Box(result, "last");
+        Assert.Equal(360, first.Left);
+        Assert.Equal(first.Right + 12, middle.Left);
+        Assert.Equal(96, middle.Width);
+        Assert.Equal(middle.Right + 12, last.Left);
+        Assert.Equal(608, last.Right);
+        Assert.Equal(first.Top, middle.Top);
+        Assert.Equal(first.Top, last.Top);
+    }
+
+    [Fact]
+    public void FlexColumnCentersShrinkWrappedItemWithAutomaticCrossMargins()
+    {
+        using var page = HtmlPage.Parse("""
+            <style>
+              body { margin:0; font-size:16px; line-height:20px }
+              #column { display:flex; flex-direction:column; min-height:120px; justify-content:center }
+              #label { margin-inline:auto }
+              #row { display:flex; align-items:center; min-height:40px }
+            </style>
+            <section id="column"><div id="label">Word</div><div id="row"><span id="word">More</span></div></section>
+            """);
+        var result = new Layout.HtmlLayout().Get(page.Document, page.Version, 100, Measure, viewportHeight: 900);
+        Assert.Equal(new LayoutRect(34, 30, 32, 20), Box(result, "label"));
+        Assert.Equal(new LayoutRect(0, 50, 100, 40), Box(result, "row"));
+        Assert.Equal(60, Box(result, "word").Y);
+    }
+
+    [Fact]
+    public void FractionalTextAtIntrinsicFlexWidthDoesNotSplitItsLastWord()
+    {
+        using var page = HtmlPage.Parse("""
+            <style>
+              body { margin:0 }
+              #banner { display:flex; justify-content:center }
+              #link { display:inline-flex; align-items:center; gap:5px; letter-spacing:-.12px }
+              #icon { width:14px; height:14px }
+            </style>
+            <div id="banner"><a id="link">Get access<div id="icon"></div></a></div>
+            """);
+        var result = new Layout.HtmlLayout().Get(page.Document, page.Version, 120,
+            static (text, style) => new(text switch { "Get" => 7, " " => 3, "access" => 10, _ => text.Length * 2 }, style.FontSize));
+        Assert.Equal("Get access", Assert.Single(result.Items, item => item.Element.Id == "link" && item.Text is not null).Text);
+    }
+
+    [Fact]
+    public void TextMeasurementCacheDistinguishesListsWithTheSameFirstFont()
+    {
+        using var page = HtmlPage.Parse("""
+            <div id="narrow" style="font-family:missing,narrow">Word</div>
+            <div id="wide" style="font-family:missing,wide">Word</div>
+            """);
+        var result = new Layout.HtmlLayout().Get(page.Document, page.Version, 640, (text, style) =>
+            new(text.Length * (style.FontFamilyList?.EndsWith("wide", StringComparison.Ordinal) == true ? 12 : 8), 16));
+        Assert.Equal(32, Assert.Single(result.Items, item => item.Element.Id == "narrow" && item.Text == "Word").Bounds.Width);
+        Assert.Equal(48, Assert.Single(result.Items, item => item.Element.Id == "wide" && item.Text == "Word").Bounds.Width);
+    }
+
+    private static LayoutRect Box(Layout.HtmlLayoutResult result, string id) =>
+        Assert.Single(result.Items, item => item.Element.Id == id && item.Text is null).Bounds;
+
     private static LayoutSize Measure(string text, HtmlTextStyle style) =>
         new(new StringInfo(text).LengthInTextElements * style.FontSize / 2, style.FontSize);
 }

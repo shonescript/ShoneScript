@@ -198,7 +198,10 @@ public sealed partial class HtmlPage : IDisposable
     internal void ReportSurfaceMetrics(HtmlLayoutMetrics? metrics)
     {
         if (SurfaceMetrics == metrics) return;
+        var scrolled = SurfaceMetrics is { } previous && metrics is { } current &&
+            (previous.ScrollX != current.ScrollX || previous.ScrollY != current.ScrollY);
         SurfaceMetrics = metrics;
+        if (scrolled) ScriptHost?.QueueViewportScroll();
         ScriptHost?.QueueGeometryObservation();
     }
 

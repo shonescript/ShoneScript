@@ -27,6 +27,114 @@ public sealed class HtmlAnimationSurfaceTests
     }
 
     [Fact]
+    public void LongInitialLayoutDoesNotConsumeTheRevealBeforeFirstPaint()
+    {
+        var clock = new ManualUIClock();
+        var now = 0;
+        using var view = new View("""
+            <style>
+                #box { width:20px; height:20px; background:red; animation:appear 500ms linear both }
+                @keyframes appear { from { opacity:0 } to { opacity:1 } }
+            </style><div id=box></div>
+            """, options: new() { GetLayoutMetrics = () =>
+            {
+                // The first measure reads viewport metrics. During the next lookup
+                // (paint/layout reuse) 2 seconds of host startup have elapsed.
+                if (++now == 2) clock.Advance(TimeSpan.FromSeconds(2));
+                return new(140, 80);
+            } }, clock: clock);
+        view.Render();
+        Assert.Equal("FFFFFFFF", view.Pixel(10, 10));
+        Assert.True(view.Clock.PendingCount > 0);
+        view.Render(250);
+        Assert.NotEqual("FFFFFFFF", view.Pixel(10, 10));
+        Assert.NotEqual("FF0000FF", view.Pixel(10, 10));
+        view.Render(250);
+        Assert.Equal("FF0000FF", view.Pixel(10, 10));
+        Assert.Equal(0, view.Clock.PendingCount);
+    }
+
+    [Fact]
+    public void NativeBrowserScrollRevealsObservedContentAndKeepsFixedPaintInTheViewport()
+    {
+        using var page = ParseManuallyPumped("""
+            <style>
+                html,body { margin:0; background:white }
+                #bar { position:fixed; z-index:1; top:0; width:100%; height:12px; background:red }
+                #art { height:40px; background:lime; opacity:0 }
+                #art.visible { opacity:1 }
+            </style>
+            <div id=bar></div><div style='height:200px'></div><div id=art></div><div style='height:150px'></div>
+            <script>
+               const art = document.getElementById('art');
+               new IntersectionObserver(entries => {
+                   if (entries[0].isIntersecting) art.classList.add('visible');
+               }).observe(art);
+               document.onscroll = () => document.title += 'document;';
+               window.addEventListener('scroll', e => {
+                   if (e.target === document && !e.cancelable) document.title += scrollY + ';';
+               });
+               document.getElementById('bar').onclick = () => window.scrollTo(0, 0);
+            </script>
+            """);
+        var pipeline = new RenderPipeline(new TestTextEngine());
+        pipeline.SetViewport(new Size(140, 80), 1);
+        var root = new UIRoot { Pipeline = pipeline };
+        var view = new HtmlBrowserView(page) { UseLayoutSurface = true };
+        root.Mount(view);
+        try
+        {
+            root.RunFrame();
+            page.PumpTasks();
+            var art = page.Document.GetElementById("art")!;
+            Assert.False(art.ClassList.Contains("visible"));
+            var scroll = Assert.IsType<ScrollController>(view.ViewportRef.Current?.ScrollController);
+            Assert.True(scroll.MaxOffset.Y >= 200);
+            scroll.JumpTo(0, 100);
+            scroll.JumpTo(0, 200);
+            root.RunFrame();
+            page.PumpTasks();
+            root.RunFrame();
+            Assert.Equal(200, page.GetLayoutMetrics().ScrollY);
+            Assert.Equal("document;200;", page.Title);
+            Assert.True(art.ClassList.Contains("visible"));
+            Assert.Equal("bar", page.ElementsFromPoint(10, 5).First().Id);
+            Assert.Equal("art", page.ElementsFromPoint(10, 25).First().Id);
+            using var backend = new SoftwareRenderBackend { RasterThreads = 1 };
+            using var target = (BitmapRenderTarget)backend.CreateOffscreenTarget(new PixelSize(140, 80), 1);
+            target.Render(pipeline.Frame, new(Color.Transparent));
+            var bytes = target.Bitmap.ToRgbaUnpremultiplied();
+            Assert.Equal("FF0000FF", Convert.ToHexString(bytes, (5 * 140 + 10) * 4, 4));
+            Assert.Equal("00FF00FF", Convert.ToHexString(bytes, (25 * 140 + 10) * 4, 4));
+            page.Click(page.Document.GetElementById("bar")!);
+            Assert.Equal(0, scroll.OffsetY);
+            Assert.Equal(0, page.GetLayoutMetrics().ScrollY);
+        }
+        finally { root.Unmount(); }
+
+        static HtmlPage ParseManuallyPumped(string html)
+        {
+            var context = SynchronizationContext.Current;
+            SynchronizationContext.SetSynchronizationContext(null);
+            try { return HtmlPage.Parse(html, new() { ScriptEngine = JsEngineEnum.ShoneJs }); }
+            finally { SynchronizationContext.SetSynchronizationContext(context); }
+        }
+    }
+
+    [Fact]
+    public void TextClippedBackgroundDoesNotCoverTheFullBoxWithItsGradient()
+    {
+        using var view = new View("""
+            <style>
+                #proof { width:120px; height:24px; color:black;
+                    background:linear-gradient(to right,red,blue); background-clip:text }
+            </style><div id=proof>Join now</div>
+            """);
+        view.Render();
+        Assert.Equal("FFFFFFFF", view.Pixel(110, 10));
+    }
+
+    [Fact]
     public void DelayedOpacityCompositesOverlappingChildrenAndReplacedPixelsOnceAndSettles()
     {
         using var view = new View("""
@@ -226,8 +334,9 @@ public sealed class HtmlAnimationSurfaceTests
         private bool _mounted;
         private byte[] _bytes = [];
 
-        public View(string html, HtmlPageOptions? options = null)
+        public View(string html, HtmlPageOptions? options = null, ManualUIClock? clock = null)
         {
+            Clock = clock ?? new();
             Page = HtmlPage.Parse("<!doctype html><style>html,body{margin:0;background:white}</style>" + html, options);
             Surface = new HtmlAwAUILayoutSurface(Page);
             _pipeline.SetViewport(new Size(Width, Height), 1);
@@ -236,7 +345,7 @@ public sealed class HtmlAnimationSurfaceTests
 
         public HtmlPage Page { get; }
         public HtmlAwAUILayoutSurface Surface { get; }
-        public ManualUIClock Clock { get; } = new();
+        public ManualUIClock Clock { get; }
 
         public void Render(int advanceMilliseconds = 0)
         {

@@ -10,15 +10,32 @@ internal sealed partial class HtmlScriptHost
     private readonly JsObject _eventTargetPrototype;
     private JsObject _eventPrototype = null!;
 
+    private bool _viewportScrollQueued;
+
+    internal void QueueViewportScroll()
+    {
+        _dedicatedJs?.QueueViewportScroll();
+        if (_viewportScrollQueued || _page.Lifetime.IsCancellationRequested) return;
+        _viewportScrollQueued = true;
+        if (!PostLoadingTask("scroll", () =>
+        {
+            _viewportScrollQueued = false;
+            // Top-level scroll targets the Document and bubbles to Window. Never
+            // call listeners during a paint or native scroll-controller update.
+            Dispatch(GetWrapper(_page.Document), NewEvent("scroll", bubbles: true, cancelable: false));
+        })) _viewportScrollQueued = false;
+    }
+
     private void BindEvent()
     {
         BindListeners(_eventTargetPrototype);
         Constructor("EventTarget", 0, _ => JsValue.From(NewEventTarget()), _eventTargetPrototype);
-        var eventHandlerNames = new[] { "click", "dblclick", "change", "input", "beforeinput", "submit", "reset", "load", "error", "focus", "blur", "focusin", "focusout", "keydown", "keyup", "mousedown", "mouseup", "mousemove", "mouseover", "mouseout", "mouseenter", "mouseleave", "pointerdown", "pointerup" };
+        var eventHandlerNames = new[] { "click", "dblclick", "change", "input", "beforeinput", "submit", "reset", "load", "error", "focus", "blur", "focusin", "focusout", "keydown", "keyup", "mousedown", "mouseup", "mousemove", "mouseover", "mouseout", "mouseenter", "mouseleave", "pointerdown", "pointerup", "scroll" };
         foreach (var type in eventHandlerNames)
             _elementPrototype.DefineOwnProperty("on" + type, PropertyDescriptor.Data(JsValue.Null, writable: true, configurable: true));
         foreach (var type in eventHandlerNames)
             _window.DefineOwnProperty("on" + type, PropertyDescriptor.Data(JsValue.Null, writable: true, configurable: true));
+        _documentPrototype.DefineOwnProperty("onscroll", PropertyDescriptor.Data(JsValue.Null, writable: true, configurable: true));
         _eventPrototype = NewObject();
         Accessor(_eventPrototype, "type", e => JsValue.From(Event(e).Type));
         Accessor(_eventPrototype, "target", e => Event(e).Target);

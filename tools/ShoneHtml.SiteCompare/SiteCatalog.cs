@@ -11,7 +11,7 @@ internal static class SiteCatalog
 
     public static readonly Site[] Sites =
     [
-        new("arc", "UiArc", "UI组件", "https://uiarc.dev/"),
+        //new("arc", "UiArc", "UI组件", "https://uiarc.dev/"),
         new("ebtool", "易白", "测试", "https://ebtool.com/zh-CN/html5-test/"),
         new("h5test", "html5test", "测试", "https://html5test.com/"),
         new("fishbowl", "Toolshu Fishbowl", "示例", "https://toolshu.com/fishbowl"),

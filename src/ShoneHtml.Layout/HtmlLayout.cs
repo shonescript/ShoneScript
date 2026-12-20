@@ -437,7 +437,7 @@ public sealed partial class HtmlLayout
     private Size Measure(string text, HtmlTextStyle style)
     {
         var cache = text.Length <= MeasurementTextLimit;
-        var key = new MeasureKey(text, style.FontFamily, style.FontSize, style.Bold, style.Italic);
+        var key = new MeasureKey(text, style.FontFamilyList ?? style.FontFamily, style.FontSize, style.Bold, style.Italic);
         if (cache && _measurements.TryGetValue(key, out var size))
             return size;
         var measured = _measure!(text, style);
@@ -462,6 +462,9 @@ public sealed partial class HtmlLayout
         private PositionContext _fixed = null!;
         private int _specialDepth;
         private bool _probing;
+        private bool _maxContentProbe, _minContentProbe, _flexHeightProbe;
+        private readonly Dictionary<(IElement Element, double? Width, double Reference, double? Height), double> _flexHeights = new();
+        private int _intrinsicDepth;
         private IElement? _viewportOverflowSource;
 
         internal HtmlLayoutResult Build(IDocument document, double width, double viewportHeight)
@@ -689,6 +692,7 @@ public sealed partial class HtmlLayout
         {
             frame = default;
             var style = rootStyle ?? styles.Compute(element, parent, _rootFont);
+            ResolveCharacterSizes(ref style);
             if (isRoot)
                 _rootFont = style.Text.FontSize;
             if (style.Display == HtmlDisplay.None) return false;
@@ -796,6 +800,10 @@ public sealed partial class HtmlLayout
             if (replacement is null && style.AspectRatio is > 0 and var aspectRatio)
                 preferredHeight ??= Nonnegative(style.BorderBox ? outerWidth / aspectRatio - insets.Vertical : (outerWidth - insets.Horizontal) / aspectRatio);
             explicitHeight = forceHeight is { } forcedHeight ? Math.Max(0, forcedHeight - insets.Vertical) : preferredHeight;
+            // Clamp a definite height before laying out descendants. Its used content height
+            // is their percentage basis, even when min/max-height changed the original value.
+            if (explicitHeight is { } definiteHeight)
+                explicitHeight = Limit(definiteHeight, style.MinHeight, style.MaxHeight, flow.ExplicitHeight, font, style.BorderBox, insets.Vertical);
             var x = isolated ? 0 : flow.X + margin.Left;
             var y = isolated ? 0 : flow.Y + margin.Top;
             var position = flow.Position;
@@ -830,7 +838,11 @@ public sealed partial class HtmlLayout
             var columns = replacement is null && style.Display is HtmlDisplay.Block or HtmlDisplay.InlineBlock && element.LocalName != "table"
                 ? Columns.Create(style, contentWidth, _rootFont) : null;
             var content = new Flow(this, contentPlane, x + insets.Left, y + insets.Top,
-                columns?.Width ?? contentWidth, explicitHeight, style, position) { Columns = columns };
+                columns?.Width ?? contentWidth, explicitHeight, style, position)
+            {
+                Columns = columns,
+                MinHeight = ContentSize(style.MinHeight, flow.ExplicitHeight, font, style.BorderBox, insets.Vertical) ?? 0
+            };
             if (!isolated && columns is null && !IsContainer(style.Display)) content.InheritFloats(flow);
             if (style.Display == HtmlDisplay.ListItem) content.PlaceMarker(element);
             frame = new(element, first, style, flow, content, item, new(x, y, outerWidth, 0), margin, insets, null,
@@ -870,7 +882,7 @@ public sealed partial class HtmlLayout
                 return false;
             }
             var table = element.LocalName == "table" && style.Display == HtmlDisplay.Block && _specialDepth < 12;
-            if ((table || IsContainer(style.Display)) && _specialDepth < 96 && !_probing)
+            if ((table || IsContainer(style.Display)) && _specialDepth < 96 && (!_probing || _flexHeightProbe && _intrinsicDepth == 0))
             {
                 _specialDepth++;
                 try
@@ -918,7 +930,7 @@ public sealed partial class HtmlLayout
             var outerHeight = Limit(content.ExplicitHeight ?? Math.Max(0, naturalHeight), style.MinHeight, style.MaxHeight,
                 flow.ExplicitHeight, font, style.BorderBox, frame.Insets.Vertical) + frame.Insets.Vertical;
             var width = (frame.IsAtomic || frame.Floating || _probing) && frame.ShrinkWidth
-                ? Math.Min(_probing && !CanWrap(style.WhiteSpace) ? double.PositiveInfinity : frame.Box.Width,
+                ? Math.Min(_maxContentProbe || _minContentProbe || _probing && !CanWrap(style.WhiteSpace) ? double.PositiveInfinity : frame.Box.Width,
                     Limit(content.MaxUsedWidth, style.MinWidth, style.MaxWidth, flow.Width, font, style.BorderBox,
                         frame.Insets.Horizontal) + frame.Insets.Horizontal) : frame.Box.Width;
             SetBounds(content.Plane, frame.Item, new(frame.Box.X, frame.Box.Y, width, outerHeight));
@@ -972,9 +984,9 @@ public sealed partial class HtmlLayout
             else if (frame.IsAtomic)
             {
                 var totalWidth = width + frame.Margin.Horizontal;
-                var wrap = CanWrap(frame.Style.WhiteSpace);
+                var wrap = !_maxContentProbe && CanWrap(frame.Style.WhiteSpace);
                 flow.PlacePendingSpace(totalWidth, wrap);
-                if (wrap && flow.HasLineContent && flow.Cursor + totalWidth > flow.LineRight)
+                if (wrap && flow.HasLineContent && !flow.FitsLine(totalWidth))
                     flow.FlushLine();
                 flow.PlaceAtomic(frame, totalWidth, outerHeight, dx, dy, style.Position == HtmlPosition.Static ? 0 : style.ZIndex ?? 0);
             }
@@ -999,6 +1011,26 @@ public sealed partial class HtmlLayout
             (style.OverflowX != HtmlOverflow.Visible || style.OverflowY != HtmlOverflow.Visible);
 
         private static bool IsContainer(HtmlDisplay display) => display is HtmlDisplay.Flex or HtmlDisplay.InlineFlex or HtmlDisplay.Grid or HtmlDisplay.InlineGrid;
+
+        private void ResolveCharacterSizes(ref HtmlStyle style)
+        {
+            var text = style.Text;
+            double? advance = null;
+            style.Width = Resolve(style.Width);
+            style.Height = Resolve(style.Height);
+            style.MinWidth = Resolve(style.MinWidth);
+            style.MaxWidth = Resolve(style.MaxWidth);
+            style.MinHeight = Resolve(style.MinHeight);
+            style.MaxHeight = Resolve(style.MaxHeight);
+            style.FlexBasis = Resolve(style.FlexBasis);
+
+            CssLength? Resolve(CssLength? size)
+            {
+                if (size is not { Unit: CssUnit.Ch } length) return size;
+                advance ??= MeasureText("0", text).Width is > 0 and var width ? width : text.FontSize / 2;
+                return new(length.Value * advance.Value);
+            }
+        }
 
         private double? ContentSize(CssLength? specified, double? reference, double font, bool borderBox, double insets)
         {
@@ -1048,15 +1080,34 @@ public sealed partial class HtmlLayout
                     };
                     double? width = null;
                     if (style.Width is null)
-                        width = left is { } x1 && right is { } x2
-                            ? Math.Max(0, box.Width - x1 - x2 - margin.Horizontal)
-                            : !CanWrap(style.WhiteSpace) && item.Element.FirstElementChild is not null && display == HtmlDisplay.Block
+                    {
+                        if (left is { } x1 && right is { } x2)
+                        {
+                            var insets = Insets(style, box.Width, vertical: false);
+                            width = insets + Limit(box.Width - x1 - x2 - margin.Horizontal - insets,
+                                style.MinWidth, style.MaxWidth, box.Width, font, style.BorderBox, insets);
+                        }
+                        else
+                            width = !CanWrap(style.WhiteSpace) && item.Element.FirstElementChild is not null && display == HtmlDisplay.Block
                                 ? ProbeShrinkWidth(item.Element, style with { Display = display }, box.Width, box.Height)
                                 : EstimateWidth(item.Element, style, box.Width);
+                    }
                     double? height = style.Height is null && top is { } y1 && bottom is { } y2
                         ? Math.Max(0, box.Height - y1 - y2 - margin.Vertical) : null;
                     var parent = new Flow(this, new Plane(), box.X, box.Y, box.Width, box.Height, style, context);
                     var rendered = RenderItem(new(item.Element, null, style with { Display = display }, margin), parent, width, height);
+                    var autoX = 0d;
+                    var autoY = 0d;
+                    if (left is { } insetLeft && right is { } insetRight)
+                    {
+                        var (start, end) = PositionedAutoMargins(style.Margin.Left, style.Margin.Right,
+                            box.Width - insetLeft - insetRight - rendered.Width - margin.Horizontal, vertical: false);
+                        autoX = start;
+                        _used.SetHorizontalMargins(item.Element, margin.Left + start, margin.Right + end);
+                    }
+                    if (top is { } insetTop && bottom is { } insetBottom)
+                        (autoY, _) = PositionedAutoMargins(style.Margin.Top, style.Margin.Bottom,
+                            box.Height - insetTop - insetBottom - rendered.Height - margin.Vertical, vertical: true);
                     // Auto insets use the hypothetical flow position. Isolated ancestors
                     // (including bottom-aligned panels) only get their offsets after layout.
                     var (staticX, staticY) = (item.StaticX, item.StaticY);
@@ -1090,13 +1141,21 @@ public sealed partial class HtmlLayout
                     }
                     rendered.Plane.ViewportFixed = viewportFixed && !ReferenceEquals(paintPlane, context.Plane);
                     rendered.Plane.X = (left is { } l ? box.X + l : right is { } r
-                        ? box.Right - r - rendered.Width - margin.Horizontal : staticX) - paintX;
+                        ? box.Right - r - rendered.Width - margin.Horizontal : staticX) + autoX - paintX;
                     rendered.Plane.Y = (top is { } t ? box.Y + t : bottom is { } b
-                        ? box.Bottom - b - rendered.Height - margin.Vertical : staticY) - paintY;
+                        ? box.Bottom - b - rendered.Height - margin.Vertical : staticY) + autoY - paintY;
                     paintPlane.AddNested(rendered.Plane, stackLevel);
                 }
             }
             finally { _specialDepth--; }
+        }
+
+        private static (double Start, double End) PositionedAutoMargins(CssLength start, CssLength end, double free, bool vertical)
+        {
+            if (start.Unit != CssUnit.Auto) return (0, end.Unit == CssUnit.Auto ? free : 0);
+            if (end.Unit != CssUnit.Auto) return (free, 0);
+            // In the inline axis of an LTR document, an over-wide box overflows toward the end.
+            return free < 0 && !vertical ? (0, free) : (free / 2, free / 2);
         }
 
         private Replacement? GetReplacement(IElement element, in HtmlStyle style, double width = 0, double? height = null)
@@ -1288,29 +1347,41 @@ public sealed partial class HtmlLayout
         private List<LayoutChild> Children(IElement element, in HtmlStyle style, Flow content)
         {
             List<LayoutChild> children = [];
-            var closed = IsClosedDisclosure(element);
-            for (var node = closed ? HtmlPage.FirstSummary(element) : HtmlShadowDom.FirstChild(element); node is not null; node = closed ? null : HtmlShadowDom.NextSibling(element, node))
+            Collect(element, style, 0);
+            return children.OrderBy(static child => child.Style.Order).ToList();
+
+            void Collect(IElement owner, in HtmlStyle parent, int depth)
             {
-                if (node is IText text && !string.IsNullOrWhiteSpace(text.Data))
-                    children.Add(new(element, text.Data, new HtmlStyle(style.Text) { WhiteSpace = style.WhiteSpace, LineHeight = style.LineHeight }, default));
-                else if (node is IElement child)
+                if (depth >= 128) return;
+                var closed = IsClosedDisclosure(owner);
+                for (var node = closed ? HtmlPage.FirstSummary(owner) : HtmlShadowDom.FirstChild(owner); node is not null; node = closed ? null : HtmlShadowDom.NextSibling(owner, node))
                 {
-                    var item = styles.Compute(child, style, _rootFont);
-                    if (item.Display == HtmlDisplay.None) continue;
-                    if (item.Position is HtmlPosition.Absolute or HtmlPosition.Fixed)
+                    if (node is IText text && !string.IsNullOrWhiteSpace(text.Data))
+                        children.Add(new(owner, text.Data, new HtmlStyle(parent.Text)
+                        {
+                            WhiteSpace = parent.WhiteSpace, LineHeight = parent.LineHeight, LetterSpacing = parent.LetterSpacing,
+                            WordSpacing = parent.WordSpacing, TextTransform = parent.TextTransform, Visible = parent.Visible
+                        }, default));
+                    else if (node is IElement child)
                     {
-                        QueuePositioned(child, item, content);
-                        continue;
+                        var item = styles.Compute(child, parent, _rootFont);
+                        if (item.Display == HtmlDisplay.None) continue;
+                        if (item.Display == HtmlDisplay.Contents) { Collect(child, item, depth + 1); continue; }
+                        ResolveCharacterSizes(ref item);
+                        if (item.Position is HtmlPosition.Absolute or HtmlPosition.Fixed)
+                        {
+                            QueuePositioned(child, item, content);
+                            continue;
+                        }
+                        item.Display = item.Display switch
+                        {
+                            HtmlDisplay.InlineFlex => HtmlDisplay.Flex, HtmlDisplay.InlineGrid => HtmlDisplay.Grid,
+                            HtmlDisplay.Inline or HtmlDisplay.InlineBlock => HtmlDisplay.Block, _ => item.Display
+                        };
+                        children.Add(new(child, null, item, Resolve(item.Margin, content.Width, item.Text.FontSize)));
                     }
-                    item.Display = item.Display switch
-                    {
-                        HtmlDisplay.InlineFlex => HtmlDisplay.Flex, HtmlDisplay.InlineGrid => HtmlDisplay.Grid,
-                        HtmlDisplay.Inline or HtmlDisplay.InlineBlock => HtmlDisplay.Block, _ => item.Display
-                    };
-                    children.Add(new(child, null, item, Resolve(item.Margin, content.Width, item.Text.FontSize)));
                 }
             }
-            return children.OrderBy(static child => child.Style.Order).ToList();
         }
 
         private Rendered RenderItem(LayoutChild child, Flow content, double? width, double? height, double? referenceWidth = null)
@@ -1381,12 +1452,9 @@ public sealed partial class HtmlLayout
                 if (basis is null && column)
                 {
                     var width = FlexCrossWidth(child, content, style.AlignItems);
-                    _probing = true;
-                    try { basis = Math.Max(0, RenderItem(child, content, width, null).Height - inset); }
-                    finally { _probing = false; }
+                    basis = Math.Max(0, FlexHeight(child, content, width) - inset);
                 }
-                var intrinsic = basis ?? (child.Text is { } text ? MeasureText(text, item.Text).Width
-                    : Math.Max(0, EstimateWidth(child.Element, item, content.Width) - inset));
+                var intrinsic = basis ?? Math.Max(0, IntrinsicItemWidth(child, content.Width) - inset);
                 child.Main = inset + Limit(intrinsic, column ? item.MinHeight : item.MinWidth, column ? item.MaxHeight : item.MaxWidth,
                     mainSize, item.Text.FontSize, item.BorderBox, inset);
                 var outer = child.Main + MainMargin(child, column);
@@ -1408,7 +1476,7 @@ public sealed partial class HtmlLayout
                 var occupied = line.Sum(child => child.Main + MainMargin(child, column)) + totalGap;
                 if (mainSize is { } available) FlexSizes(line, available - occupied, column, content);
                 occupied = line.Sum(child => child.Main + MainMargin(child, column)) + totalGap;
-                var actualMain = mainSize ?? occupied;
+                var actualMain = mainSize ?? Math.Max(occupied, content.MinHeight);
                 var (lead, extraGap) = Justification(style.JustifyContent, actualMain - occupied, line.Count);
                 var lineCross = 0d;
                 foreach (var child in line)
@@ -1418,7 +1486,7 @@ public sealed partial class HtmlLayout
                     var rendered = child.Rendered;
                     lineCross = Math.Max(lineCross, column ? rendered.Width + child.Margin.Horizontal : rendered.Height + child.Margin.Vertical);
                 }
-                if (lines.Count == 1 && crossSize is { } definite) lineCross = definite;
+                if (lines.Count == 1) lineCross = crossSize ?? Math.Max(lineCross, content.MinHeight);
                 var main = lead;
                 foreach (var child in line)
                 {
@@ -1434,7 +1502,12 @@ public sealed partial class HtmlLayout
                     }
                     var outerMain = child.Main + MainMargin(child, column);
                     var outerCross = column ? rendered.Width + margin.Horizontal : rendered.Height + margin.Vertical;
-                    var across = cross + AlignmentOffset(align, lineCross - outerCross);
+                    var spare = lineCross - outerCross;
+                    var autoLeft = column && child.Style.Margin.Left.Unit == CssUnit.Auto;
+                    var autoRight = column && child.Style.Margin.Right.Unit == CssUnit.Auto;
+                    var across = cross + (autoLeft || autoRight
+                        ? autoLeft ? Math.Max(0, spare) / (autoRight ? 2 : 1) : 0
+                        : AlignmentOffset(align, spare));
                     if (style.FlexWrapReverse && crossSize is { } area) across = area - across - outerCross;
                     var along = style.FlexReverse ? actualMain - main - outerMain : main;
                     rendered.Plane.X = content.X + (column ? across : along);
@@ -1457,12 +1530,29 @@ public sealed partial class HtmlLayout
             var style = child.Style;
             if (style.Width is not null) return null;
             var available = Math.Max(0, content.Width - child.Margin.Horizontal);
-            if (child.Text is { } text) return Math.Min(available, MeasureText(text, style.Text).Width);
+            if (child.Text is not null) return Math.Min(available, IntrinsicItemWidth(child, available));
             var replacement = GetReplacement(child.Element, style);
             if (replacement is not null) return null;
-            if (Alignment(style.AlignSelf, items) != HtmlAlign.Stretch) return EstimateWidth(child.Element, style, available);
+            if (style.Margin.Left.Unit == CssUnit.Auto || style.Margin.Right.Unit == CssUnit.Auto ||
+                Alignment(style.AlignSelf, items) != HtmlAlign.Stretch)
+                return Math.Min(available, IntrinsicItemWidth(child, available));
             var padding = Insets(style, content.Width, false);
             return padding + Limit(available - padding, style.MinWidth, style.MaxWidth, content.Width, style.Text.FontSize, style.BorderBox, padding);
+        }
+
+        private double FlexHeight(LayoutChild child, Flow content, double? width)
+        {
+            var key = (child.Element, width, content.Width, content.ExplicitHeight);
+            if (child.Text is null && _flexHeights.TryGetValue(key, out var height)) return height;
+            var saved = (_probing, _flexHeightProbe);
+            (_probing, _flexHeightProbe) = (true, true);
+            try
+            {
+                height = RenderItem(child, content, width, null).Height;
+                if (child.Text is null && _flexHeights.Count < 4096) _flexHeights[key] = height;
+                return height;
+            }
+            finally { (_probing, _flexHeightProbe) = saved; }
         }
 
         private void FlexSizes(List<LayoutChild> line, double remaining, bool column, Flow content)
@@ -1514,16 +1604,13 @@ public sealed partial class HtmlLayout
         private void LayoutGrid(IElement element, in HtmlStyle style, Flow content)
         {
             var children = Children(element, style, content);
-            var colCount = style.GridColumns?.Length ?? 1;
-            foreach (var child in children)
-                colCount = Math.Max(colCount, Math.Max(1, child.Style.GridColumn) - 1 + child.Style.GridColumnSpan);
-            PlaceGridChildren(children, colCount);
-            var rowCount = Math.Max(style.GridRows?.Length ?? 0,
-                children.Count == 0 ? 0 : children.Max(child => child.Row + child.RowSpan));
+            var (colCount, rowCount) = ArrangeGrid(children, style);
             var colGap = style.ColumnGap.Resolve(content.Width, style.Text.FontSize, _rootFont);
             var rowGap = style.RowGap.Resolve(content.Width, style.Text.FontSize, _rootFont);
-            var columns = ResolveTracks(style.GridColumns, colCount, content.Width, colGap, style.Text.FontSize, stretchAuto: true);
-            var rows = ResolveTracks(style.GridRows, rowCount, content.ExplicitHeight, rowGap, style.Text.FontSize, stretchAuto: false);
+            var columns = GridColumnSizes(children, style, content.Width, content.Width, colGap, colCount);
+            var rowTracks = new CssTrack[rowCount];
+            for (var r = 0; r < rowCount; r++) rowTracks[r] = GridTrack(style.GridRows, style.GridAutoRows, r);
+            var rows = ResolveTracks(rowTracks, rowCount, content.ExplicitHeight, rowGap, style.Text.FontSize, stretchAuto: false);
             var columnStarts = TrackStarts(columns, colGap);
             foreach (var child in children)
             {
@@ -1534,6 +1621,8 @@ public sealed partial class HtmlLayout
                 var width = item.Width is null && GetReplacement(child.Element, item) is null
                     ? Limit(available - child.Margin.Horizontal - inset, item.MinWidth, item.MaxWidth, available, item.Text.FontSize, item.BorderBox, inset) + inset
                     : (double?)null;
+                if (width is { } stretched && Alignment(item.JustifySelf, style.JustifyItems) != HtmlAlign.Stretch)
+                    width = Math.Min(stretched, IntrinsicItemWidth(child, available));
                 child.Rendered = RenderItem(child, content, width, null, available);
                 var height = child.Rendered.Height + child.Margin.Vertical;
                 var occupied = rowGap * (child.RowSpan - 1);
@@ -1541,12 +1630,16 @@ public sealed partial class HtmlLayout
                 for (var r = child.Row; r < child.Row + child.RowSpan; r++)
                 {
                     occupied += rows[r];
-                    if (IsAutoRow(r, style.GridRows, content.ExplicitHeight)) autoRows++;
+                    if (IsAutoRow(r, rowTracks, content.ExplicitHeight)) autoRows++;
                 }
                 if (height > occupied && autoRows != 0)
                     for (var r = child.Row; r < child.Row + child.RowSpan; r++)
-                        if (IsAutoRow(r, style.GridRows, content.ExplicitHeight)) rows[r] += (height - occupied) / autoRows;
+                        if (IsAutoRow(r, rowTracks, content.ExplicitHeight)) rows[r] += (height - occupied) / autoRows;
             }
+            var slack = Math.Max(content.MinHeight, content.ExplicitHeight ?? 0) - rows.Sum() - rowGap * (rowCount - 1);
+            if (slack > 0 && rowTracks.Count(track => track.MaxKind == CssTrackBreadth.Auto) is > 0 and var autoCount)
+                for (var r = 0; r < rowCount; r++)
+                    if (rowTracks[r].MaxKind == CssTrackBreadth.Auto) rows[r] += slack / autoCount;
             if (!_probing) _used.SetGrid(element, columns, rows);
             var rowStarts = TrackStarts(rows, rowGap);
             foreach (var child in children)
@@ -1562,7 +1655,9 @@ public sealed partial class HtmlLayout
                         content.ExplicitHeight, item.Text.FontSize, item.BorderBox, inset);
                     rendered.StretchHeight(target);
                 }
-                rendered.Plane.X = content.X + columnStarts[child.Column];
+                var availableWidth = SpanSize(columnStarts, child.Column, child.ColumnSpan, colGap);
+                var justify = Alignment(item.JustifySelf, style.JustifyItems);
+                rendered.Plane.X = content.X + columnStarts[child.Column] + AlignmentOffset(justify, availableWidth - rendered.Width - child.Margin.Horizontal);
                 rendered.Plane.Y = content.Top + rowStarts[child.Row] + AlignmentOffset(align, availableHeight - rendered.Height - child.Margin.Vertical);
                 content.Plane.AddNested(rendered.Plane);
             }
@@ -1570,15 +1665,15 @@ public sealed partial class HtmlLayout
             content.MaxUsedWidth = columnStarts[^1] - colGap;
         }
 
-        private static void PlaceGridChildren(List<LayoutChild> children, int columns)
+        private static void PlaceGridChildren(List<LayoutChild> children, int columns, bool columnFlow)
         {
             var occupied = new HashSet<(int Row, int Column)>();
             foreach (var child in children)
             {
-                child.Row = child.Style.GridRow - 1;
-                child.Column = child.Style.GridColumn - 1;
-                child.RowSpan = child.Style.GridRowSpan;
-                child.ColumnSpan = child.Style.GridColumnSpan;
+                child.Row = (columnFlow ? child.Style.GridColumn : child.Style.GridRow) - 1;
+                child.Column = (columnFlow ? child.Style.GridRow : child.Style.GridColumn) - 1;
+                child.RowSpan = columnFlow ? child.Style.GridColumnSpan : child.Style.GridRowSpan;
+                child.ColumnSpan = columnFlow ? child.Style.GridRowSpan : child.Style.GridColumnSpan;
                 if (child.Row >= 0 && child.Column >= 0) Reserve(child);
             }
             var autoRow = 0;
@@ -1827,6 +1922,7 @@ public sealed partial class HtmlLayout
             internal double Top { get; } = y;
             public double Width { get; } = width;
             internal double? ExplicitHeight { get; } = explicitHeight;
+            internal double MinHeight;
             internal Plane Plane { get; } = plane;
             internal Flow? ItemOwner;
             internal StickyContainer? StickyBounds;
@@ -1846,7 +1942,7 @@ public sealed partial class HtmlLayout
                     _ => text
                 };
                 var preserve = textStyle.WhiteSpace is HtmlWhiteSpace.Pre or HtmlWhiteSpace.PreWrap;
-                var wrap = CanWrap(textStyle.WhiteSpace);
+                var wrap = !owner._maxContentProbe && CanWrap(textStyle.WhiteSpace);
                 var offset = 0;
                 while (offset < text.Length)
                 {
@@ -1884,14 +1980,14 @@ public sealed partial class HtmlLayout
 
             private void AddToken(ReadOnlySpan<char> token, IElement element, in HtmlStyle tokenStyle, bool wrap)
             {
-                if (!wrap || token.Length <= 512)
+                if (!wrap || token.Length <= 512 || owner._minContentProbe)
                 {
                     var value = token.ToString();
                     var size = MeasureRun(value, tokenStyle);
                     PlacePendingSpace(size.Width, wrap);
-                    if (wrap && HasLineContent && Cursor + size.Width > LineRight)
+                    if (wrap && HasLineContent && !FitsLine(size.Width))
                         FlushLine();
-                    if (!wrap || size.Width <= LineRight - Cursor || token.Length == 1)
+                    if (!wrap || FitsLine(size.Width) || token.Length == 1 || owner._minContentProbe)
                     {
                         AddTextPart(value, size, element, tokenStyle);
                         return;
@@ -1911,12 +2007,11 @@ public sealed partial class HtmlLayout
             {
                 while (!token.IsEmpty)
                 {
-                    var available = Math.Max(0, LineRight - Cursor);
                     var length = StringInfo.GetNextTextElementLength(token);
                     var best = token[..length].ToString();
-                    var bestSize = owner.MeasureText(best, tokenStyle.Text);
+                    var bestSize = MeasureRun(best, tokenStyle);
                     // Grow the prefix exponentially, then search the grapheme boundaries of the final probe.
-                    if (bestSize.Width <= available && length < token.Length)
+                    if (FitsLine(bestSize.Width) && length < token.Length)
                     {
                         var ends = new List<int> { length };
                         var fitted = 0;
@@ -1929,8 +2024,8 @@ public sealed partial class HtmlLayout
                                 ends.Add(last + StringInfo.GetNextTextElementLength(token[last..]));
                             }
                             var probe = token[..ends[^1]].ToString();
-                            var probeSize = owner.MeasureText(probe, tokenStyle.Text);
-                            if (probeSize.Width <= available)
+                            var probeSize = MeasureRun(probe, tokenStyle);
+                            if (FitsLine(probeSize.Width))
                             {
                                 fitted = ends.Count - 1;
                                 best = probe;
@@ -1943,8 +2038,8 @@ public sealed partial class HtmlLayout
                             {
                                 var mid = low + (high - low) / 2;
                                 probe = token[..ends[mid]].ToString();
-                                probeSize = owner.MeasureText(probe, tokenStyle.Text);
-                                if (probeSize.Width <= available)
+                                probeSize = MeasureRun(probe, tokenStyle);
+                                if (FitsLine(probeSize.Width))
                                 {
                                     best = probe;
                                     bestSize = probeSize;
@@ -1963,6 +2058,10 @@ public sealed partial class HtmlLayout
                 }
             }
 
+            // Intrinsic widths may be assembled and subtracted in a different
+            // order from line advances. Ignore only floating-point residue.
+            internal bool FitsLine(double width) => Cursor + width <= LineRight + 1e-7;
+
             internal void PlacePendingSpace(double nextWidth, bool wrap = true)
             {
                 if (_space is not { } space)
@@ -1971,7 +2070,7 @@ public sealed partial class HtmlLayout
                 if (!HasLineContent)
                     return;
                 var size = MeasureRun(" ", space.Style);
-                if (wrap && Cursor + size.Width + nextWidth > LineRight)
+                if (wrap && !FitsLine(size.Width + nextWidth))
                     FlushLine();
                 else
                     AddTextPart(" ", size, space.Element, space.Style);

@@ -99,14 +99,15 @@ public sealed class HtmlBrowserView : Component
         if (UseLayoutSurface)
         {
             if (_layoutSurface is null || !ReferenceEquals(_layoutSurface.Page, _page))
-                _layoutSurface = new HtmlAwAUILayoutSurface(_page) { EnableSameOriginFrames = EnableSameOriginFrames };
+                _layoutSurface = NewSurface(_page);
             _document = null;
             return new Div
             {
                 Key = "shone-html-viewport",
                 Class = "shone-html-viewport",
+                Style = "flex:1; width:100%; height:100%; min-width:0; min-height:0; overflow:auto;",
                 Ref = ViewportRef,
-                OnScroll = _ => _layoutSurface?.UpdateViewportScroll(ViewportRef.Current?.ScrollController),
+                OnScroll = _ => _layoutSurface?.UpdateViewportScroll(),
                 Children = new NodeList
                 {
                     new Div
@@ -207,6 +208,12 @@ public sealed class HtmlBrowserView : Component
         bool altKey = false, bool metaKey = false, bool isComposing = false) =>
         Page.DispatchKeyboardEvent(type, key, shiftKey, ctrlKey, altKey, metaKey, isComposing);
 
+    private HtmlAwAUILayoutSurface NewSurface(HtmlPage page) => new(page)
+    {
+        EnableSameOriginFrames = EnableSameOriginFrames,
+        ViewportController = () => ViewportRef.Current?.ScrollController
+    };
+
     private void OnBrowserChanged()
     {
         if (_disposed) return;
@@ -215,7 +222,7 @@ public sealed class HtmlBrowserView : Component
         if (UseLayoutSurface && Browser?.Page is { } page && _layoutSurface is { } previous &&
             !ReferenceEquals(previous.Page, page))
         {
-            _layoutSurface = new HtmlAwAUILayoutSurface(page) { EnableSameOriginFrames = EnableSameOriginFrames };
+            _layoutSurface = NewSurface(page);
             _layoutSurface.UseMeasurementContext(previous);
         }
         Invalidate();

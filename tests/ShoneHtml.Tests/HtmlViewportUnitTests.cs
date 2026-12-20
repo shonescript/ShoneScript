@@ -37,6 +37,28 @@ public sealed class HtmlViewportUnitTests
         Assert.Equal("-36px", style["left"]);
     }
 
+    [Theory]
+    [InlineData(480, 36)]
+    [InlineData(1100, 44)]
+    [InlineData(1920, 54)]
+    public void FontClampUsesViewportAndFontRelativeTermsAfterVariableExpansion(int viewportWidth, double expected)
+    {
+        using var page = HtmlPage.Parse("""
+            <style>
+              :root { font-size:18px; --floor:2rem }
+              section { font-size:16px }
+              h2 { font-size:clamp(var(--floor), 4vw, calc(2rem + 1.125em)) }
+            </style>
+            <section><h2>Heading</h2></section>
+            """, new() { GetLayoutMetrics = () => new(viewportWidth, 900) });
+        var heading = page.Document.QuerySelector("h2")!;
+        var computed = page.GetComputedStyle(heading);
+        Assert.Equal(FormattableString.Invariant($"{expected}px"), computed["font-size"]);
+        var result = new HtmlLayout().Get(page.Document, page.Version, viewportWidth,
+            static (text, style) => new Size(text.Length * style.FontSize / 2, style.FontSize), viewportHeight: 900);
+        Assert.Equal(expected, Assert.Single(result.Items, item => item.Element == heading && item.Text == "Heading").TextStyle.FontSize);
+    }
+
     [Fact]
     public void ComputedStyleResolvesViewportTermsBeforeLayoutButPreservesPercentagesAndVariables()
     {
