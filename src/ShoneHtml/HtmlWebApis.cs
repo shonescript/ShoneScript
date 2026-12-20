@@ -48,6 +48,14 @@ internal sealed partial class HtmlScriptHost
             Accessor(_window, name, _ => JsValue.From(_window));
         Accessor(_window, "length", _ => JsValue.From(0d));
         Accessor(_window, "frameElement", _ => JsValue.Null);
+        var windowName = string.Empty;
+        _window.DefineOwnProperty("name", PropertyDescriptor.Accessor(
+            HostFunction((_, _) => JsValue.From(windowName), 0),
+            HostFunction((_, args) =>
+            {
+                windowName = Arg(args, 0).ToJsString();
+                return JsValue.Undefined;
+            }, 1), enumerable: true, configurable: true));
         Accessor(_window, "event", _ => _currentEvent, configurable: true);
         Accessor(_window, "opener", _ => JsValue.Null);
         Accessor(_window, "closed", _ => JsValue.From(_page.Lifetime.IsCancellationRequested));
@@ -66,12 +74,21 @@ internal sealed partial class HtmlScriptHost
         languages.DefineOwnProperty("length", new PropertyDescriptor { Writable = false });
         languages.PreventExtensions();
         var navigator = NewObject();
-        Accessor(navigator, "userAgent", _ => JsValue.From(_page.Browser?.Options.UserAgent ?? HtmlBrowser.DefaultUserAgent));
-        Accessor(navigator, "platform", _ => JsValue.From(HtmlBrowser.Platform));
-        var userAgentData = NewObject();
-        var brands = NewArray();
         var ua = _page.Browser?.Options.UserAgent ?? HtmlBrowser.DefaultUserAgent;
         var chrome = System.Text.RegularExpressions.Regex.Match(ua, @"Chrome/(\d+)").Groups[1].Value;
+        Accessor(navigator, "userAgent", _ => JsValue.From(ua));
+        Accessor(navigator, "platform", _ => JsValue.From(HtmlBrowser.Platform));
+        // NavigatorID's legacy string fields are read directly by older scripts.
+        var appVersion = ua.StartsWith("Mozilla/", StringComparison.Ordinal) ? ua[8..] : ua;
+        Accessor(navigator, "appVersion", _ => JsValue.From(appVersion));
+        Accessor(navigator, "appCodeName", _ => JsValue.From("Mozilla"));
+        Accessor(navigator, "appName", _ => JsValue.From("Netscape"));
+        Accessor(navigator, "product", _ => JsValue.From("Gecko"));
+        Accessor(navigator, "productSub", _ => JsValue.From(chrome.Length > 0 ? "20030107" : "20100101"));
+        Accessor(navigator, "vendor", _ => JsValue.From(chrome.Length > 0 ? "Google Inc." : ""));
+        Accessor(navigator, "vendorSub", _ => JsValue.From(""));
+        var userAgentData = NewObject();
+        var brands = NewArray();
         var brand = NewObject();
         brand.DefineOwnProperty("brand", PropertyDescriptor.Data(JsValue.From("Chromium"), enumerable: true));
         brand.DefineOwnProperty("version", PropertyDescriptor.Data(JsValue.From(chrome.Length > 0 ? chrome : "1"), enumerable: true));

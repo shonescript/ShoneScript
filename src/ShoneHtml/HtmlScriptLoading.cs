@@ -199,7 +199,7 @@ internal sealed partial class HtmlScriptHost
         Dispatch(_window, NewEvent("load", false, false));
         // Bing's legacy event.custom layer remaps window load listeners onto its onP1 event bus.
         if (_engine is HtmlJauntScriptHost jaunt && _budget.Failure is null && !_checkpointFailed)
-            jaunt.DispatchLegacyPageEvent("onP1");
+            Run("load (onP1)", () => jaunt.DispatchLegacyPageEvent("onP1"));
         DrainJobs("load");
     }
 

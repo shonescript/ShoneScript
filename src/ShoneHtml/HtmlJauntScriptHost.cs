@@ -10,7 +10,7 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
 {
     private readonly Jaunt.JsEngine _engine;
     private readonly CancellationToken _lifetime;
-    private readonly long _maxInstructions;
+    private readonly Jaunt.JsExecutionOptions _executionOptions;
     private readonly Jaunt.JsCompileOptions _compileOptions;
     internal bool IsFaulted => _engine.IsFaulted;
     private CancellationToken _executionToken;
@@ -18,7 +18,6 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
     private bool _bindingsInstalled;
     private string? _currentScriptAddress;
     private readonly Jaunt.JsFunction _bridge;
-    private readonly Jaunt.JsFunction _queueMicrotask;
     private readonly Dictionary<string, JsObject> _prototypes = [];
     private readonly Dictionary<JsFunction, Func<JsValue[], JsValue>> _constructors = [];
     private readonly Dictionary<int, JsObject> _hosts = [];
@@ -69,18 +68,41 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
         })(
         """ + BrowserScriptBindings.Bootstrap + ")");
 
-    public HtmlJauntScriptHost(CancellationToken lifetime, Jaunt.JsEngineOptions? options = null, long maxInstructions = 0)
+    private static readonly Jaunt.JsScript MicrotaskBootstrap = Jaunt.JsCompiler.CompileScript("""
+        ((report, TypeError) => {
+            delete globalThis.__reportMicrotaskError;
+            // Await a primitive via the intrinsic job queue. Calling Promise.resolve().then()
+            // can recurse synchronously when a Promise polyfill schedules work using queueMicrotask.
+            Object.defineProperty(globalThis, 'queueMicrotask', {
+                configurable: true, enumerable: true, writable: true,
+                value: {queueMicrotask(callback) {
+                    if (typeof callback !== 'function') throw new TypeError('Expected a function');
+                    (async () => {
+                        await 0;
+                        try { callback(); } catch (error) { report(error); }
+                    })();
+                }}.queueMicrotask
+            });
+        })(globalThis.__reportMicrotaskError, TypeError);
+        """);
+
+    public HtmlJauntScriptHost(CancellationToken lifetime, Jaunt.JsEngineOptions? options = null, long maxInstructions = 0,
+        Action<HtmlScriptError>? report = null)
     {
         _lifetime = lifetime;
-        _maxInstructions = maxInstructions;
+        _executionOptions = new() { MaxInstructions = maxInstructions };
         _compileOptions = options?.CompileOptions ?? Jaunt.JsCompileOptions.Default;
         _engine = new Jaunt.JsEngine(options);
         try
         {
             _engine.SetFunction("__bind", Dispatch);
             _bridge = Jaunt.JsFunction.FromValue(_engine, _engine.Evaluate(Bootstrap, lifetime));
-            _engine.Evaluate("globalThis.queueMicrotask = callback => { if (typeof callback !== 'function') throw new TypeError('Expected a function'); Promise.resolve().then(callback); };", lifetime);
-            _queueMicrotask = _engine.GetFunction("queueMicrotask");
+            _engine.SetFunction("__reportMicrotaskError", (ref Jaunt.JsCallContext context) =>
+            {
+                report?.Invoke(new HtmlScriptError("queueMicrotask", Jaunt.JsException.FromThrownValue(context[0])));
+                return default;
+            });
+            _engine.Evaluate(MicrotaskBootstrap, lifetime);
             _bindings.Add(Window, new(Bridge("window", 0)));
             _hosts.Add(0, Window);
         }
@@ -197,7 +219,7 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
     {
         Value[] call = [name, .. arguments];
         if (_callback != 0) return Callback.Call(_bridge.Value, default, call);
-        using var scope = _engine.BeginExecution(cancellationToken: _executionToken);
+        using var scope = _engine.BeginExecution(_executionToken.CanBeCanceled ? _executionOptions : null, _executionToken);
         var result = scope.Invoke(_bridge, call);
         scope.Complete();
         return result;
@@ -214,7 +236,7 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
             _currentScriptAddress = referrer?.AbsoluteUri;
             try
             {
-                using var execution = _engine.BeginExecution(new Jaunt.JsExecutionOptions { MaxInstructions = _maxInstructions }, _executionToken);
+                using var execution = _engine.BeginExecution(_executionOptions, _executionToken);
                 execution.Evaluate(Jaunt.JsCompiler.CompileScript(source, new()
                 {
                     SourceName = documentName,
@@ -232,14 +254,14 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
     internal void DispatchLegacyPageEvent(string eventName)
     {
         if (_engine.IsFaulted || _lifetime.IsCancellationRequested) return;
-        using var execution = _engine.BeginExecution(new Jaunt.JsExecutionOptions { MaxInstructions = _maxInstructions }, _lifetime);
+        using var execution = _engine.BeginExecution(_executionOptions, _executionToken.CanBeCanceled ? _executionToken : _lifetime);
         execution.Evaluate($"if (typeof globalThis.sj_evt?.fire === 'function') globalThis.sj_evt.fire({System.Text.Json.JsonSerializer.Serialize(eventName)});");
         execution.Complete();
     }
 
     internal void RunContinuation(Action action)
     {
-        using var execution = _engine.BeginExecution(new Jaunt.JsExecutionOptions { MaxInstructions = _maxInstructions }, _lifetime);
+        using var execution = _engine.BeginExecution(_executionOptions, _executionToken.CanBeCanceled ? _executionToken : _lifetime);
         action();
         execution.Complete();
     }
@@ -326,10 +348,10 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
 
     private static bool NeedsStableWrapper(JsObject obj)
     {
-        if (obj is ILiveScriptObject) return true;
+        // SVG and XML nodes are DOM event targets too, even without an HTML* tag.
+        if (obj is ILiveScriptObject or HtmlScriptHost.NodeObject) return true;
         var tag = obj.HostObjectTag;
-        return tag == "EventTarget" || tag == "Attr" || tag is "Document" or "DocumentFragment" or "ShadowRoot" or
-            "Text" or "Comment" or "XMLDocument" || tag?.StartsWith("HTML", StringComparison.Ordinal) == true;
+        return tag == "EventTarget" || tag?.StartsWith("HTML", StringComparison.Ordinal) == true;
     }
 
     private void DefineProperties(JsObject source, Value target)
@@ -378,15 +400,18 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
 
     private JsValue Call(Value function, JsValue receiver, JsValue[] args)
     {
-        // Nested Jaunt throws become public JsExceptions only after leaving the VM.
-        // Capture them inside the realm so host APIs can reject promises with the original error.
+        // Capture throws inside the realm so describing them never invokes page getters.
         Value[] call = [function, Export(receiver), .. args.Select(Export)];
         var result = Bridge("invoke", call);
         var raw = Bridge("get", result, "value");
         if (Bridge("get", result, "failed").AsBoolean())
         {
-            var error = Jaunt.JsException.FromThrownValue(raw);
-            throw new JsException(Import(raw), error.Message);
+            var thrown = Import(raw);
+            // DOMException exposes name/message through Web IDL accessors. Read the
+            // underlying host record, never arbitrary script-defined getters.
+            var message = thrown.Data is HtmlScriptHost.DomExceptionObject dom
+                ? $"{dom.Name}: {dom.Message}" : Jaunt.JsException.FromThrownValue(raw).Message;
+            throw new JsException(thrown, message);
         }
         return Import(raw);
     }
@@ -485,7 +510,9 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
     private Value ExportPixels(ReadOnlySpan<byte> bytes)
     {
         var data = Bridge("pixels", bytes.Length);
-        WriteBytes(data, bytes);
+        // createImageData commonly exports large blank buffers. A newly allocated
+        // Uint8ClampedArray is already zero-filled, so no base64 transfer is needed.
+        if (bytes.ContainsAnyExcept((byte)0)) WriteBytes(data, bytes);
         return data;
     }
 

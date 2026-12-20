@@ -55,6 +55,9 @@ internal sealed partial class HtmlScriptHost
         }
         foreach (var prototype in new[] { input, select, textarea, button, output, fieldset }) BindValidation(prototype);
 
+        var meta = _htmlPrototypes["meta"];
+        foreach (var property in new[] { "name", "content", "media", "scheme" }) ReflectString(meta, property, property);
+        ReflectString(meta, "httpEquiv", "http-equiv");
         Accessor(template, "content", e => Wrap((Element(e) as IHtmlTemplateElement ?? throw TypeError("Expected a template")).Content));
         ReflectString(slot, "name", "name");
         foreach (var (method, elementsOnly) in new[] { ("assignedNodes", false), ("assignedElements", true) })

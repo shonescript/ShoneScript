@@ -32,7 +32,7 @@ internal enum HtmlAlign { Normal, Start, Center, End, Stretch, SpaceBetween, Spa
 internal enum CssTrackBreadth { Auto, MinContent, MaxContent, Length, Fraction }
 internal readonly record struct CssTrack(CssLength? Length, double Fraction = 0, CssLength? Minimum = null,
     CssTrackBreadth MinKind = CssTrackBreadth.Auto, CssTrackBreadth MaxKind = CssTrackBreadth.Auto);
-internal enum HtmlWhiteSpace { Normal, NoWrap, Pre, PreWrap }
+internal enum HtmlWhiteSpace { Normal, NoWrap, Pre, PreWrap, PreLine }
 internal enum CssUnit { Pixels, Em, Rem, Percent, Auto, MinPercentPixels, Ch }
 
 internal readonly record struct CssLength(double Value, CssUnit Unit = CssUnit.Pixels, float PixelOffset = 0, float EmOffset = 0, float RemOffset = 0, double MaxPixels = 0)
@@ -1421,7 +1421,7 @@ internal sealed partial class HtmlStyles
                 {
                     "normal" or "initial" => HtmlWhiteSpace.Normal, "nowrap" => HtmlWhiteSpace.NoWrap,
                     "pre" => HtmlWhiteSpace.Pre, "pre-wrap" or "break-spaces" => HtmlWhiteSpace.PreWrap,
-                    "inherit" or "unset" => parent.WhiteSpace, _ => style.WhiteSpace
+                    "pre-line" => HtmlWhiteSpace.PreLine, "inherit" or "unset" => parent.WhiteSpace, _ => style.WhiteSpace
                 };
                 break;
             case "color":

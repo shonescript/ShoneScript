@@ -104,7 +104,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
                     MaxSourceLength = Renderer?.Options.MaximumResponseBytes ?? 16 * 1024 * 1024,
                     Timeout = options.ScriptTimeout
                 }
-            }, options.MaximumExecutionSteps),
+            }, options.MaximumExecutionSteps, _report),
             _ => throw new NotSupportedException("Unsupported JavaScript engine for this document.")
         };
         _tasks = new HtmlTaskQueue(page.Context, page.Lifetime, RunTask);
@@ -540,11 +540,12 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     private Exception? Run(string source, Action action, bool guard = true, HtmlScriptErrorKind kind = HtmlScriptErrorKind.Other)
     {
         ThrowIfRendererFailed();
+        var nested = _activeScript.CanBeCanceled;
         try
         {
             if (_page.Lifetime.IsCancellationRequested) return null;
             if (guard && _budget.Failure is { } failure) return failure;
-            if (!guard || Renderer is not null || _activeScript.CanBeCanceled) action();
+            if (!guard || Renderer is not null || nested) action();
             else RunWithDeadline(action);
         }
         catch (OperationCanceledException) when (_page.Lifetime.IsCancellationRequested)
@@ -562,10 +563,11 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         }
         catch (Exception error) when ((error is TimeoutException or JsException or JsSyntaxException or InvalidOperationException or
             Microsoft.ClearScript.ScriptEngineException or Jaunt.JsCompileException or Jaunt.JsException or Jaunt.JsLimitExceededException) &&
+            !(nested && _engine is HtmlJauntScriptHost { IsFaulted: true }) &&
             (!_insideJobDrain || kind == HtmlScriptErrorKind.PromiseCheckpoint || !JsDepthDiagnostic.IsDepthGuardFailure(error)))
         {
-            // A host microtask or a listener nested inside a checkpoint cannot consume
-            // its depth failure; the owning checkpoint must report it and stop draining.
+            // A terminal Jaunt fault belongs to the outer budget scope. Catching it in a
+            // nested listener would let sibling listeners re-enter the broken engine.
             _report?.Invoke(new HtmlScriptError(source, error)
             {
                 Kind = kind,
@@ -608,12 +610,13 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             error is Jaunt.JsLimitExceededException { Kind: Jaunt.JsLimitKind.Timeout } or Jaunt.JsCompileException { Code: "CompileTimeout" }))
         {
             var timeout = new TimeoutException(pageLimit ? "Page script time budget exceeded." : "Script execution time budget exceeded.", error);
-            if (pageLimit || _engine is HtmlJauntScriptHost { IsFaulted: true }) _budget.Failure = timeout;
+            if (_engine is HtmlJauntScriptHost { IsFaulted: true }) StopFaultedRealm(timeout);
+            else if (pageLimit) _budget.Failure = timeout;
             throw timeout;
         }
         catch (Exception error) when (_engine is HtmlJauntScriptHost { IsFaulted: true })
         {
-            _budget.Failure ??= error;
+            StopFaultedRealm(error);
             throw;
         }
         finally
@@ -624,6 +627,16 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
                 _budget.Remaining -= System.Diagnostics.Stopwatch.GetElapsedTime(start);
             }
         }
+    }
+
+    private void StopFaultedRealm(Exception cause)
+    {
+        // Jaunt cannot resume after a hard limit. Keep the rendered DOM and original
+        // diagnostic, and let parser/resource bookkeeping finish without running JS.
+        _budget.Failure ??= cause;
+        DisposeTimers();
+        _geometryObservers.Clear();
+        DisposeMutationObservers();
     }
 
     private static bool IsEngineBudgetError(InvalidOperationException error) => error is not JsException && error.Message is
@@ -686,7 +699,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             }
         }, arity) { Prototype = _functionPrototype });
 
-    private sealed class NodeObject(INode node) : JsObject
+    internal sealed class NodeObject(INode node) : JsObject
     {
         public INode Node { get; } = node;
         public override string? HostObjectTag => Node switch

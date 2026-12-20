@@ -21,6 +21,7 @@ public readonly record struct HtmlDrawItem(Rect Bounds, IElement Element, Color?
     internal HtmlPaintGroup? EffectGroup { get; init; }
     internal string? ObjectFit { get; init; }
     internal double ControlRowHeight { get; init; }
+    internal bool Hidden { get; init; }
     public string? MarkerType { get; init; }
     internal TextPaint? TextDecoration { get; init; }
     internal sealed record TextPaint(string Lines, string Style, Color? Ink, CssShadow[]? Shadows, double Opacity)
@@ -194,6 +195,7 @@ public sealed partial class HtmlScrollFrame
 
     public bool Contains(HtmlDrawItem item, Point point)
     {
+        if (item.Hidden) return false;
         item = Sample(item);
         var (bounds, clip) = Place(item);
         return !clip.IsEmpty && clip.Contains(point) && item.Contains(bounds, point) && WithinEffectClips(item.EffectGroup, point);
@@ -1479,10 +1481,17 @@ public sealed partial class HtmlLayout
                 var actualMain = mainSize ?? Math.Max(occupied, content.MinHeight);
                 var (lead, extraGap) = Justification(style.JustifyContent, actualMain - occupied, line.Count);
                 var lineCross = 0d;
+                // A single-line row with a definite cross size already knows the
+                // stretch target. Pass it into layout so percentage descendants see
+                // the used height, not the pre-stretch height.
+                var definiteRowCross = !column && !style.FlexWrap ? crossSize : null;
                 foreach (var child in line)
                 {
                     var desiredWidth = column ? FlexCrossWidth(child, content, style.AlignItems) : child.Main;
-                    child.Rendered = RenderItem(child, content, desiredWidth, column ? child.Main : null);
+                    double? desiredHeight = column ? child.Main : null;
+                    if (definiteRowCross is { } rowCross && CanStretchRow(child, style.AlignItems))
+                        desiredHeight = FlexStretchHeight(child, content, rowCross);
+                    child.Rendered = RenderItem(child, content, desiredWidth, desiredHeight);
                     var rendered = child.Rendered;
                     lineCross = Math.Max(lineCross, column ? rendered.Width + child.Margin.Horizontal : rendered.Height + child.Margin.Vertical);
                 }
@@ -1493,20 +1502,15 @@ public sealed partial class HtmlLayout
                     var rendered = child.Rendered!;
                     var margin = child.Margin;
                     var align = Alignment(child.Style.AlignSelf, style.AlignItems);
-                    if (!column && align == HtmlAlign.Stretch && child.Style.Height is null && GetReplacement(child.Element, child.Style) is null)
-                    {
-                        var padding = Insets(child.Style, content.Width, true);
-                        var h = padding + Limit(lineCross - margin.Vertical - padding, child.Style.MinHeight, child.Style.MaxHeight,
-                            content.ExplicitHeight, child.Style.Text.FontSize, child.Style.BorderBox, padding);
-                        rendered.StretchHeight(h);
-                    }
+                    if (!column && definiteRowCross is null && CanStretchRow(child, style.AlignItems))
+                        rendered.StretchHeight(FlexStretchHeight(child, content, lineCross));
                     var outerMain = child.Main + MainMargin(child, column);
                     var outerCross = column ? rendered.Width + margin.Horizontal : rendered.Height + margin.Vertical;
                     var spare = lineCross - outerCross;
-                    var autoLeft = column && child.Style.Margin.Left.Unit == CssUnit.Auto;
-                    var autoRight = column && child.Style.Margin.Right.Unit == CssUnit.Auto;
-                    var across = cross + (autoLeft || autoRight
-                        ? autoLeft ? Math.Max(0, spare) / (autoRight ? 2 : 1) : 0
+                    var autoStart = (column ? child.Style.Margin.Left : child.Style.Margin.Top).Unit == CssUnit.Auto;
+                    var autoEnd = (column ? child.Style.Margin.Right : child.Style.Margin.Bottom).Unit == CssUnit.Auto;
+                    var across = cross + (autoStart || autoEnd
+                        ? autoStart ? Math.Max(0, spare) / (autoEnd ? 2 : 1) : 0
                         : AlignmentOffset(align, spare));
                     if (style.FlexWrapReverse && crossSize is { } area) across = area - across - outerCross;
                     var along = style.FlexReverse ? actualMain - main - outerMain : main;
@@ -1524,6 +1528,17 @@ public sealed partial class HtmlLayout
         }
 
         private static double MainMargin(LayoutChild item, bool column) => column ? item.Margin.Vertical : item.Margin.Horizontal;
+
+        private bool CanStretchRow(LayoutChild child, HtmlAlign items) => child.Text is null && child.Style.Height is null &&
+            child.Style.Margin.Top.Unit != CssUnit.Auto && child.Style.Margin.Bottom.Unit != CssUnit.Auto &&
+            Alignment(child.Style.AlignSelf, items) == HtmlAlign.Stretch && GetReplacement(child.Element, child.Style) is null;
+
+        private double FlexStretchHeight(LayoutChild child, Flow content, double lineCross)
+        {
+            var inset = Insets(child.Style, content.Width, true);
+            return inset + Limit(lineCross - child.Margin.Vertical - inset, child.Style.MinHeight, child.Style.MaxHeight,
+                content.ExplicitHeight, child.Style.Text.FontSize, child.Style.BorderBox, inset);
+        }
 
         private double? FlexCrossWidth(LayoutChild child, Flow content, HtmlAlign items)
         {
@@ -1795,6 +1810,7 @@ public sealed partial class HtmlLayout
             plane.Items.Add(new(new(default, element, style.Background, style.BorderColor ?? style.Text.Color, border, null, style.Text,
                 BorderRadius: style.BorderRadius is { Unit: CssUnit.Pixels } radius ? Math.Max(0, radius.Value) : 0)
             {
+                Hidden = !style.Visible,
                 Effects = Effects(style),
                 Mask = style.MaskImage is { } mask ? new(mask, style.MaskComposite,
                     new(insets.Top, insets.Right, insets.Bottom, insets.Left), _rootFont) : null,
@@ -1898,7 +1914,7 @@ public sealed partial class HtmlLayout
             internal InlinePaint? Inline;
         }
 
-        private static bool CanWrap(HtmlWhiteSpace whiteSpace) => whiteSpace is HtmlWhiteSpace.Normal or HtmlWhiteSpace.PreWrap;
+        private static bool CanWrap(HtmlWhiteSpace whiteSpace) => whiteSpace is HtmlWhiteSpace.Normal or HtmlWhiteSpace.PreWrap or HtmlWhiteSpace.PreLine;
 
         private static double CollapseMargins(double a, double b) => Math.Max(0, Math.Max(a, b)) + Math.Min(0, Math.Min(a, b));
 
@@ -1911,6 +1927,7 @@ public sealed partial class HtmlLayout
             private readonly StringBuilder _text = new();
             private IElement? _textElement;
             private HtmlTextStyle _textStyle;
+            private bool _textHidden;
             private HtmlDrawItem.TextPaint? _decoration;
             private double _textStart;
             private double _textEnd;
@@ -1941,7 +1958,8 @@ public sealed partial class HtmlLayout
                     "capitalize" => CultureInfo.InvariantCulture.TextInfo.ToTitleCase(text),
                     _ => text
                 };
-                var preserve = textStyle.WhiteSpace is HtmlWhiteSpace.Pre or HtmlWhiteSpace.PreWrap;
+                var preserveSpaces = textStyle.WhiteSpace is HtmlWhiteSpace.Pre or HtmlWhiteSpace.PreWrap;
+                var preserveBreaks = preserveSpaces || textStyle.WhiteSpace == HtmlWhiteSpace.PreLine;
                 var wrap = !owner._maxContentProbe && CanWrap(textStyle.WhiteSpace);
                 var offset = 0;
                 while (offset < text.Length)
@@ -1950,18 +1968,15 @@ public sealed partial class HtmlLayout
                     if (IsSpace(current))
                     {
                         offset++;
-                        if (!preserve)
-                        {
-                            _space ??= (element, textStyle);
-                            continue;
-                        }
-                        if (current is '\r' or '\n')
+                        if (preserveBreaks && current is '\r' or '\n')
                         {
                             if (current == '\r' && offset < text.Length && text[offset] == '\n') offset++;
                             BreakLine(textStyle);
                         }
-                        else
+                        else if (preserveSpaces)
                             AddToken(current == '\t' ? "    " : " ", element, textStyle, wrap);
+                        else
+                            _space ??= (element, textStyle);
                         continue;
                     }
 
@@ -2079,12 +2094,14 @@ public sealed partial class HtmlLayout
             private void AddTextPart(string text, Size size, IElement element, in HtmlStyle tokenStyle)
             {
                 BeginLine();
-                if (!ReferenceEquals(_textElement, element) || _textStyle != tokenStyle.Text || _textEnd != Cursor)
+                var hidden = !tokenStyle.Visible;
+                if (!ReferenceEquals(_textElement, element) || _textStyle != tokenStyle.Text || _textHidden != hidden || _textEnd != Cursor)
                 {
                     FlushText();
                     _textElement = element;
                     _textStyle = tokenStyle.Text;
-                    _decoration = !tokenStyle.Visible || tokenStyle.TextDecorationLine == "none" && tokenStyle.TextShadows is null
+                    _textHidden = hidden;
+                    _decoration = hidden || tokenStyle.TextDecorationLine == "none" && tokenStyle.TextShadows is null
                         ? null : new(tokenStyle.TextDecorationLine, tokenStyle.DecorationStyle, tokenStyle.DecorationColor,
                             tokenStyle.TextShadows, 1);
                     _textStart = Cursor;
@@ -2109,7 +2126,8 @@ public sealed partial class HtmlLayout
                 var run = _text.ToString();
                 if (style.Ellipsis && style.OverflowX != HtmlOverflow.Visible && _textEnd > LineRight)
                     run = Ellipsize(run, LineRight - _textStart);
-                Plane.Items.Add(new(new HtmlDrawItem(bounds, element, null, default, 0, run, _textStyle) { TextDecoration = _decoration }, Inline: _inline));
+                Plane.Items.Add(new(new HtmlDrawItem(bounds, element, null, default, 0, run, _textStyle)
+                    { Hidden = _textHidden, TextDecoration = _decoration }, Inline: _inline));
                 _textElement = null;
                 _text.Clear();
             }

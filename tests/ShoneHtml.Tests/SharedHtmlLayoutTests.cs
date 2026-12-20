@@ -25,6 +25,46 @@ public sealed class SharedHtmlLayoutTests
     }
 
     [Fact]
+    public void PreLineCollapsesSpacesButPreservesNewlinesAndWraps()
+    {
+        using var page = HtmlPage.Parse("""
+            <style>body{margin:0} #copy{white-space:pre-line;width:56px;font-size:16px;line-height:16px}</style>
+            <div id="copy">  A&#9;  B  &#13;&#10; &#10;  CC  DD  EE  </div>
+            """);
+        var result = new Layout.HtmlLayout().Get(page.Document, page.Version, 80, Measure);
+        var copy = page.Document.GetElementById("copy")!;
+        var lines = result.Items.Where(item => item.Element == copy && item.Text is not null).ToArray();
+
+        Assert.Equal("pre-line", page.GetComputedStyle(copy)["white-space"]);
+        Assert.Equal(new[] { "A B", "CC DD", "EE" }, lines.Select(line => line.Text));
+        Assert.Equal(new[] { 0d, 32d, 48d }, lines.Select(line => line.Bounds.Top));
+    }
+
+    [Fact]
+    public void HiddenBoxesAndTextDoNotInterceptHitsButVisibleDescendantsDo()
+    {
+        using var page = HtmlPage.Parse("""
+            <style>
+              body{margin:0}
+              .overlay{position:absolute;left:0;top:0;width:20px;height:20px;font-size:16px;line-height:16px}
+              #front,#hidden-flow{visibility:hidden}
+              #shown{visibility:visible;position:absolute;left:10px;top:10px;width:10px;height:10px}
+              #hidden-flow,#after{height:20px}
+            </style>
+            <div id="back" class="overlay"></div><div id="front" class="overlay"><span id="copy">X</span><div id="shown"></div></div>
+            <div id="hidden-flow"></div><div id="after"></div>
+            """);
+        var result = new Layout.HtmlLayout().Get(page.Document, page.Version, 80, Measure);
+        var hiddenText = Assert.Single(result.Items, item => item.Element.Id == "copy" && item.Text == "X");
+
+        Assert.Equal(new LayoutRect(0, 0, 20, 20), Box(result, "front"));
+        Assert.Equal(20, Box(result, "after").Top);
+        Assert.Equal("back", result.HitTest(1, 19)?.Id); // Hidden box, below its text.
+        Assert.Equal("back", result.HitTest(hiddenText.Bounds.Left + 1, hiddenText.Bounds.Top + 1)?.Id);
+        Assert.Equal("shown", result.HitTest(11, 11)?.Id);
+    }
+
+    [Fact]
     public void SharedLayoutUsesNestedScrollFrameForPaintAndHitTest()
     {
         using var page = HtmlPage.Parse("<style>body{margin:0}</style><div id='scroll' style='width:60px;height:30px;overflow:auto'><button id='target' style='margin-top:40px'>Go</button></div>");

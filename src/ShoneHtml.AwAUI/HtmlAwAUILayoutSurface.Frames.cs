@@ -62,6 +62,8 @@ public sealed partial class HtmlAwAUILayoutSurface
                     PrefersReducedMotion = owner.Page.PrefersReducedMotion,
                     MaximumLoopIterations = parent.Options.ScriptOptions.MaximumLoopIterations,
                     MaximumExecutionSteps = parent.Options.ScriptOptions.MaximumExecutionSteps,
+                    ScriptTimeout = parent.Options.ScriptOptions.ScriptTimeout,
+                    PageScriptTimeout = parent.Options.ScriptOptions.PageScriptTimeout,
                     OnScriptError = parent.Options.ScriptOptions.OnScriptError
                 },
                 GetLayoutMetrics = () => new(Bounds.Width, Bounds.Height),

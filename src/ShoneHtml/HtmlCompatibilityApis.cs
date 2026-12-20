@@ -311,30 +311,44 @@ internal sealed partial class HtmlScriptHost
         _window.DefineOwnProperty("originAgentCluster", PropertyDescriptor.Data(JsValue.From(false), configurable: true));
     }
 
+    private readonly JsObject _domExceptionPrototype = new();
+
+    internal sealed class DomExceptionObject(string name, string message) : JsObject
+    {
+        public string Name { get; } = name;
+        public string Message { get; } = message;
+        public override string HostObjectTag => "DOMException";
+    }
+
+    private JsValue NewDomException(string name, string message) =>
+        JsValue.From(new DomExceptionObject(name, message) { Prototype = _domExceptionPrototype });
+
     private void BindDomExceptionAndPlugins()
     {
-        var domExceptionPrototype = NewObject();
-        domExceptionPrototype.Prototype = _engine.Prototype("Error");
+        // Project DOMException as its own interface; a JsError is converted to a native JS Error.
+        _domExceptionPrototype.Prototype = _engine.Prototype("Error");
+        static DomExceptionObject Receiver(JsValue self) => self.Data as DomExceptionObject ?? throw TypeError("Expected a DOMException");
+        Accessor(_domExceptionPrototype, "name", self => JsValue.From(Receiver(self).Name), configurable: true);
+        Accessor(_domExceptionPrototype, "message", self => JsValue.From(Receiver(self).Message), configurable: true);
+        Accessor(_domExceptionPrototype, "code", self => JsValue.From(Receiver(self).Name switch
+        {
+            "IndexSizeError" => 1d, "DOMStringSizeError" => 2d, "HierarchyRequestError" => 3d,
+            "WrongDocumentError" => 4d, "InvalidCharacterError" => 5d, "NoDataAllowedError" => 6d,
+            "NoModificationAllowedError" => 7d, "NotFoundError" => 8d, "NotSupportedError" => 9d,
+            "InUseAttributeError" => 10d, "InvalidStateError" => 11d, "SyntaxError" => 12d,
+            "InvalidModificationError" => 13d, "NamespaceError" => 14d, "InvalidAccessError" => 15d,
+            "ValidationError" => 16d, "TypeMismatchError" => 17d, "SecurityError" => 18d,
+            "NetworkError" => 19d, "AbortError" => 20d, "URLMismatchError" => 21d,
+            "QuotaExceededError" => 22d, "TimeoutError" => 23d, "InvalidNodeTypeError" => 24d,
+            "DataCloneError" => 25d, _ => 0d
+        }), configurable: true);
         Constructor("DOMException", 2, args =>
         {
-            var message = args.Length > 0 && args[0].Type != JsType.Undefined ? args[0].ToJsString() : "";
-            var name = args.Length > 1 && args[1].Type != JsType.Undefined ? args[1].ToJsString() : "Error";
-            var exception = new JsError(name, message) { Prototype = domExceptionPrototype };
-            var code = name switch
-            {
-                "IndexSizeError" => 1, "DOMStringSizeError" => 2, "HierarchyRequestError" => 3,
-                "WrongDocumentError" => 4, "InvalidCharacterError" => 5, "NoDataAllowedError" => 6,
-                "NoModificationAllowedError" => 7, "NotFoundError" => 8, "NotSupportedError" => 9,
-                "InUseAttributeError" => 10, "InvalidStateError" => 11, "SyntaxError" => 12,
-                "InvalidModificationError" => 13, "NamespaceError" => 14, "InvalidAccessError" => 15,
-                "ValidationError" => 16, "TypeMismatchError" => 17, "SecurityError" => 18,
-                "NetworkError" => 19, "AbortError" => 20, "URLMismatchError" => 21,
-                "QuotaExceededError" => 22, "TimeoutError" => 23, "InvalidNodeTypeError" => 24,
-                "DataCloneError" => 25, _ => 0
-            };
-            exception.DefineOwnProperty("code", PropertyDescriptor.Data(JsValue.From((double)code), configurable: true));
-            return JsValue.From(exception);
-        }, domExceptionPrototype);
+            var message = Arg(args, 0);
+            var name = Arg(args, 1);
+            return NewDomException(name.Type == JsType.Undefined ? "Error" : name.ToJsString(),
+                message.Type == JsType.Undefined ? "" : message.ToJsString());
+        }, _domExceptionPrototype);
         var pluginPrototype = NewObject();
         Constructor("PluginArray", 0, _ => throw TypeError("Illegal constructor"), pluginPrototype);
         var plugins = new JsObject { Prototype = pluginPrototype };
@@ -358,7 +372,12 @@ internal sealed partial class HtmlScriptHost
         foreach (var name in new[] { "SVGForeignObjectElement", "SVGAnimateElement", "ImageDecoder", "WebGLRenderingContext", "WebGL2RenderingContext", "AudioContext", "OfflineAudioContext", "EyeDropper" })
             Constructor(name, 0, _ => JsValue.From(NewObject()), NewObject());
         var media = new JsObject { Prototype = _htmlElementPrototype };
-        Method(media, "pause", 0, (_, _) => JsValue.Undefined);
+        Method(media, "pause", 0, (self, _) =>
+        {
+            if (self.Data is not NodeObject { Node: IElement { NamespaceUri: "http://www.w3.org/1999/xhtml", LocalName: "audio" or "video" } })
+                throw TypeError("Expected an HTMLMediaElement");
+            return JsValue.Undefined;
+        });
         Method(media, "load", 0, (_, _) => JsValue.Undefined);
         Method(media, "play", 0, (_, _) => ResolvedPromise());
         Method(media, "canPlayType", 1, (_, args) => CanPlayType(Arg(args, 0).ToJsString(), audio: false));
@@ -463,10 +482,18 @@ internal sealed partial class HtmlScriptHost
         _window.DefineOwnProperty("trustedTypes", PropertyDescriptor.Data(JsValue.From(trustedTypes), configurable: true));
     }
 
+    private sealed class PerformanceObject : StandaloneEventTarget
+    {
+        public override string HostObjectTag => "Performance";
+    }
+
     private void BindPerformanceAndEnvironment()
     {
-        var performance = NewEventTarget();
-        BindUserTiming(performance);
+        var performancePrototype = new JsObject { Prototype = _eventTargetPrototype };
+        Constructor("Performance", 0, _ => throw TypeError("Illegal constructor"), performancePrototype);
+        ((JsFunction)_window.Get("Performance").Data!).Prototype = (JsFunction)_window.Get("EventTarget").Data!;
+        var performance = new PerformanceObject { Prototype = performancePrototype };
+        BindUserTiming(performance, performancePrototype);
         // Window.performance is [Replaceable]: classic scripts may shadow the native object.
         _window.DefineOwnProperty("performance", PropertyDescriptor.Data(JsValue.From(performance), writable: true, configurable: true));
         foreach (var name in new[] { "PerformanceObserver", "PerformanceNavigationTiming", "PerformanceResourceTiming", "PerformancePaintTiming", "PerformanceLongTaskTiming", "PerformanceLongAnimationFrameTiming", "PerformanceEventTiming", "LayoutShift", "LargestContentfulPaint", "PerformanceElementTiming", "ElementTiming", "PerformanceMeasure", "PerformanceServerTiming" })
@@ -514,8 +541,11 @@ internal sealed partial class HtmlScriptHost
             Method(media, "decodingInfo", 1, (_, _) => ResolvedPromise());
     }
 
-    private void BindUserTiming(JsObject performance)
+    private void BindUserTiming(PerformanceObject performance, JsObject prototype)
     {
+        void TimingMethod(string name, int arity, Func<JsValue[], JsValue> call) => Method(prototype, name, arity, (self, args) =>
+            ReferenceEquals(self.Data, performance) ? call(args) : throw TypeError("Expected a Performance receiver"));
+
         var start = Stopwatch.GetTimestamp();
         double Now() => Stopwatch.GetElapsedTime(start).TotalMilliseconds;
         var origin = JsValue.From((double)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
@@ -527,7 +557,7 @@ internal sealed partial class HtmlScriptHost
         navigation.DefineOwnProperty("type", PropertyDescriptor.Data(JsValue.From(0d), writable: false, enumerable: true));
         performance.DefineOwnProperty("timing", PropertyDescriptor.Data(JsValue.From(timing), writable: false, configurable: true));
         performance.DefineOwnProperty("navigation", PropertyDescriptor.Data(JsValue.From(navigation), writable: false, configurable: true));
-        Method(performance, "now", 0, (_, _) => JsValue.From(Now()));
+        TimingMethod("now", 0, _ => JsValue.From(Now()));
         var entries = new List<(string Name, string Type, double Start, JsValue Value)>();
         JsValue Record(string name, string type, double time, double duration)
         {
@@ -551,8 +581,13 @@ internal sealed partial class HtmlScriptHost
                 return double.IsFinite(time) && time >= 0 ? time : throw TypeError("Invalid timestamp");
             }
             var name = value.ToJsString();
+            // Legacy Navigation Timing names used by measure() are relative to
+            // timeOrigin, not user marks. clearMarks() must not remove this origin.
+            if (name == "navigationStart") return 0;
             var index = entries.FindLastIndex(entry => entry.Type == "mark" && entry.Name == name);
-            return index >= 0 ? entries[index].Start : throw new JsException(Error("SyntaxError", "Unknown performance mark"));
+            if (index >= 0) return entries[index].Start;
+            var message = $"Unknown performance mark: {(name.Length <= 100 ? name : name[..100] + "…")}";
+            throw new JsException(NewDomException("SyntaxError", message), message);
         }
         JsValue Entries(string? name, string? type)
         {
@@ -561,23 +596,39 @@ internal sealed partial class HtmlScriptHost
                 if ((name is null || entry.Name == name) && (type is null || entry.Type == type)) result.Add(entry.Value);
             return JsValue.From(result);
         }
-        Method(performance, "mark", 1, (_, a) =>
+        TimingMethod("mark", 1, a =>
         {
-            var time = (Arg(a, 1).Data as JsObject)?.Get("startTime") ?? JsValue.Undefined;
-            return Record(Arg(a, 0).ToJsString(), "mark", Time(time, Now()), 0);
+            if (a.Length == 0) throw TypeError("Expected a mark name");
+            var name = a[0].ToJsString();
+            var options = Arg(a, 1);
+            if (!AbstractOperations.IsNullish(options) && options.Data is not JsObject)
+                throw TypeError("Expected a PerformanceMarkOptions dictionary");
+            var time = (options.Data as JsObject)?.Get("startTime") ?? JsValue.Undefined;
+            // Unlike measure's start/end, mark's startTime is a numeric WebIDL double, not a mark name.
+            var markTime = time.Type == JsType.Undefined ? Now() : time.ToNumber();
+            if (!double.IsFinite(markTime) || markTime < 0) throw TypeError("Invalid mark startTime");
+            if (name is "navigationStart" or "unloadEventStart" or "unloadEventEnd" or "redirectStart" or "redirectEnd"
+                or "fetchStart" or "domainLookupStart" or "domainLookupEnd" or "connectStart" or "connectEnd" or "secureConnectionStart"
+                or "requestStart" or "responseStart" or "responseEnd" or "domLoading" or "domInteractive" or "domContentLoadedEventStart"
+                or "domContentLoadedEventEnd" or "domComplete" or "loadEventStart" or "loadEventEnd")
+            {
+                const string message = "Mark name is reserved by Navigation Timing";
+                throw new JsException(NewDomException("SyntaxError", message), message);
+            }
+            return Record(name, "mark", markTime, 0);
         });
-        Method(performance, "measure", 1, (_, a) =>
+        TimingMethod("measure", 1, a =>
         {
             var options = Arg(a, 1).Data as JsObject;
             var from = Time(options?.Get("start") ?? Arg(a, 1), 0);
             var to = Time(options?.Get("end") ?? Arg(a, 2), Now());
             return Record(Arg(a, 0).ToJsString(), "measure", from, to - from);
         });
-        Method(performance, "getEntries", 0, (_, _) => Entries(null, null));
-        Method(performance, "getEntriesByType", 1, (_, a) => Entries(null, Arg(a, 0).ToJsString()));
-        Method(performance, "getEntriesByName", 1, (_, a) => Entries(Arg(a, 0).ToJsString(), Arg(a, 1).Type == JsType.Undefined ? null : a[1].ToJsString()));
+        TimingMethod("getEntries", 0, _ => Entries(null, null));
+        TimingMethod("getEntriesByType", 1, a => Entries(null, Arg(a, 0).ToJsString()));
+        TimingMethod("getEntriesByName", 1, a => Entries(Arg(a, 0).ToJsString(), Arg(a, 1).Type == JsType.Undefined ? null : a[1].ToJsString()));
         foreach (var (method, type) in new[] { ("clearMarks", "mark"), ("clearMeasures", "measure") })
-            Method(performance, method, 0, (_, a) =>
+            TimingMethod(method, 0, a =>
             {
                 var name = Arg(a, 0).Type == JsType.Undefined ? null : a[0].ToJsString();
                 entries.RemoveAll(entry => entry.Type == type && (name is null || entry.Name == name));

@@ -279,6 +279,7 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
 
     private void PaintFragment(DrawingSurfacePaintContext context, HtmlScrollFrame frame, HtmlDrawItem item, LayoutRect bounds, LayoutRect clip)
     {
+        if (item.Hidden) return;
         var rect = ToUiRect(bounds);
         var clipRect = ToUiRect(clip);
         if (rect.IsEmpty || clipRect.IsEmpty || !rect.IsFinite || !clipRect.IsFinite) return;

@@ -60,9 +60,10 @@ internal static class Program
             return 0;
         }
 
+        var catalog = SiteCatalog.AllSites;
         var sites = options.Sites is { Count: > 0 } keys
-            ? SiteCatalog.AllSites.Where(site => keys.Contains(site.Key, StringComparer.OrdinalIgnoreCase)).ToArray()
-            : SiteCatalog.Sites;
+            ? catalog.Where(site => keys.Contains(site.Key, StringComparer.OrdinalIgnoreCase)).ToArray()
+            : catalog;
         if (sites.Length == 0)
         {
             Console.Error.WriteLine("No site matched --site filters.");
@@ -240,8 +241,9 @@ internal static class Program
         if (!options.RetryOnBudget || engine == JsEngineEnum.ClearScriptV8 ||
             first.ScriptBudgetExceeded == 0 && first.ResourceBudgetFailures == 0) return first;
 
-        var retry = await RunIsolatedAsync(site, engine, options.WithEscalatedBudgets());
-        if (retry.Verdict is "TIMEOUT" or "HANG" or "CRASH" or "FAIL")
+        var retry = await RunIsolatedAsync(site, engine, options.WithEscalatedBudgets(
+            scripts: first.ScriptBudgetExceeded > 0, resources: first.ResourceBudgetFailures > 0));
+        if (RetryLostPage(first, retry))
         {
             first.BudgetAttempts = 2;
             first.InitialScriptBudgetExceeded = first.ScriptBudgetExceeded;
@@ -256,6 +258,10 @@ internal static class Program
         retry.BudgetEscalated = true;
         return retry;
     }
+
+    private static bool RetryLostPage(SiteMetrics first, SiteMetrics retry) =>
+        retry.Verdict is "TIMEOUT" or "HANG" or "CRASH" or "FAIL" ||
+        first.LayoutItems > 0 && (retry.HttpStatus >= 400 || retry.LayoutItems == 0);
 
     // Runs one site+engine in a child process so a runaway page script can be killed
     // instead of blocking (or starving the CPU of) every later measurement.
@@ -469,6 +475,15 @@ internal static class Program
         var healthyPage = new SiteMetrics { DomNodes = 100, LayoutItems = 20 };
         if (Verdict(healthyPage) != "OK")
             throw new InvalidOperationException("A healthy page with layout and no errors should remain OK.");
+        if (!RetryLostPage(healthyPage, new SiteMetrics { Verdict = "EMPTY" }) ||
+            RetryLostPage(healthyPage, new SiteMetrics { Verdict = "PARTIAL", LayoutItems = 30 }))
+            throw new InvalidOperationException("Budget retry must keep prior layout if the retry produces no page.");
+        var original = new Options();
+        var script = original.WithEscalatedBudgets(scripts: true, resources: false);
+        var resources = original.WithEscalatedBudgets(scripts: false, resources: true);
+        if (script.ScriptTimeout <= original.ScriptTimeout || script.MaximumPageResources != original.MaximumPageResources ||
+            resources.ScriptTimeout != original.ScriptTimeout || resources.MaximumPageResources <= original.MaximumPageResources)
+            throw new InvalidOperationException("A retry must only raise the exhausted type of budget.");
     }
 
     private static SiteMetrics Failure(Site site, JsEngineEnum engine, Exception error, Stopwatch stopwatch) => new()
@@ -614,16 +629,16 @@ internal sealed class Options
         return site;
     }
 
-    public Options WithEscalatedBudgets() => new()
+    public Options WithEscalatedBudgets(bool scripts, bool resources) => new()
     {
         Mode = Mode, Engine = Engine, Isolate = Isolate, Sites = Sites,
         Timeout = Timeout, SettleMilliseconds = SettleMilliseconds, Output = Output,
-        ScriptTimeout = TimeSpan.FromSeconds(Math.Min(120, ScriptTimeout.TotalSeconds * 2)),
-        PageScriptTimeout = TimeSpan.FromSeconds(Math.Min(300, PageScriptTimeout.TotalSeconds * 2)),
-        MaximumExecutionSteps = (int)Math.Min(100_000_000L, (long)MaximumExecutionSteps * 2),
-        MaximumLoopIterations = (int)Math.Min(50_000_000L, (long)MaximumLoopIterations * 2),
-        MaximumPageResources = (int)Math.Min(20_000, (long)MaximumPageResources * 2),
-        MaximumPageResourceBytes = (int)Math.Min(512L * 1024 * 1024, (long)MaximumPageResourceBytes * 2),
+        ScriptTimeout = scripts ? TimeSpan.FromSeconds(Math.Min(120, ScriptTimeout.TotalSeconds * 2)) : ScriptTimeout,
+        PageScriptTimeout = scripts ? TimeSpan.FromSeconds(Math.Min(300, PageScriptTimeout.TotalSeconds * 2)) : PageScriptTimeout,
+        MaximumExecutionSteps = scripts ? (int)Math.Min(100_000_000L, (long)MaximumExecutionSteps * 2) : MaximumExecutionSteps,
+        MaximumLoopIterations = scripts ? (int)Math.Min(50_000_000L, (long)MaximumLoopIterations * 2) : MaximumLoopIterations,
+        MaximumPageResources = resources ? (int)Math.Min(20_000, (long)MaximumPageResources * 2) : MaximumPageResources,
+        MaximumPageResourceBytes = resources ? (int)Math.Min(512L * 1024 * 1024, (long)MaximumPageResourceBytes * 2) : MaximumPageResourceBytes,
         RetryOnBudget = false
     };
 

@@ -45,6 +45,7 @@ internal static class HtmlComputedStyle
             HtmlWhiteSpace.NoWrap => "nowrap",
             HtmlWhiteSpace.Pre => "pre",
             HtmlWhiteSpace.PreWrap => "pre-wrap",
+            HtmlWhiteSpace.PreLine => "pre-line",
             _ => "normal"
         };
         values["overflow-x"] = style.OverflowX.ToString().ToLowerInvariant();

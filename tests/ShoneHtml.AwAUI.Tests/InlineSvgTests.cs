@@ -86,6 +86,11 @@ public sealed class InlineSvgTests
             """);
         Assert.Equal("FF0000FF", view.Pixel(10, 10));
         var icon = view.Page.Document.GetElementById("icon")!;
+        // Only the DOM retains the SVG node. Its onclick expando must survive a GC
+        // between the initial frame and a later user interaction.
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
         view.Page.Click(icon);
         view.Render();
         Assert.Equal("00FF00FF", view.Pixel(10, 10));

@@ -284,9 +284,16 @@ internal sealed partial class HtmlScriptHost
             Run(evt.Type, () =>
             {
                 var name = "on" + evt.Type;
-                var listener = ReadScriptProperty(target, name);
-                if (listener.Data is JsFunction handler &&
-                    _engine.Invoke(handler, evt.Current, arguments).Equals(JsValue.From(false)) && evt.Cancelable)
+                if (ReadScriptProperty(target, name).Data is not JsFunction handler) return;
+                // Only Window's onerror IDL handler uses the legacy five-argument signature.
+                // Event listeners (and ordinary/resource error events) receive the Event object.
+                if (ReferenceEquals(target, _window) && evt is DomErrorEvent error && evt.Type == "error")
+                {
+                    if (_engine.Invoke(handler, evt.Current, [JsValue.From(error.Message), JsValue.From(error.Filename),
+                            JsValue.From(error.Line), JsValue.From(error.Column), error.Error]).Equals(JsValue.From(true)) && evt.Cancelable)
+                        evt.Prevented = true;
+                }
+                else if (_engine.Invoke(handler, evt.Current, arguments).Equals(JsValue.From(false)) && evt.Cancelable)
                     evt.Prevented = true;
             }, kind: errorKind);
     }

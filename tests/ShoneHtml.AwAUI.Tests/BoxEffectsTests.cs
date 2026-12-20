@@ -46,4 +46,16 @@ public sealed class BoxEffectsTests
         Assert.Equal("FFFF00FF", view.Pixel(80, 10));
         Assert.Equal("FFFFFFFF", view.Pixel(92, 73));
     }
+
+    [Fact]
+    public void HiddenScrollBoxDoesNotPaintItsScrollbarButVisibleChildrenStillPaint()
+    {
+        using var view = new View("""
+            <div style='visibility:hidden;height:70px;width:100px;overflow-y:scroll'>
+              <div style='visibility:visible;height:140px;background:yellow'></div>
+            </div>
+            """);
+        Assert.Equal("FFFFFFFF", view.Pixel(92, 7));
+        Assert.Equal("FFFF00FF", view.Pixel(40, 10));
+    }
 }

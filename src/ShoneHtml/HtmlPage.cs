@@ -16,7 +16,7 @@ public sealed class HtmlPageOptions
     public bool EnableScripts { get; init; } = true;
     /// <summary>ShoneJs only. V8 does not count loop iterations.</summary>
     public int MaximumLoopIterations { get; init; } = 5_000_000;
-    /// <summary>ShoneJs interpreter work per script or job checkpoint. Isolated pages retain the stricter worker ceiling.</summary>
+    /// <summary>Interpreter work budget for ShoneJs and for Jaunt classic scripts and callbacks. V8 does not count steps.</summary>
     public int MaximumExecutionSteps { get; init; } = 30_000_000;
     /// <summary>Wall-clock limit for one in-process script, callback or job checkpoint, including nested calls.</summary>
     public TimeSpan ScriptTimeout { get; init; } = TimeSpan.FromSeconds(6);
