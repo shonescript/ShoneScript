@@ -55,6 +55,7 @@ internal sealed partial class HtmlV8ScriptHost : IProjectedScriptRuntime
         DefineProperties(Window, ExportObject(Window));
         _bridge.InvokeMethod("installIterators");
         _bridge.InvokeMethod("installHandlers");
+        if (Window.Prototype is { } names) _bridge.InvokeMethod("installWindowNames", ExportObject(names));
     }
     private CancellationToken _executionToken;
     private bool _disposePending;
@@ -169,7 +170,7 @@ internal sealed partial class HtmlV8ScriptHost : IProjectedScriptRuntime
                 case "has": return target.HasProperty(key);
                 case "descriptor":
                     var property = target.GetOwnProperty(key);
-                    return property is null ? Undefined.Value : _bridge.InvokeMethod("descriptor", Export(target.Get(key)),
+                    return property is null ? Undefined.Value : _bridge.InvokeMethod("descriptor", Export(property.Value ?? target.Get(key)),
                         property.Enumerable == true, property.Writable == true || property.Set?.Data is JsFunction);
                 case "keys":
                     var keys = (ScriptObject)_bridge.InvokeMethod("array");
@@ -339,6 +340,10 @@ internal static class BrowserScriptBindings
                 bytes: length => new Uint8(length),
                 isUint8: value => value instanceof Uint8,
                 window(host) { track(globalThis, host); return globalThis; },
+                installWindowNames(names) {
+                    setPrototype(names, Object.getPrototypeOf(globalThis));
+                    setPrototype(globalThis, names);
+                },
                 prototype: name => globalThis[name].prototype,
                 remember(obj, host) { track(obj, host); return new Weak(obj); },
                 failure(value) { const result = {value}; failures.add(result); return result; },
@@ -388,6 +393,9 @@ internal static class BrowserScriptBindings
                             }
                         };
                         define(Element.prototype, name, descriptor);
+                        // GlobalEventHandlers is mixed into HTMLElement. Libraries wrap
+                        // its own accessors with Object.getOwnPropertyDescriptor.
+                        define(HTMLElement.prototype, name, descriptor);
                         // Window already exposes a null onload data property. Replace it so
                         // window.onload and body.onload share the same reflected handler.
                         if (name === 'onload' || !(name in globalThis)) define(globalThis, name, descriptor);
@@ -414,6 +422,23 @@ internal static class BrowserScriptBindings
                     if (tag) define(obj, Symbol.toStringTag, {value: tag, configurable: true});
                     if (tag === 'URLSearchParams Iterator') define(obj, Symbol.iterator, {value() { return this; }, configurable: true});
                     if (!live) return obj;
+                    // Keep expandos, symbols, prototype methods and event handlers in the realm.
+                    // Only the legacy named/indexed properties come from the DOM host.
+                    if (tag === 'Document' || tag === 'HTMLFormElement' || tag === 'WindowProperties') {
+                        const {get, ownKeys, getOwnPropertyDescriptor: own} = Reflect;
+                        const descriptor = (o, k) => own(o, k) ?? (typeof k === 'string' &&
+                            !(tag === 'WindowProperties' && k in o) ? call(host, 'descriptor', k, []) : undefined);
+                        return new Proxy(obj, {
+                            get(o, k, receiver) {
+                                if (typeof k === 'symbol' || own(o, k) || (tag === 'WindowProperties' && k in o)) return get(o, k, receiver);
+                                const named = call(host, 'descriptor', k, []);
+                                return named ? named.value : get(o, k, receiver);
+                            },
+                            has: (o, k) => k in o || !!descriptor(o, k),
+                            ownKeys: o => [...new Set([...ownKeys(o), ...call(host, 'keys', '', [])])],
+                            getOwnPropertyDescriptor: descriptor
+                        });
+                    }
                     return new Proxy(obj, {
                         get: (o, k, receiver) => typeof k !== 'string' || ((tag === 'NodeList' || tag === 'HTMLCollection' || tag === 'DOMTokenList') && k in o)
                             ? Reflect.get(o, k, receiver) : call(host, 'get', k, []),

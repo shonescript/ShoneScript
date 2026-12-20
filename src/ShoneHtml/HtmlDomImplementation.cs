@@ -143,7 +143,11 @@ internal sealed partial class HtmlScriptHost
 
     private void MarkDomDirty(INode? node, string? attribute = null)
     {
-        if ((node as IDocument ?? node?.Owner) == _page.Document) _page.MarkDirty();
+        var document = node as IDocument ?? node?.Owner;
+        if (document is not null && (attribute is null || attribute.Equals("id", StringComparison.OrdinalIgnoreCase) ||
+            attribute.Equals("name", StringComparison.OrdinalIgnoreCase) || attribute.Equals("form", StringComparison.OrdinalIgnoreCase)))
+            DocumentNames.Remove(document);
+        if (document == _page.Document) _page.MarkDirty();
         if (node is IElement element)
         {
             if (HtmlPage.IsHtmlLink(element) && (attribute is null || attribute.Equals("rel", StringComparison.OrdinalIgnoreCase) ||

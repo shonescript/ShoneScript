@@ -89,7 +89,8 @@ internal static class Program
             results.Add(metrics);
             Console.WriteLine($"{metrics.Verdict} | http={metrics.HttpStatus} | dom={metrics.DomNodes} | " +
                               $"items={metrics.LayoutItems} | text={metrics.TextChars} | canvas={metrics.CanvasPainted}/{metrics.CanvasCount} | " +
-                              $"svg={metrics.SvgInline}/{metrics.SvgImageDecoded} | jsErr={metrics.ScriptErrors} " +
+                              $"inlineSvg(dom={metrics.SvgInline},boxes={metrics.SvgInlineRects},painted={metrics.SvgInlinePainted}) | " +
+                              $"svgImg(decoded={metrics.SvgImageDecoded}/{metrics.SvgImageCount}) | jsErr={metrics.ScriptErrors} " +
                               $"(nonBudget={metrics.ScriptNonBudgetErrors}, budget={metrics.ScriptBudgetExceeded}) | " +
                               $"attempts={metrics.BudgetAttempts} | resFail={metrics.ResourceFailures} " +
                               $"(budget={metrics.ResourceBudgetFailures}, imageBudget={metrics.ImageBudgetFailures}) | " +
@@ -397,20 +398,28 @@ internal static class Program
             metrics.RadiusItems = layout.Items.Count(item => item.BorderRadius > 0);
             metrics.FixedItems = layout.Items.Count(item => item.Fixed);
             metrics.ScrollRegions = layout.ScrollRegions.Count;
-            metrics.ImageItems = layout.Items.Count(item => item.ImageBounds is not null);
+            metrics.ImageItems = layout.Items.Count(item => item.Element.LocalName == "img" && item.ImageBounds is not null);
             metrics.ControlItems = layout.Items.Count(item => item.ControlBounds is not null);
-            metrics.SvgInlineRects = layout.Items.Count(item => item.Element.LocalName == "svg");
+            metrics.SvgInlineRects = layout.Items.Count(IsInlineSvgBox);
+            metrics.SvgInlinePainted = view.LayoutSurface!.LastInlineSvgPainted;
         }
 
-        var images = page.Document.QuerySelectorAll("img").ToArray();
-        metrics.ImgCount = images.Length;
-        metrics.ImgDecoded = images.Count(image => page.GetImageSnapshot(image) is not null);
-        var svgImages = images.Where(image =>
-            (image.GetAttribute("src") ?? "").Contains("svg", StringComparison.OrdinalIgnoreCase)).ToArray();
-        metrics.SvgImageCount = svgImages.Length;
-        metrics.SvgImageDecoded = svgImages.Count(image => page.GetImageSnapshot(image) is not null);
-        metrics.SvgInline = page.Document.QuerySelectorAll("svg").Length;
-        metrics.SvgInlineWithGeometry = page.Document.QuerySelectorAll("svg")
+        // GetImageSnapshot only applies to <img>. Inline vectors never enter the image decoder.
+        foreach (var image in page.Document.QuerySelectorAll("img"))
+        {
+            metrics.ImgCount++;
+            var decoded = page.GetImageSnapshot(image) is not null;
+            if (decoded) metrics.ImgDecoded++;
+            var src = (image.GetAttribute("src") ?? "").AsSpan().Trim();
+            var suffix = src.IndexOfAny('?', '#');
+            if (!src.StartsWith("data:image/svg+xml", StringComparison.OrdinalIgnoreCase) &&
+                !(suffix < 0 ? src : src[..suffix]).EndsWith(".svg", StringComparison.OrdinalIgnoreCase)) continue;
+            metrics.SvgImageCount++;
+            if (decoded) metrics.SvgImageDecoded++;
+        }
+        var inline = page.Document.QuerySelectorAll("svg");
+        metrics.SvgInline = inline.Length;
+        metrics.SvgInlineWithGeometry = inline
             .Count(svg => svg.QuerySelectorAll("path,rect,circle,polygon,polyline,line,ellipse,text,use").Length > 0);
 
         var canvases = page.Document.QuerySelectorAll("canvas").ToArray();
@@ -447,6 +456,8 @@ internal static class Program
         metrics.Verdict = Verdict(metrics);
         return metrics;
     }
+
+    private static bool IsInlineSvgBox(HtmlDrawItem item) => item.Element.LocalName == "svg" && item.ImageBounds is not null;
 
     private static string Verdict(SiteMetrics metrics)
     {
@@ -566,10 +577,10 @@ internal static class Program
                         values[index] = report?.GetAttribute($"data-p{index}") ?? "PARSE-ERROR";
 
                     var layout = view.LayoutSurface?.LastLayout;
-                    var svgRects = layout?.Items.Count(item => item.Element.LocalName == "svg") ?? 0;
+                    var svgRects = layout?.Items.Count(IsInlineSvgBox) ?? 0;
                     var summary = $"layoutItems={layout?.Items.Count ?? 0} textChars={layout?.Items.Sum(item => item.Text?.Length ?? 0) ?? 0} " +
                                   $"boxItems={layout?.Items.Count(item => item.Text is not { Length: > 0 }) ?? 0} inlineSvgBoxes={svgRects} " +
-                                  $"height={layout?.Height ?? 0:F0} scriptErrors={errors.Count}";
+                                  $"inlineSvgPainted={view.LayoutSurface?.LastInlineSvgPainted ?? 0} height={layout?.Height ?? 0:F0} scriptErrors={errors.Count}";
                     completion.TrySetResult((values, summary));
                 }
                 catch (Exception error)
@@ -868,6 +879,7 @@ internal sealed class SiteMetrics
     public int SvgInline { get; set; }
     public int SvgInlineWithGeometry { get; set; }
     public int SvgInlineRects { get; set; }
+    public int SvgInlinePainted { get; set; }
     public int SvgImageCount { get; set; }
     public int SvgImageDecoded { get; set; }
 

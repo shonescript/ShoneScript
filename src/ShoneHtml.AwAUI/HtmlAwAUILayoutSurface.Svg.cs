@@ -27,9 +27,19 @@ public sealed partial class HtmlAwAUILayoutSurface
 
     private static SvgRenderOptions SvgPaintOptions(HtmlColor color) => new() { CurrentColor = ToUiColor(color) };
 
-    private sealed record SvgCache(int Version, float Width, float Height, HtmlColor Color, string? Source, DisplayList? List);
+    private sealed record SvgCache(int Version, float Width, float Height, HtmlColor Color, string? Source, DisplayList? List)
+    {
+        // Diagnostics must not gate rendering, including new drawing operations in future backends.
+        internal bool HasDrawing { get; } = List is not null && HasSvgDrawing(List);
+    }
+
+    private int _svgLayoutVersion;
     private readonly Dictionary<IElement, SvgCache> _inlineSvg = new(ReferenceEqualityComparer.Instance);
     private int _svgSourceChars;
+
+    /// <summary>Inline SVG display lists with drawing commands submitted in the last surface paint,
+    /// including cache hits. This is not a count of decoded images or nontransparent pixels.</summary>
+    public int LastInlineSvgPainted { get; private set; }
 
     private void RemoveSvg(IElement element)
     {
@@ -50,7 +60,7 @@ public sealed partial class HtmlAwAUILayoutSurface
         }
         var element = item.Element;
         var color = item.TextStyle.Color;
-        if (!_inlineSvg.TryGetValue(element, out var cached) || cached.Version != LayoutVersion ||
+        if (!_inlineSvg.TryGetValue(element, out var cached) || cached.Version != _svgLayoutVersion ||
             cached.Width != bounds.Width || cached.Height != bounds.Height || cached.Color != color)
         {
             string? source = null;
@@ -74,14 +84,34 @@ public sealed partial class HtmlAwAUILayoutSurface
             _svgSourceChars += source?.Length ?? 0;
             while (_inlineSvg.Count >= 256 || _svgSourceChars > 4 * 1024 * 1024)
                 RemoveSvg(_inlineSvg.Keys.First());
-            _inlineSvg[element] = cached = new(LayoutVersion, bounds.Width, bounds.Height, color, source, list);
+            _inlineSvg[element] = cached = new(_svgLayoutVersion, bounds.Width, bounds.Height, color, source, list);
         }
         if (cached.List is not { } content) return;
         drawing.Translate(bounds.X, bounds.Y);
         drawing.DrawDisplayList(content);
+        if (cached.HasDrawing) LastInlineSvgPainted++;
+    }
+
+    // Empty definitions and unresolved uses can still record viewport clips and transforms.
+    private static bool HasSvgDrawing(DisplayList list)
+    {
+        var reader = list.GetReader();
+        while (reader.MoveNext())
+            if (reader.Op is DrawOp.FillPath or DrawOp.StrokePath or DrawOp.FillRect or DrawOp.StrokeRect or
+                DrawOp.FillRoundRect or DrawOp.StrokeRoundRect or DrawOp.FillEllipse or DrawOp.DrawLine or
+                DrawOp.DrawPolyline or DrawOp.DrawCurve or DrawOp.DrawGlyphRun or
+                DrawOp.DrawGlyphRunInline or DrawOp.DrawDisplayList) return true;
+        return false;
     }
 
     private string? SvgSource(IElement root, UiRect bounds, HtmlTextStyle inherited)
+    {
+        var styles = _layout.BeginStyles();
+        try { return SvgSource(root, bounds, inherited, styles); }
+        finally { styles.EndLayout(); }
+    }
+
+    private string? SvgSource(IElement root, UiRect bounds, HtmlTextStyle inherited, HtmlStyles styles)
     {
         // HTML serialization can omit the xlink namespace, contain non-XML text and include unrelated
         // HTML subtrees. Copy just the supported SVG vocabulary with XML escaping and pre-parse limits.
@@ -91,17 +121,21 @@ public sealed partial class HtmlAwAUILayoutSurface
         var chars = SvgOptions.MaxInputLength;
         var ids = new HashSet<string>(StringComparer.Ordinal);
         var references = new List<string>();
-        if (!WriteNode(root, 1)) return null;
+        var declarations = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var rootFont = HtmlTextStyle.Default.FontSize;
+        var rootStyle = default(HtmlStyle);
+        if (!WriteNode(root, 1, default)) return null;
         if (references.Count > 0)
         {
             xml.WriteStartElement("defs");
+            var lookups = 0;
             for (var i = 0; i < references.Count; i++)
             {
                 var id = references[i];
                 if (!ids.Add(id)) continue;
-                if (i >= 256) return null;
+                if (++lookups > 256) return null;
                 if (_page.Document.GetElementById(id) is { } target && target.NamespaceUri == root.NamespaceUri &&
-                    !WriteNode(target, 3)) return null;
+                    !WriteNode(target, 3, rootStyle)) return null;
             }
             xml.WriteEndElement();
         }
@@ -109,7 +143,16 @@ public sealed partial class HtmlAwAUILayoutSurface
         xml.Flush();
         return buffer.Length <= SvgOptions.MaxInputLength ? buffer.ToString() : null;
 
-        bool WriteNode(IElement element, int depth)
+        void AddPaintReference(string value)
+        {
+            var text = value.AsSpan().Trim();
+            var end = text.IndexOf(')');
+            if (end <= 4 || !text.StartsWith("url(", StringComparison.OrdinalIgnoreCase)) return;
+            var url = text[4..end].Trim().Trim("\"'");
+            if (url.Length > 1 && url[0] == '#') references.Add(url[1..].ToString());
+        }
+
+        bool WriteNode(IElement element, int depth, in HtmlStyle parent)
         {
             if (--remaining < 0 || depth > SvgOptions.MaxDepth || element.Attributes.Length > SvgOptions.MaxAttributesPerElement) return false;
             var name = element.LocalName;
@@ -137,13 +180,35 @@ public sealed partial class HtmlAwAUILayoutSurface
                 var key = attribute.Name;
                 var value = attribute.Value;
                 if ((chars -= key.Length + value.Length + 4) < 0) return false;
-                if (key is "href" or "xlink:href" || key.Contains(':') || key == "xmlns" ||
+                if (key is "href" or "xlink:href" or "style" || key.Contains(':') || key == "xmlns" ||
                     key.StartsWith("on", StringComparison.OrdinalIgnoreCase) || (depth == 1 && key is "width" or "height")) continue;
+                if (key is "fill" or "stroke" or "clip-path" or "filter" or "marker-start" or "marker-mid" or "marker-end")
+                    AddPaintReference(value);
                 xml.WriteAttributeString(key switch { "viewbox" => "viewBox", "preserveaspectratio" => "preserveAspectRatio", _ => key }, value);
             }
+
+            // The standalone SVG parser can't see document selectors or inherited CSS variables.
+            // Pass only authored vector declarations; leave unspecified paint to SVG inheritance,
+            // especially when a hidden sprite is instantiated under a differently colored <use>.
+            declarations.Clear();
+            var style = depth == 1
+                ? rootStyle = styles.ComputeInherited(element, rootFont, declarations, out rootFont)
+                : styles.Compute(element, parent, rootFont, declarations, forPaint: false);
+            var inline = element.GetAttribute("style");
+            StringBuilder? resolved = null;
+            foreach (var (property, value) in declarations)
+            {
+                if (property is not ("fill" or "fill-opacity" or "fill-rule" or "stroke" or "stroke-width" or
+                    "stroke-opacity" or "stroke-linecap" or "stroke-linejoin" or "stroke-dasharray" or "stroke-dashoffset" or
+                    "color" or "stop-color" or "stop-opacity" or "clip-path" or "clip-rule" or "marker-start" or "marker-mid" or "marker-end")) continue;
+                if ((chars -= property.Length + value.Length + 2) < 0) return false;
+                AddPaintReference(value);
+                (resolved ??= new StringBuilder(inline)).Append(';').Append(property).Append(':').Append(value);
+            }
+            if (resolved is not null || !string.IsNullOrEmpty(inline)) xml.WriteAttributeString("style", resolved?.ToString() ?? inline);
             if (name is "use" or "linearGradient" or "radialGradient")
             {
-                var href = element.GetAttribute("href") ?? element.GetAttribute("xlink:href");
+                var href = (element.GetAttribute("href") ?? element.GetAttribute("xlink:href"))?.Trim();
                 if (href is { Length: > 1 } && href[0] == '#')
                 {
                     xml.WriteAttributeString("href", href);
@@ -152,7 +217,7 @@ public sealed partial class HtmlAwAUILayoutSurface
             }
             for (var child = element.FirstChild; child is not null; child = child.NextSibling)
             {
-                if (child is IElement nested && !WriteNode(nested, depth + 1)) return false;
+                if (child is IElement nested && !WriteNode(nested, depth + 1, style)) return false;
                 if (name is "style" or "text" or "tspan" && child is IText text)
                 {
                     if ((chars -= text.Data.Length) < 0) return false;

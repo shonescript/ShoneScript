@@ -285,11 +285,14 @@ internal sealed partial class HtmlScriptHost
             {
                 if (args.Length == 0) throw TypeError("Expected a database name");
                 var request = new StandaloneEventTarget { Prototype = requestCtor.Get("prototype").Data as JsObject };
-                request.DefineOwnProperty("readyState", PropertyDescriptor.Data(JsValue.From("pending"), configurable: true));
+                // Project accessors up front: projected objects do not mirror later
+                // host-side additions or replacements of data descriptors.
+                var failure = JsValue.Null;
+                Accessor(request, "readyState", _ => JsValue.From(failure.Type == JsType.Null ? "pending" : "done"));
+                Accessor(request, "error", _ => failure);
                 PostTask("database open", () =>
                 {
-                    request.DefineOwnProperty("readyState", PropertyDescriptor.Data(JsValue.From("done"), configurable: true));
-                    request.DefineOwnProperty("error", PropertyDescriptor.Data(Error("UnknownError", "Database storage is unavailable")));
+                    failure = NewDomException("UnknownError", "Database storage is unavailable");
                     Dispatch(request, NewEvent("error", true, true));
                 });
                 return JsValue.From(request);
@@ -442,7 +445,7 @@ internal sealed partial class HtmlScriptHost
     {
         BindXmlHttpRequest();
         BindMessaging();
-        foreach (var name in new[] { "BroadcastChannel", "Worker", "SharedWorker", "EventSource", "WebSocket" })
+        foreach (var name in new[] { "Worker", "SharedWorker", "EventSource", "WebSocket" })
         {
             var prototype = new JsObject { Prototype = _eventTargetPrototype };
             Constructor(name, 0, _ => JsValue.From(new StandaloneEventTarget { Prototype = prototype }), prototype);
@@ -586,6 +589,11 @@ internal sealed partial class HtmlScriptHost
             if (name == "navigationStart") return 0;
             var index = entries.FindLastIndex(entry => entry.Type == "mark" && entry.Name == name);
             if (index >= 0) return entries[index].Start;
+            // Some pages schedule measurements before optional startup scripts run.
+            // In compatibility mode treat a missing endpoint as omitted, without
+            // inventing a mark or relaxing timestamp validation.
+            if (_options.AllowMissingPerformanceMarks ?? (_page.Address?.Scheme is "http" or "https" && IsTrustedInProcess))
+                return fallback;
             var message = $"Unknown performance mark: {(name.Length <= 100 ? name : name[..100] + "…")}";
             throw new JsException(NewDomException("SyntaxError", message), message);
         }

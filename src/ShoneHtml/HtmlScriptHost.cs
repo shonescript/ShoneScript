@@ -96,6 +96,9 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
                 Limits = new Jaunt.JsLimits
                 {
                     Timeout = options.ScriptTimeout,
+                    // Web scripts can probe recursion depth inside try/catch. Do not poison
+                    // the entire realm for that probe. Local scripts keep the hard guard.
+                    CatchableStackOverflow = page.Address?.Scheme is "http" or "https",
                     MaxPendingJobs = Renderer is null ? 1_000_000 : 1024,
                     MaxOutputBytes = Renderer?.Options.MaximumResponseBytes ?? 64L * 1024 * 1024
                 },
@@ -150,11 +153,12 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             foreach (var prototype in _htmlPrototypes.Values.Append(_imagePrototype).Append(_canvasPrototype)
                 .Concat([_htmlElementPrototype, _elementPrototype, _nodePrototype, _documentPrototype, _fragmentPrototype,
                     _shadowRootPrototype, _textPrototype, _commentPrototype, _textPrototype.Prototype!, _htmlPrototypes["video"].Prototype!,
-                    _attrPrototype, _namedNodeMapPrototype]))
+                    _attrPrototype, _namedNodeMapPrototype, _svgElement, _svgRoot, _svgShape, _svgImage]))
             {
                 if (prototype.Get("constructor").Data is JsFunction ctor && prototype.Prototype?.Get("constructor").Data is JsFunction parent && ctor != parent)
                     ctor.Prototype = parent;
             }
+            BindNamedProperties();
             _projected?.InstallBindings();
         }
         catch
@@ -221,6 +225,11 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         _writeBefore = element.NextSibling;
         try
         {
+            // An RMS loader treats inline blocks as indexed data and executes them after
+            // their dependencies. Only use our legacy fallback on pages without a loader.
+            if (scriptUrl is null && string.Equals(element.GetAttribute("type")?.Trim(), "text/rms", StringComparison.OrdinalIgnoreCase) &&
+                ReadScriptProperty(_window, "rms").Data is JsObject rms && ReadScriptProperty(rms, "js").Data is JsFunction)
+                return;
             if (_engine is HtmlShoneScriptRuntime runtime)
                 runtime.Engine.EvaluateScript(text, scriptUrl ?? _page.BaseAddress, runtime.ExecutionToken);
             else if (_engine is HtmlJauntScriptHost jaunt)
@@ -645,9 +654,11 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
 
     private NodeObject GetWrapper(INode node) => _wrappers.GetValue(node, CreateWrapper);
 
-    private NodeObject CreateWrapper(INode node) => new(node)
+    private NodeObject CreateWrapper(INode node)
     {
-        Prototype = node switch
+        NodeObject wrapper = node is IHtmlFormElement or (IDocument and not DetachedXmlDocument)
+            ? new NamedNodeObject(this, node) : new NodeObject(node);
+        wrapper.Prototype = node switch
         {
             DetachedXmlDocument => _xmlDocumentPrototype,
             IDocument => _documentPrototype,
@@ -663,8 +674,9 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             IComment => _commentPrototype,
             IAttr => _attrPrototype,
             _ => _nodePrototype
-        }
-    };
+        };
+        return wrapper;
+    }
 
     private JsValue Wrap(INode? node) => node is null ? JsValue.Null : JsValue.From(GetWrapper(node));
     private static INode Node(JsValue receiver) => (receiver.Data as NodeObject)?.Node ?? throw TypeError("Expected a DOM node");
@@ -699,7 +711,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             }
         }, arity) { Prototype = _functionPrototype });
 
-    internal sealed class NodeObject(INode node) : JsObject
+    internal class NodeObject(INode node) : JsObject
     {
         public INode Node { get; } = node;
         public override string? HostObjectTag => Node switch

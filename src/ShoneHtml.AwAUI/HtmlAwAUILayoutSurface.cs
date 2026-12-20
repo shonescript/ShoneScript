@@ -159,6 +159,7 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         _backgrounds.Clear();
         _inlineSvg.Clear();
         _svgSourceChars = 0;
+        LastInlineSvgPainted = 0;
         ClearTextCaches();
         _paintedFrame = null;
         _animationDocument = null;
@@ -210,6 +211,7 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
 
     private void PaintDocument(DrawingSurfacePaintContext context, float width, float height)
     {
+        LastInlineSvgPainted = 0;
         if (ReadViewportScroll()) ReportViewport();
         var viewportSize = ViewportController?.Invoke()?.ViewportSize ?? default;
         if (viewportSize.Width > 0) width = Math.Min(width, viewportSize.Width);
@@ -450,6 +452,8 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
             imageSize: element => GetImageSize(element),
             focusedElement: _page.FocusedElement,
             dark: true, viewportRange: _viewportRange, reducedMotion: reducedMotion, animationTime: DocumentAnimationTime());
+        // Resizing can change media-query paint without changing LayoutVersion or icon dimensions.
+        _svgLayoutVersion++;
         _frame = null;
         PublishLayoutBoxes(_result);
         TrimImageCache();

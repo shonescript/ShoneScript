@@ -120,7 +120,7 @@ internal sealed partial class HtmlScriptHost
         public IElement? NamedItem(string name) => name.Length == 0 ? null : Nodes().OfType<IElement>().FirstOrDefault(element =>
             element.Id == name || element is IHtmlElement && element.GetAttribute("name") == name);
 
-        private static bool IsIndex(string key, out uint index) =>
+        internal static bool IsIndex(string key, out uint index) =>
             uint.TryParse(key, NumberStyles.None, CultureInfo.InvariantCulture, out index) && index != uint.MaxValue &&
             (key.Length == 1 || key[0] != '0');
 

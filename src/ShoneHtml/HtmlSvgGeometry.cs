@@ -8,12 +8,13 @@ namespace ShoneHtml;
 
 internal sealed partial class HtmlScriptHost
 {
-    private readonly JsObject _svgElement = new(), _svgRoot = new(), _svgShape = new();
+    private readonly JsObject _svgElement = new(), _svgRoot = new(), _svgShape = new(), _svgImage = new();
     private const string SvgNamespace = "http://www.w3.org/2000/svg";
 
     private JsObject SvgPrototype(string tag) => tag switch
     {
         "svg" => _svgRoot,
+        "image" => _svgImage,
         "path" or "line" or "rect" or "circle" or "ellipse" or "polyline" or "polygon" => _svgShape,
         _ => _svgElement
     };
@@ -21,10 +22,11 @@ internal sealed partial class HtmlScriptHost
     private void BindSvgGeometry()
     {
         _svgElement.Prototype = _elementPrototype;
-        _svgRoot.Prototype = _svgShape.Prototype = _svgElement;
+        _svgRoot.Prototype = _svgShape.Prototype = _svgImage.Prototype = _svgElement;
         Constructor("SVGElement", 0, _ => throw TypeError("Illegal constructor"), _svgElement);
         Constructor("SVGSVGElement", 0, _ => throw TypeError("Illegal constructor"), _svgRoot);
         Constructor("SVGGeometryElement", 0, _ => throw TypeError("Illegal constructor"), _svgShape);
+        Constructor("SVGImageElement", 0, _ => throw TypeError("Illegal constructor"), _svgImage);
         Method(_svgShape, "getTotalLength", 0, (e, _) => JsValue.From(SvgMetrics(Element(e)).Length));
         Method(_svgElement, "getBBox", 0, (e, _) =>
         {

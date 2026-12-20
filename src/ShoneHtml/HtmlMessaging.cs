@@ -14,8 +14,50 @@ internal sealed partial class HtmlScriptHost
 
     private int _waitingMessages;
 
+    private sealed class BroadcastChannel(string name) : StandaloneEventTarget
+    {
+        public string Name { get; } = name;
+        public bool Closed;
+    }
+
+    // Only communicate within this realm. Never share host objects across pages or origins.
+    private void BindBroadcastChannel()
+    {
+        var prototype = new JsObject { Prototype = _eventTargetPrototype };
+        var channels = new List<BroadcastChannel>();
+        static BroadcastChannel Channel(JsValue value) => value.Data as BroadcastChannel ?? throw TypeError("Expected a BroadcastChannel");
+        Constructor("BroadcastChannel", 1, args =>
+        {
+            if (args.Length == 0) throw TypeError("Expected a channel name");
+            if (channels.Count >= 1024) throw BudgetError("Page broadcast channel limit exceeded");
+            var channel = new BroadcastChannel(args[0].ToJsString()) { Prototype = prototype };
+            channels.Add(channel);
+            return JsValue.From(channel);
+        }, prototype);
+        Accessor(prototype, "name", e => JsValue.From(Channel(e).Name));
+        Method(prototype, "close", 0, (e, _) =>
+        {
+            var channel = Channel(e);
+            channel.Closed = true;
+            channels.Remove(channel);
+            return JsValue.Undefined;
+        });
+        Method(prototype, "postMessage", 1, (e, args) =>
+        {
+            if (args.Length == 0) throw TypeError("Expected a message");
+            var sender = Channel(e);
+            if (sender.Closed) throw new JsException(NewDomException("InvalidStateError", "Channel is closed"));
+            var data = SnapshotMessage(args[0]);
+            var origin = _window.Get("origin").ToJsString();
+            foreach (var target in channels)
+                if (target != sender && target.Name == sender.Name) QueueMessage(target, data, origin);
+            return JsValue.Undefined;
+        });
+    }
+
     private void BindMessaging()
     {
+        BindBroadcastChannel();
         _window.DefineOwnProperty("onmessage", PropertyDescriptor.Data(JsValue.Null, writable: true, configurable: true));
         Global("postMessage", 1, (_, args) =>
         {
@@ -99,7 +141,8 @@ internal sealed partial class HtmlScriptHost
     private void QueueMessage(JsObject target, JsValue data, string origin = "") =>
         PostTask(target is MessagePort ? "MessagePort message" : "Window message", () =>
         {
-            if (target is MessagePort { Closed: true }) return;
+            if (target is MessagePort { Closed: true } or BroadcastChannel { Closed: true }) return;
+            if (target is BroadcastChannel) data = SnapshotMessage(data);
             var evt = NewEvent("message", false, false);
             evt.DefineOwnProperty("data", PropertyDescriptor.Data(data));
             evt.DefineOwnProperty("origin", PropertyDescriptor.Data(JsValue.From(origin)));
@@ -119,7 +162,7 @@ internal sealed partial class HtmlScriptHost
         {
             if (--remaining < 0 || depth > 64) throw BudgetError("Message size or depth limit exceeded");
             if (item.Data is not JsObject source) return item;
-            if (source is JsFunction or MessagePort or NodeObject || source == _window)
+            if (source is JsFunction or MessagePort or BroadcastChannel or NodeObject || source == _window)
                 throw new JsException(Error("DataCloneError", "Cannot clone message value"));
             if (copies.TryGetValue(source, out var copy)) return JsValue.From(copy);
             copy = source is JsArray ? NewArray() : NewObject();

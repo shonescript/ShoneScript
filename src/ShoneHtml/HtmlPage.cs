@@ -22,6 +22,9 @@ public sealed class HtmlPageOptions
     public TimeSpan ScriptTimeout { get; init; } = TimeSpan.FromSeconds(6);
     /// <summary>Cumulative in-process script time during initial loading, excluding network waits and idle time.</summary>
     public TimeSpan PageScriptTimeout { get; init; } = TimeSpan.FromSeconds(60);
+    /// <summary>Use time zero/now for unknown measure start/end marks. By default only trusted
+    /// HTTP(S) pages use this fallback; set false to require standard SyntaxError behavior.</summary>
+    public bool? AllowMissingPerformanceMarks { get; init; }
     public Action<HtmlScriptError>? OnScriptError { get; init; }
     /// <summary>Attaches bounded ShoneJs depth information to in-process guard exceptions.</summary>
     public bool CaptureShoneJsDepthDiagnostics { get; init; }
@@ -818,6 +821,7 @@ public sealed partial class HtmlPage : IDisposable
             MaximumExecutionSteps = options.MaximumExecutionSteps,
             ScriptTimeout = options.ScriptTimeout,
             PageScriptTimeout = options.PageScriptTimeout,
+            AllowMissingPerformanceMarks = options.AllowMissingPerformanceMarks,
             OnDomContentLoaded = options.OnDomContentLoaded,
             OnConsoleOutput = options.OnConsoleOutput,
             CaptureShoneJsDepthDiagnostics = options.CaptureShoneJsDepthDiagnostics,

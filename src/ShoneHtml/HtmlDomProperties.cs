@@ -164,7 +164,7 @@ internal sealed partial class HtmlScriptHost
             CheckDomText(text, "Comment");
             return Wrap(AccountNode(Document(e).CreateComment(text)));
         });
-        Accessor(_documentPrototype, "defaultView", e => Document(e) == _page.Document ? JsValue.From(_window) : JsValue.Null);
+        Accessor(_documentPrototype, "defaultView", e => DefaultView(Document(e)));
         Accessor(_documentPrototype, "activeElement", e => Wrap(Document(e) == _page.Document ? _page.FocusedElement ?? _page.Document.Body : Document(e).Body));
         Accessor(_documentPrototype, "scrollingElement", e => Wrap(Document(e).DocumentElement ?? Document(e).Body));
         BindScrollProperties(_documentPrototype, e => Document(e) == _page.Document ? _page.GetLayoutMetrics() : default,
@@ -315,7 +315,7 @@ internal sealed partial class HtmlScriptHost
             }
         });
         Accessor(_elementPrototype, "options", e => Element(e) is IHtmlSelectElement select ? LiveCollection(select, "options", () => select.Options) : JsValue.Undefined);
-        Accessor(_elementPrototype, "elements", e => Element(e) is IHtmlFormElement form ? LiveCollection(form, "elements", () => form.Elements) : JsValue.Undefined);
+        Accessor(_elementPrototype, "elements", e => Element(e) is IHtmlFormElement form ? LiveCollection(form, "elements", () => ListedControls(form)) : JsValue.Undefined);
         Method(_elementPrototype, "submit", 0, (e, args) => { if (Element(e) is IHtmlFormElement form && form.Owner == _page.Document) _ = _page.SubmitFormAsync(form, dispatch: false); return JsValue.Undefined; });
         Method(_elementPrototype, "requestSubmit", 0, (e, a) => { if (Element(e) is IHtmlFormElement form && form.Owner == _page.Document) _ = _page.SubmitFormAsync(form, Arg(a, 0).Data is NodeObject target ? target.Node as IElement : null); return JsValue.Undefined; });
         Method(_elementPrototype, "reset", 0, (e, _) =>

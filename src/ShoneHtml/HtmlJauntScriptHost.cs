@@ -133,6 +133,7 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
         _bindingsInstalled = true;
         Bridge("installIterators");
         Bridge("installHandlers");
+        if (Window.Prototype is { } names) Bridge("installWindowNames", ExportObject(names));
     }
 
     public void RunWithCancellation(Action action, CancellationToken token)
@@ -190,7 +191,7 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
                 "delete" => target.Delete(key),
                 "has" => target.HasProperty(key),
                 "keys" => current.CreateArray(target.OwnPropertyKeys().Select(Value.From).ToArray()),
-                "descriptor" => target.GetOwnProperty(key) is { } p ? Bridge("descriptor", Export(target.Get(key)),
+                "descriptor" => target.GetOwnProperty(key) is { } p ? Bridge("descriptor", Export(p.Value ?? target.Get(key)),
                     p.Enumerable == true, p.Writable == true || p.Set?.Data is JsFunction) : Value.Undefined,
                 _ => throw new InvalidOperationException("Unknown host operation.")
             };

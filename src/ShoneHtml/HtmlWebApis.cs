@@ -46,7 +46,7 @@ internal sealed partial class HtmlScriptHost
         // Each script host represents a single top-level browsing context.
         foreach (var name in new[] { "self", "top", "parent", "frames" })
             Accessor(_window, name, _ => JsValue.From(_window));
-        Accessor(_window, "length", _ => JsValue.From(0d));
+        Accessor(_window, "length", _ => JsValue.From((double)Names(_page.Document).Frames.Count));
         Accessor(_window, "frameElement", _ => JsValue.Null);
         var windowName = string.Empty;
         _window.DefineOwnProperty("name", PropertyDescriptor.Accessor(

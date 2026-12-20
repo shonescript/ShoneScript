@@ -3,6 +3,29 @@ namespace ShoneHtml.Tests;
 public sealed class HtmlSvgGeometryTests
 {
     [Theory]
+    [InlineData(JsEngineEnum.Jaunt)]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
+    public void SvgImagesHaveTheirOwnNonConstructibleInterface(JsEngineEnum engine)
+    {
+        List<HtmlScriptError> errors = [];
+        using var page = HtmlPage.Parse("""
+            <svg><image id="icon"/></svg><img id="photo">
+            <script>
+              var icon = document.getElementById('icon');
+              var other = document.createElementNS('http://www.w3.org/2000/svg', 'image');
+              var illegal = false;
+              try { new SVGImageElement(); } catch (e) { illegal = e instanceof TypeError; }
+              document.title = [icon instanceof SVGImageElement, other instanceof SVGElement,
+                  other.constructor === SVGImageElement, icon instanceof SVGGeometryElement,
+                  document.getElementById('photo') instanceof SVGImageElement, illegal].join('|');
+            </script>
+            """, new() { ScriptEngine = engine, OnScriptError = errors.Add });
+        Assert.Empty(errors);
+        Assert.Equal("true|true|true|false|false|true", page.Title);
+    }
+
+    [Theory]
     [InlineData(JsEngineEnum.ShoneJs)]
     [InlineData(JsEngineEnum.ClearScriptV8)]
     public void DetachedPathTracksChangesAndDoesNotConnectSubpaths(JsEngineEnum engine)

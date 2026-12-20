@@ -410,7 +410,7 @@ public sealed partial class HtmlLayout
         (_focused, _hovered, _active) = (focusedElement, hoveredElement, activeElement);
         _dark = dark;
         _reducedMotion = reducedMotion;
-        _styles.BeginLayout(width, viewportHeight, focusedElement, hoveredElement, activeElement, dark, viewportRange, reducedMotion, groupOpacity: true);
+        BeginStyles();
         try
         {
             _result = new Builder(_styles, Measure, imageSize, _timeline).Build(document, width, viewportHeight);
@@ -421,6 +421,14 @@ public sealed partial class HtmlLayout
             _timeline.End();
             _styles.EndLayout();
         }
+    }
+
+    // A replaced SVG has no descendant layout boxes, but its vector snapshot still needs
+    // the same document cascade, media queries and interaction state. Pair with EndLayout.
+    internal HtmlStyles BeginStyles()
+    {
+        _styles.BeginLayout(_width, _height, _focused, _hovered, _active, _dark, _viewportRange, _reducedMotion, groupOpacity: true);
+        return _styles;
     }
 
     public void Clear()
