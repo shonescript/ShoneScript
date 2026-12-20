@@ -16,6 +16,55 @@ internal sealed partial class HtmlScriptHost
     private StandaloneEventTarget NewEventTarget() => new() { Prototype = _eventTargetPrototype };
     private JsArray NewArray() => new() { Prototype = _engine.Prototype("Array") };
 
+    private static bool EqualNodes(INode left, INode right)
+    {
+        // Compare descendants in tree order without recursing on the CLR stack.
+        var root = left;
+        while (true)
+        {
+            Interpreter.ChargeNativeWork(1);
+            if (left.NodeType != right.NodeType || left.NodeValue != right.NodeValue) return false;
+            if (left is IElement a && right is IElement b)
+            {
+                if (a.NamespaceUri != b.NamespaceUri || a.LocalName != b.LocalName || a.Prefix != b.Prefix ||
+                    a.Attributes.Length != b.Attributes.Length) return false;
+                foreach (var attr in a.Attributes)
+                {
+                    Interpreter.ChargeNativeWork(1);
+                    if (b.GetAttribute(attr.NamespaceUri, attr.LocalName) != attr.Value) return false;
+                }
+            }
+            else if (left is IAttr x && right is IAttr y)
+            {
+                if (x.NamespaceUri != y.NamespaceUri || x.LocalName != y.LocalName || x.Value != y.Value) return false;
+            }
+            else if (left is IDocumentType d && right is IDocumentType e)
+            {
+                if (d.Name != e.Name || d.PublicIdentifier != e.PublicIdentifier || d.SystemIdentifier != e.SystemIdentifier) return false;
+            }
+            else if (left.NodeName != right.NodeName) return false;
+
+            if (left.FirstChild is { } child)
+            {
+                if (right.FirstChild is not { } other) return false;
+                left = child;
+                right = other;
+                continue;
+            }
+            if (right.FirstChild is not null) return false;
+            while (left != root && left.NextSibling is null)
+            {
+                if (right.NextSibling is not null) return false;
+                left = left.Parent!;
+                right = right.Parent!;
+            }
+            if (left == root) return true;
+            if (right.NextSibling is not { } next) return false;
+            left = left.NextSibling!;
+            right = next;
+        }
+    }
+
     private void BindDomProperties()
     {
         Accessor(_nodePrototype, "nodeType", e => JsValue.From((double)Node(e).NodeType));
@@ -37,6 +86,14 @@ internal sealed partial class HtmlScriptHost
         Method(_nodePrototype, "compareDocumentPosition", 1, (e, a) =>
             JsValue.From((double)Node(e).CompareDocumentPosition(Node(Arg(a, 0)))));
         Method(_nodePrototype, "isSameNode", 1, (e, a) => JsValue.From(ReferenceEquals(Node(e), (Arg(a, 0).Data as NodeObject)?.Node)));
+        Method(_nodePrototype, "isEqualNode", 1, (e, a) =>
+        {
+            var node = Node(e);
+            if (a.Length == 0) throw TypeError("Expected a node or null");
+            if (AbstractOperations.IsNullish(a[0])) return JsValue.From(false);
+            var other = Node(a[0]);
+            return JsValue.From(ReferenceEquals(node, other) || EqualNodes(node, other));
+        });
         Method(_nodePrototype, "getRootNode", 0, (e, a) => Wrap(TreeRoot(Node(e),
             Arg(a, 0).Data is JsObject options && options.Get("composed").ToBoolean())));
         Accessor(_nodePrototype, "firstChild", e => Wrap(Node(e).FirstChild));

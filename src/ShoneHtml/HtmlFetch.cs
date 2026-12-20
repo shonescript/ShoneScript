@@ -9,6 +9,7 @@ namespace ShoneHtml;
 internal sealed partial class HtmlScriptHost
 {
     private JsObject _headersPrototype = null!, _requestPrototype = null!, _responsePrototype = null!, _signalPrototype = null!;
+    private JsSymbol? _headersIteratorSymbol;
     private int _fetches;
     // Never use ambient OS/browser credentials. Explicit XHR jars are page-local and origin-partitioned.
     private readonly Dictionary<string, CookieContainer> _xhrCookies = new(StringComparer.Ordinal);
@@ -36,6 +37,13 @@ internal sealed partial class HtmlScriptHost
             foreach (var (name, value) in AsHeaders(e).Fields.OrderBy(entry => entry.Key, StringComparer.Ordinal).ToArray()) fn.Call(Arg(a, 1), [JsValue.From(value), JsValue.From(name), e]);
             return JsValue.Undefined;
         });
+        foreach (var kind in new[] { "keys", "values", "entries" })
+            Method(_headersPrototype, kind, 0, (e, _) => CreateHeadersIterator(AsHeaders(e), kind));
+        if (_projected is null)
+        {
+            _headersIteratorSymbol = (JsSymbol)((JsObject)_engine.GetGlobal("Symbol").Data!).Get("iterator").Data!;
+            _headersPrototype.DefineOwnProperty(_headersIteratorSymbol, _headersPrototype.GetOwnProperty("entries")!);
+        }
         Constructor("Headers", 0, a => JsValue.From(CreateHeaders(Arg(a, 0))), _headersPrototype);
 
         BindAbort();
@@ -339,6 +347,42 @@ internal sealed partial class HtmlScriptHost
             Credentials = ReadText("credentials", existing?.Credentials ?? "omit"),
             Prototype = _requestPrototype
         };
+    }
+
+    private JsValue CreateHeadersIterator(HeadersObject source, string kind)
+    {
+        var entries = source.Fields.OrderBy(entry => entry.Key, StringComparer.Ordinal).ToArray();
+        var iterator = new HeadersIterator { Prototype = _engine.Prototype("Object") };
+        int index = 0;
+        Method(iterator, "next", 0, (_, _) =>
+        {
+            var result = NewObject();
+            bool done = index >= entries.Length;
+            var value = JsValue.Undefined;
+            if (!done)
+            {
+                var (name, headerValue) = entries[index++];
+                if (kind == "entries")
+                {
+                    var pair = NewArray();
+                    pair.Add(JsValue.From(name));
+                    pair.Add(JsValue.From(headerValue));
+                    value = JsValue.From(pair);
+                }
+                else value = JsValue.From(kind == "keys" ? name : headerValue);
+            }
+            result.Set("value", value);
+            result.Set("done", JsValue.From(done));
+            return JsValue.From(result);
+        });
+        if (_headersIteratorSymbol is not null)
+            iterator.DefineOwnProperty(_headersIteratorSymbol, PropertyDescriptor.Data(HostFunction((self, _) => self, 0)));
+        return JsValue.From(iterator);
+    }
+
+    private sealed class HeadersIterator : JsObject
+    {
+        public override string HostObjectTag => "Headers Iterator";
     }
 
     private HeadersObject CreateHeaders(JsValue input)

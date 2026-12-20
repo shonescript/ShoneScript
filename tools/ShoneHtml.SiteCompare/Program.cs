@@ -244,13 +244,16 @@ internal static class Program
 
         var retry = await RunIsolatedAsync(site, engine, options.WithEscalatedBudgets(
             scripts: first.ScriptBudgetExceeded > 0, resources: first.ResourceBudgetFailures > 0));
+        retry.InitialTextChars = first.TextChars;
+        retry.InitialLayoutItems = first.LayoutItems;
+        retry.InitialVerdict = first.Verdict;
         if (RetryLostPage(first, retry))
         {
             first.BudgetAttempts = 2;
             first.InitialScriptBudgetExceeded = first.ScriptBudgetExceeded;
             first.InitialResourceBudgetFailures = first.ResourceBudgetFailures;
             first.BudgetEscalated = true;
-            first.RetryStatus = $"{retry.Verdict}: {retry.Status}";
+            first.RetryStatus = $"{retry.Verdict}: {retry.Status} (items={retry.LayoutItems}, text={retry.TextChars})";
             return first;
         }
         retry.BudgetAttempts = 2;
@@ -262,7 +265,8 @@ internal static class Program
 
     private static bool RetryLostPage(SiteMetrics first, SiteMetrics retry) =>
         retry.Verdict is "TIMEOUT" or "HANG" or "CRASH" or "FAIL" ||
-        first.LayoutItems > 0 && (retry.HttpStatus >= 400 || retry.LayoutItems == 0);
+        first.LayoutItems > 0 && (retry.HttpStatus >= 400 || retry.LayoutItems == 0 ||
+            retry.Verdict == "RESTRICTED" && first.Verdict != "RESTRICTED");
 
     // Runs one site+engine in a child process so a runaway page script can be killed
     // instead of blocking (or starving the CPU of) every later measurement.
@@ -462,6 +466,14 @@ internal static class Program
     private static string Verdict(SiteMetrics metrics)
     {
         if (metrics.HttpStatus is >= 400) return "HTTP" + metrics.HttpStatus;
+        // A successful HTTP navigation to a verification page is not a successful render
+        // of the requested site. Require both redirect evidence and a matching title.
+        if (Uri.TryCreate(metrics.FinalAddress, UriKind.Absolute, out var final) &&
+            Uri.TryCreate(metrics.Url, UriKind.Absolute, out var requested) &&
+            (final.Host != requested.Host || final.AbsolutePath != requested.AbsolutePath) &&
+            (metrics.Title == "安全限制" && final.AbsolutePath.EndsWith("/error", StringComparison.OrdinalIgnoreCase) ||
+             metrics.Title.EndsWith("验证", StringComparison.Ordinal) && final.Host.StartsWith("verify.", StringComparison.OrdinalIgnoreCase)))
+            return "RESTRICTED";
         if (metrics.DomNodes < 20) return "EMPTY";
         if (metrics.ScriptErrors > 0 && metrics.LayoutItems == 0) return "BROKEN";
         if (metrics.LayoutItems == 0) return "NOLAYOUT";
@@ -489,6 +501,13 @@ internal static class Program
         if (!RetryLostPage(healthyPage, new SiteMetrics { Verdict = "EMPTY" }) ||
             RetryLostPage(healthyPage, new SiteMetrics { Verdict = "PARTIAL", LayoutItems = 30 }))
             throw new InvalidOperationException("Budget retry must keep prior layout if the retry produces no page.");
+        var restricted = new SiteMetrics { Url = "https://example.org/", FinalAddress = "https://example.org/login/error",
+            Title = "安全限制", DomNodes = 49, LayoutItems = 18, TextChars = 28 };
+        restricted.Verdict = Verdict(restricted);
+        if (restricted.Verdict != "RESTRICTED" || !RetryLostPage(healthyPage, restricted))
+            throw new InvalidOperationException("A redirected restriction page must not replace an existing page or count as OK.");
+        restricted.FinalAddress = "https://example.org/home";
+        if (Verdict(restricted) != "OK") throw new InvalidOperationException("Ordinary redirects should retain the layout verdict.");
         var original = new Options();
         var script = original.WithEscalatedBudgets(scripts: true, resources: false);
         var resources = original.WithEscalatedBudgets(scripts: false, resources: true);
@@ -834,6 +853,9 @@ internal sealed class SiteMetrics
     public int ScriptBudgetExceeded { get; set; }
     public int ScriptNonBudgetErrors { get; set; }
     public int BudgetAttempts { get; set; } = 1;
+    public string? InitialVerdict { get; set; }
+    public int? InitialTextChars { get; set; }
+    public int? InitialLayoutItems { get; set; }
     public int InitialScriptBudgetExceeded { get; set; }
     public int InitialResourceBudgetFailures { get; set; }
     public bool BudgetEscalated { get; set; }

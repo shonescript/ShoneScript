@@ -403,6 +403,7 @@ internal static class BrowserScriptBindings
                 },
                 installIterators() {
                     define(URLSearchParams.prototype, Symbol.iterator, {value: URLSearchParams.prototype.entries, writable: true, configurable: true});
+                    define(Headers.prototype, Symbol.iterator, {value: Headers.prototype.entries, writable: true, configurable: true});
                     for (const proto of [NodeList.prototype, HTMLCollection.prototype, DOMTokenList.prototype])
                         define(proto, Symbol.iterator, {value: Array.prototype.values, writable: true, configurable: true});
                     for (const name of ['entries', 'keys', 'values'])
@@ -420,7 +421,7 @@ internal static class BrowserScriptBindings
                 object(host, prototype, live, tag) {
                     const obj = create(prototype ?? Object.prototype);
                     if (tag) define(obj, Symbol.toStringTag, {value: tag, configurable: true});
-                    if (tag === 'URLSearchParams Iterator') define(obj, Symbol.iterator, {value() { return this; }, configurable: true});
+                    if (tag === 'URLSearchParams Iterator' || tag === 'Headers Iterator') define(obj, Symbol.iterator, {value() { return this; }, configurable: true});
                     if (!live) return obj;
                     // Keep expandos, symbols, prototype methods and event handlers in the realm.
                     // Only the legacy named/indexed properties come from the DOM host.
