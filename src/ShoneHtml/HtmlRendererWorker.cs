@@ -51,6 +51,7 @@ internal static class HtmlRendererWorker
                         MaximumDocumentDepth = Math.Clamp(config.MaximumDocumentDepth, 1, 96),
                         ScriptOptions = new()
                         {
+                            PrefersReducedMotion = config.PrefersReducedMotion,
                             MaximumLoopIterations = Math.Clamp(config.MaximumLoopIterations, 0, 1_000_000),
                             OnScriptError = e => error = e.Source[..Math.Min(e.Source.Length, 512)]
                         }

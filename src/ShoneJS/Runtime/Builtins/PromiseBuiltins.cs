@@ -6,18 +6,23 @@ using System.Text;
 
 namespace ShoneJs.Runtime.Builtins;
 
-internal sealed class PromiseBuiltins(JsObject objectPrototype, JsObject arrayPrototype, Action<JsException> attachErrorPrototype, Action consumeStep)
+internal sealed class PromiseBuiltins(JsObject objectPrototype, JsObject arrayPrototype, Action<JsException> attachErrorPrototype,
+    Action consumeStep, bool captureDepthDiagnostics)
 {
     private readonly Queue<Action> _jobs = new();
+    private readonly Queue<JsJobDiagnostic>? _jobDiagnostics = captureDepthDiagnostics ? new() : null;
+    private long _nextJobSequence;
+    internal JsJobDiagnostic? CurrentJob { get; private set; }
     private readonly JsObject _prototype = new() { Prototype = objectPrototype };
     private JsFunction _constructor = null!;
     private bool _draining;
     public int MaximumPendingJobs { get; set; } = 100_000;
 
-    internal void Enqueue(Action callback)
+    internal void Enqueue(Action callback, JsJobKind kind)
     {
         if (_jobs.Count >= MaximumPendingJobs) throw new InvalidOperationException("Microtask queue limit exceeded");
         _jobs.Enqueue(callback);
+        _jobDiagnostics?.Enqueue(new(kind, ++_nextJobSequence));
     }
 
     internal JsValue Create(out Action<JsValue> resolve, out Action<JsValue> reject, bool assimilateThenables = true)
@@ -131,18 +136,22 @@ internal sealed class PromiseBuiltins(JsObject objectPrototype, JsObject arrayPr
         {
             while (_jobs.Count != 0)
             {
+                CurrentJob = _jobDiagnostics?.Peek();
                 consumeIteration();
+                _jobDiagnostics?.Dequeue();
                 _jobs.Dequeue()();
             }
         }
-        catch (OperationCanceledException)
+        catch (Exception error) when (error is OperationCanceledException || JsDepthDiagnostic.IsDepthGuardFailure(error) ||
+            error is InvalidOperationException { Message: "Execution limit exceeded" or "Execution step limit exceeded" })
         {
-            // Cancellation may land after a runaway job requeues itself but before
-            // the next dequeue. Do not resume that cancelled turn in the next script.
+            // A job may have queued more work before it was interrupted. Never
+            // replay the failed job or carry this checkpoint's residual work into the next turn.
             _jobs.Clear();
+            _jobDiagnostics?.Clear();
             throw;
         }
-        finally { _draining = false; }
+        finally { CurrentJob = null; _draining = false; }
     }
 
     private JsValue ConstructPromise(JsValue[] args)
@@ -207,7 +216,7 @@ internal sealed class PromiseBuiltins(JsObject objectPrototype, JsObject arrayPr
             var (resolve, reject) = CreateResolvingFunctions(promise);
             try { then.Call(value, [JsValue.From(resolve), JsValue.From(reject)]); }
             catch (JsException error) { reject.Call(JsValue.Undefined, [ErrorValue(error)]); }
-        });
+        }, JsJobKind.PromiseThenable);
     }
 
     private void Settle(PromiseObject promise, State state, JsValue value)
@@ -243,7 +252,7 @@ internal sealed class PromiseBuiltins(JsObject objectPrototype, JsObject arrayPr
             return;
         }
         capability.Resolve.Call(JsValue.Undefined, [result]);
-    });
+    }, state == State.Fulfilled ? JsJobKind.PromiseFulfillReaction : JsJobKind.PromiseRejectReaction);
 
     private JsValue Then(JsValue receiver, JsValue[] args)
     {

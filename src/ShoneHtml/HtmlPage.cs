@@ -23,6 +23,8 @@ public sealed class HtmlPageOptions
     /// <summary>Cumulative in-process script time during initial loading, excluding network waits and idle time.</summary>
     public TimeSpan PageScriptTimeout { get; init; } = TimeSpan.FromSeconds(60);
     public Action<HtmlScriptError>? OnScriptError { get; init; }
+    /// <summary>Attaches bounded ShoneJs depth information to in-process guard exceptions.</summary>
+    public bool CaptureShoneJsDepthDiagnostics { get; init; }
     /// <summary>Receives the level (log, info, warn, error) and message from in-process page scripts.</summary>
     public Action<string, string>? OnConsoleOutput { get; init; }
     /// <summary>Called just before DOMContentLoaded is dispatched in the in-process document.</summary>
@@ -44,6 +46,8 @@ public sealed class HtmlPageOptions
     public Func<IElement, IReadOnlyDictionary<string, string>?>? GetComputedStyle { get; init; }
     /// <summary>Optional host frame scheduler. The callback receives one frame callback to invoke.</summary>
     public Action<Action>? ScheduleFrame { get; init; }
+    /// <summary>Initial reduced-motion preference for CSS and scripts.</summary>
+    public bool PrefersReducedMotion { get; init; }
 }
 
 /// <summary>Optional CSS viewport limits with retractable host UI shown/hidden. Omitted axes use the current viewport.</summary>
@@ -72,6 +76,16 @@ public readonly record struct HtmlDomRect(double X, double Y, double Width, doub
 public sealed record HtmlScriptError(string Source, Exception Exception)
 {
     public bool IsBudgetExceeded { get; init; }
+    public HtmlScriptErrorKind Kind { get; init; }
+}
+
+/// <summary>Distinguishes a microtask checkpoint from a message listener.</summary>
+public enum HtmlScriptErrorKind
+{
+    Other,
+    PromiseCheckpoint,
+    WindowMessageListener,
+    MessagePortListener
 }
 
 /// <summary>The category of a failed page resource request or decode.</summary>
@@ -126,10 +140,36 @@ public sealed partial class HtmlPage : IDisposable
         Context = context ?? browser?.Context ?? SynchronizationContext.Current;
         _publicScope = publicScope;
         _pageOptions = pageOptions;
+        _prefersReducedMotion = pageOptions?.PrefersReducedMotion ?? false;
         RendererContext = rendererContext;
     }
 
     public string Title => Document.Title ?? "";
+    private bool _prefersReducedMotion;
+
+    /// <summary>The host's reduced-motion preference, used by CSS and new matchMedia queries.</summary>
+    public bool PrefersReducedMotion
+    {
+        get => Browser?.PrefersReducedMotion ?? _prefersReducedMotion;
+        set
+        {
+            if (Browser is { } browser)
+            {
+                browser.PrefersReducedMotion = value;
+                return;
+            }
+            if (_prefersReducedMotion == value) return;
+            _prefersReducedMotion = value;
+            MotionPreferenceChanged();
+        }
+    }
+
+    internal void MotionPreferenceChanged()
+    {
+        MarkDirty();
+        PublishChanges();
+    }
+
     /// <summary>The page requested an unavailable WebGL context. The host can offer a system browser fallback.</summary>
     public bool WebGlRequested { get; internal set; }
     public Uri? Address { get; internal set; }
@@ -315,7 +355,7 @@ public sealed partial class HtmlPage : IDisposable
     private static double FiniteNonNegative(double value) => double.IsFinite(value) ? Math.Max(0, value) : 0;
     private static bool IsFinite(HtmlDomRect rect) => double.IsFinite(rect.X) && double.IsFinite(rect.Y) &&
         double.IsFinite(rect.Width) && double.IsFinite(rect.Height) && rect.Width >= 0 && rect.Height >= 0;
-    /// <summary>Failures discovered while loading the document's initial stylesheet and image resources. Read on the page owner thread, like <see cref="Document"/>.</summary>
+    /// <summary>Failures discovered while loading the document's stylesheet and initial image resources. Read on the page owner thread, like <see cref="Document"/>.</summary>
     public IReadOnlyList<HtmlResourceFailure> ResourceFailures => _resourceFailures;
     internal string ResourceStatus { get; private set; } = "";
     internal IElement? FocusedElement { get; private set; }
@@ -506,12 +546,13 @@ public sealed partial class HtmlPage : IDisposable
     {
         var diagnostics = new List<HtmlResourceFailure>();
         // Elements without src/href do not declare a resource. Explicit empty references are diagnosed below.
-        var assets = Document.QuerySelectorAll("link[href], img[src]").Where(element => element.LocalName == "img" ||
-            (element.GetAttribute("rel") ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
-                .Contains("stylesheet", StringComparer.OrdinalIgnoreCase) && !element.HasAttribute("disabled"));
+        var assets = Document.QuerySelectorAll("link[href], img[src]").Where(element => element.LocalName == "img" || IsStylesheetLink(element));
         var baseAddress = BaseAddress;
         var candidates = assets.Take(options.MaximumPageResources).Select(IdentifyAsset).ToArray();
         _pageResourceCount = candidates.Length;
+        foreach (var asset in candidates)
+            if (asset.Key.Kind == HtmlPublicRequestKind.Style)
+                _styleLinks.Add(asset.Element, new StyleLink(asset.Address?.AbsoluteUri ?? asset.Element.GetAttribute("href")!.Trim()));
         var groups = candidates.GroupBy(asset => asset.Key).ToArray();
         var seen = groups.Select(group => group.Key).ToHashSet();
         var remainingBudgetDetails = Math.Max(1, options.MaximumPageResources);
@@ -563,11 +604,7 @@ public sealed partial class HtmlPage : IDisposable
                     token.ThrowIfCancellationRequested();
                     if (kind == HtmlPublicRequestKind.Image)
                         return (Resource: await LoadImageResourceAsync(reference, options.MaximumResponseBytes, token), Error: (Exception?)null);
-                    if (RendererContext is { } renderer)
-                        return (Resource: await renderer.LoadAsync(new(kind, reference!, "GET", null, null), token), Error: (Exception?)null);
-                    if (_publicScope is { } scope)
-                        return (Resource: await scope.LoadAsync(new Uri(reference!), token, kind), Error: (Exception?)null);
-                    return (Resource: await Browser!.Resources.LoadAsync(new Uri(reference!), token), Error: (Exception?)null);
+                    return await DownloadStylesheetAsync(reference!, token);
                 }
                 catch (Exception exception) when (exception is HttpRequestException or IOException)
                 {
@@ -580,6 +617,17 @@ public sealed partial class HtmlPage : IDisposable
                 var item = group[index];
                 var sample = item.First();
                 var (result, error) = requests[index];
+                if (item.Key.Kind == HtmlPublicRequestKind.Style)
+                {
+                    var sheet = ReadStylesheet(item.Key.Reference!, result, error, options);
+                    if (sheet.Failure is { } failure) diagnostics.Add(failure);
+                    else
+                    {
+                        _styleDownloads.Add(item.Key.Reference!, Task.FromResult(sheet));
+                        foreach (var asset in item) _styles[asset.Element] = sheet.Css!;
+                    }
+                    continue;
+                }
                 if (result is null)
                 {
                     diagnostics.Add(DescribeAssetLoadFailure(sample.Address, sample.KindName, item.Key.Reference!, error));
@@ -599,39 +647,26 @@ public sealed partial class HtmlPage : IDisposable
                 }
 
                 var mediaType = result.ContentType?.Split(';', 2)[0].Trim();
-                if (sample.Key.Kind == HtmlPublicRequestKind.Image)
+                if (mediaType is not null && !mediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase) ||
+                    mediaType is null && (_publicScope is not null || RendererContext is not null))
                 {
-                    if (mediaType is not null && !mediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase) ||
-                        mediaType is null && (_publicScope is not null || RendererContext is not null))
-                    {
-                        diagnostics.Add(new(sample.Address, sample.KindName, HtmlResourceFailureCategory.ContentType,
-                            $"Expected image content type, received '{mediaType ?? "none"}'."));
-                        continue;
-                    }
-                    var image = DecodePageImage(result, token, out var exceededPixelBudget);
-                    if (image is not null)
-                    {
-                        RememberImage(sample.Key.Reference!, image);
-                        foreach (var asset in item)
-                            ImageState(asset.Element).Load(result.Bytes, image, sample.Key.Reference!);
-                    }
-                    else if (exceededPixelBudget)
-                        diagnostics.Add(new(sample.Address, sample.KindName, HtmlResourceFailureCategory.Budget,
-                            "Page image pixel limit was exceeded."));
-                    else
-                        diagnostics.Add(new(sample.Address, sample.KindName, HtmlResourceFailureCategory.Decode,
-                            "Image data could not be decoded."));
-                }
-                else if (mediaType is null && _publicScope is null && RendererContext is null ||
-                    string.Equals(mediaType, "text/css", StringComparison.OrdinalIgnoreCase))
-                {
-                    var css = result.DecodeText();
-                    foreach (var asset in item)
-                        _styles[asset.Element] = css;
-                }
-                else
                     diagnostics.Add(new(sample.Address, sample.KindName, HtmlResourceFailureCategory.ContentType,
-                        $"Expected text/css content type, received '{mediaType ?? "none"}'."));
+                        $"Expected image content type, received '{mediaType ?? "none"}'."));
+                    continue;
+                }
+                var image = DecodePageImage(result, token, out var exceededPixelBudget);
+                if (image is not null)
+                {
+                    RememberImage(sample.Key.Reference!, image);
+                    foreach (var asset in item)
+                        ImageState(asset.Element).Load(result.Bytes, image, sample.Key.Reference!);
+                }
+                else if (exceededPixelBudget)
+                    diagnostics.Add(new(sample.Address, sample.KindName, HtmlResourceFailureCategory.Budget,
+                        "Page image pixel limit was exceeded."));
+                else
+                    diagnostics.Add(new(sample.Address, sample.KindName, HtmlResourceFailureCategory.Decode,
+                        "Image data could not be decoded."));
             }
         }
         token.ThrowIfCancellationRequested();
@@ -666,11 +701,17 @@ public sealed partial class HtmlPage : IDisposable
         return true;
     }
 
+    private readonly object _resourceByteGate = new();
+
     internal bool CountResourceBytes(int bytes, int limit)
     {
-        if (_pageResourceBytes + bytes > limit) return false;
-        _pageResourceBytes += bytes;
-        return true;
+        // Style transfers are charged when received even if their last consumer was removed.
+        lock (_resourceByteGate)
+        {
+            if (_pageResourceBytes + bytes > limit) return false;
+            _pageResourceBytes += bytes;
+            return true;
+        }
     }
 
     internal HtmlRendererPixels? DecodePageImage(HtmlResource resource, CancellationToken token)
@@ -776,6 +817,7 @@ public sealed partial class HtmlPage : IDisposable
             PageScriptTimeout = options.PageScriptTimeout,
             OnDomContentLoaded = options.OnDomContentLoaded,
             OnConsoleOutput = options.OnConsoleOutput,
+            CaptureShoneJsDepthDiagnostics = options.CaptureShoneJsDepthDiagnostics,
             OnScriptError = error =>
             {
                 Browser?.ReportScriptError(this, error);

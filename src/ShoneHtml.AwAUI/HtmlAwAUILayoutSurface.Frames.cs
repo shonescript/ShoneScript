@@ -59,6 +59,7 @@ public sealed partial class HtmlAwAUILayoutSurface
                 ScriptOptions = new HtmlPageOptions
                 {
                     ScriptEngine = parent.ScriptEngine,
+                    PrefersReducedMotion = owner.Page.PrefersReducedMotion,
                     MaximumLoopIterations = parent.Options.ScriptOptions.MaximumLoopIterations,
                     MaximumExecutionSteps = parent.Options.ScriptOptions.MaximumExecutionSteps,
                     OnScriptError = parent.Options.ScriptOptions.OnScriptError
@@ -71,6 +72,8 @@ public sealed partial class HtmlAwAUILayoutSurface
         }
 
         public void Start() => _ = _browser.NavigateAsync(Address.AbsoluteUri);
+
+        public void UpdateMotionPreference(bool value) => _browser.PrefersReducedMotion = value;
 
         private void OnNavigation()
         {

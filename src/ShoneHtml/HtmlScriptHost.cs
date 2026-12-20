@@ -20,7 +20,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     private readonly HtmlPage _page;
     private HtmlRendererDocument? Renderer => _page.RendererContext;
     private HtmlBrowserOptions? BrowserOptions => Renderer?.Options ?? _page.Browser?.Options;
-    private string? _rendererFailure;
+    private RendererBudgetException? _rendererFailure;
     private readonly IHtmlScriptRuntime _engine;
     private HtmlV8ScriptHost? _v8 => _engine as HtmlV8ScriptHost;
     private IProjectedScriptRuntime? _projected => _engine as IProjectedScriptRuntime;
@@ -28,7 +28,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     private readonly HtmlTaskQueue _tasks;
     private int _dispatchDepth;
     private int _trustedUserActivationDepth;
-    private bool _checkpointFailed;
+    private bool _checkpointFailed, _checkpointActive, _insideJobDrain;
     private readonly Action<HtmlScriptError>? _report;
     private readonly HtmlPageOptions _options;
     // A second realm owns its bindings and jobs, but not a second page budget.
@@ -41,7 +41,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     private sealed class LoadBudget(TimeSpan remaining)
     {
         public TimeSpan Remaining = remaining;
-        public bool Exceeded;
+        public Exception? Failure;
         public int Count, NextIndex;
     }
     private readonly ConditionalWeakTable<INode, NodeObject> _wrappers = new();
@@ -65,6 +65,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         var engineOptions = new JsEngineOptions
         {
             EnableStructuredClone = true,
+            CaptureDepthDiagnostics = Renderer is null && options.CaptureShoneJsDepthDiagnostics,
             MaximumLoopIterations = options.MaximumLoopIterations,
             MaximumExecutionSteps = options.MaximumExecutionSteps,
             CancellationToken = page.Lifetime
@@ -193,7 +194,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             _dedicatedJs.RunInlineScript(element, text, index);
             return;
         }
-        _checkpointFailed = false;
+        BeginIndependentCheckpoint();
         if (tag is "script" or "js") Run(source, () => ExecuteClassic(element, source, text));
         else Run(source, () =>
         {
@@ -288,7 +289,8 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     // Stable host hook: one explicit pump is one task-queue turn.
     public void PumpFrame() => PumpTasks();
 
-    private bool PostTask(string source, Action action) => PostLoadingTask(source, () => Run(source, action));
+    private bool PostTask(string source, Action action, HtmlScriptErrorKind kind = HtmlScriptErrorKind.Other) =>
+        PostLoadingTask(source, () => Run(source, action, kind: kind));
 
     // Parser continuations must finish even when the script they invoke times out.
     private bool PostLoadingTask(string source, Action action)
@@ -298,26 +300,28 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         return false;
     }
 
-    private void TerminateRenderer(string reason)
+    private void TerminateRenderer(string reason, Exception? cause = null)
     {
-        if (Renderer is not { } renderer || Interlocked.CompareExchange(ref _rendererFailure, reason, null) is not null) return;
-        _loadCompletion?.TrySetException(new RendererBudgetException(reason));
+        if (Renderer is not { } renderer || Volatile.Read(ref _rendererFailure) is not null) return;
+        var failure = new RendererBudgetException(reason, cause);
+        if (Interlocked.CompareExchange(ref _rendererFailure, failure, null) is not null) return;
+        _loadCompletion?.TrySetException(failure);
         renderer.Abort();
     }
 
     private void ThrowIfRendererFailed()
     {
-        if (Volatile.Read(ref _rendererFailure) is { } reason) throw new RendererBudgetException(reason);
+        if (Volatile.Read(ref _rendererFailure) is { } failure) throw new RendererBudgetException(failure.Message, failure.InnerException);
     }
 
-    private sealed class RendererBudgetException(string reason) : IOException(reason);
+    private sealed class RendererBudgetException(string reason, Exception? cause = null) : IOException(reason, cause);
 
     private void RunTask(string source, Action action)
     {
         if (_page.Lifetime.IsCancellationRequested) return;
         try
         {
-            _checkpointFailed = false;
+            BeginIndependentCheckpoint();
             Run(source, action, guard: false);
             DrainJobs(source);
             _page.PublishChanges();
@@ -423,7 +427,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             ResetCanvasDimension(element, name);
             if (element is IHtmlImageElement image && name.Equals("src", StringComparison.OrdinalIgnoreCase))
                 UpdateImageSource(image);
-            MarkDomDirty(element);
+            MarkDomDirty(element, name);
             return JsValue.Undefined;
         });
         Method(_elementPrototype, "removeAttribute", 1, (receiver, args) =>
@@ -439,7 +443,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
                 if (element is IHtmlImageElement image && name.Equals("src", StringComparison.OrdinalIgnoreCase))
                     UpdateImageSource(image);
             }
-            MarkDomDirty(element);
+            MarkDomDirty(element, name);
             return JsValue.Undefined;
         });
         Method(_elementPrototype, "remove", 0, (receiver, _) =>
@@ -461,7 +465,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             var text = value.ToJsString();
             if (Renderer is not null) CheckDomText(text, "Attribute value");
             Element(receiver).SetAttribute(attribute, text);
-            MarkDomDirty(Element(receiver));
+            MarkDomDirty(Element(receiver), attribute);
         });
 
     private void BindDocument()
@@ -494,60 +498,94 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             JsValue.From(NewEvent("", bubbles: false, cancelable: false)));
     }
 
+    private void BeginIndependentCheckpoint()
+    {
+        if (_checkpointActive || _activeScript.CanBeCanceled || _dispatchDepth != 0) return;
+        _checkpointFailed = false;
+        _asyncModuleFallback?.BeginIndependentCheckpoint();
+    }
+
     private void DrainJobs(string source)
     {
         ThrowIfRendererFailed();
-        if (_checkpointFailed || _budget.Exceeded) return;
-        var success = false;
-        Run($"{source} Promise jobs", () => { _engine.DrainJobs(); _projected?.DrainJobs(); success = true; });
-        if (_asyncModuleFallback is { } asyncModuleHost)
-            asyncModuleHost.DrainJobs(source);
-        if (success)
+        if (_checkpointFailed || _checkpointActive || _budget.Failure is not null || _page.Lifetime.IsCancellationRequested) return;
+        _checkpointActive = true;
+        try
+        {
+            Exception? error;
+            _insideJobDrain = true;
+            try
+            {
+                error = Run($"{source} Promise jobs", () => { _engine.DrainJobs(); _projected?.DrainJobs(); },
+                    kind: HtmlScriptErrorKind.PromiseCheckpoint);
+            }
+            finally { _insideJobDrain = false; }
+            if (_page.Lifetime.IsCancellationRequested) return;
+            _checkpointFailed = error is not null;
+            if (error is not null)
+            {
+                // ShoneJs has already discarded the residual jobs from this failed checkpoint.
+                // Do not immediately re-enter it from a loading continuation in the same turn.
+                if (!JsDepthDiagnostic.IsDepthGuardFailure(error)) FailScriptLoading($"Promise checkpoint failed during {source}.", error);
+                return;
+            }
+            _asyncModuleFallback?.DrainJobs(source);
             FlushMutationObservers(source);
-        _checkpointFailed = !success;
-        if (Renderer is { } renderer && !_page.Lifetime.IsCancellationRequested)
-            Measure(_page.Document, renderer.Options.MaximumDocumentDepth, renderer.Options.MaximumDocumentNodes, includeRoot: true);
-        if (!success && !_page.Lifetime.IsCancellationRequested && _loadCompletion is { Task.IsCompleted: false } completion)
-            completion.TrySetException(new InvalidOperationException($"Promise checkpoint failed during {source}."));
+            if (Renderer is { } renderer && !_page.Lifetime.IsCancellationRequested)
+                Measure(_page.Document, renderer.Options.MaximumDocumentDepth, renderer.Options.MaximumDocumentNodes, includeRoot: true);
+        }
+        finally { _checkpointActive = false; }
     }
 
-    private void Run(string source, Action action, bool guard = true)
+    private Exception? Run(string source, Action action, bool guard = true, HtmlScriptErrorKind kind = HtmlScriptErrorKind.Other)
     {
         ThrowIfRendererFailed();
         try
         {
-            if (_page.Lifetime.IsCancellationRequested) return;
-            if (guard && _engine is HtmlJauntScriptHost { IsFaulted: true }) return;
+            if (_page.Lifetime.IsCancellationRequested) return null;
+            if (guard && _budget.Failure is { } failure) return failure;
             if (!guard || Renderer is not null || _activeScript.CanBeCanceled) action();
-            else if (!_budget.Exceeded) RunWithDeadline(action);
-        }
-        catch (TimeoutException error)
-        {
-            _report?.Invoke(new HtmlScriptError(source, error) { IsBudgetExceeded = true });
+            else RunWithDeadline(action);
         }
         catch (OperationCanceledException) when (_page.Lifetime.IsCancellationRequested)
         {
+            return null;
         }
         catch (InvalidOperationException error) when (Renderer is not null && IsEngineBudgetError(error))
         {
-            throw BudgetError(error.Message);
+            TerminateRenderer(error.Message, error);
+            throw new RendererBudgetException(error.Message, error);
         }
         catch (Microsoft.ClearScript.ScriptInterruptedException) when (_page.Lifetime.IsCancellationRequested)
         {
+            return null;
         }
-        catch (Exception error) when (error is JsException or JsSyntaxException or InvalidOperationException or Microsoft.ClearScript.ScriptEngineException
-            or Jaunt.JsCompileException or Jaunt.JsException or Jaunt.JsLimitExceededException)
+        catch (Exception error) when ((error is TimeoutException or JsException or JsSyntaxException or InvalidOperationException or
+            Microsoft.ClearScript.ScriptEngineException or Jaunt.JsCompileException or Jaunt.JsException or Jaunt.JsLimitExceededException) &&
+            (!_insideJobDrain || kind == HtmlScriptErrorKind.PromiseCheckpoint || !JsDepthDiagnostic.IsDepthGuardFailure(error)))
         {
-            // Unsupported APIs in one third-party bundle are isolated to that task;
-            // later scripts, timers, and DOM updates continue through the page pump.
+            // A host microtask or a listener nested inside a checkpoint cannot consume
+            // its depth failure; the owning checkpoint must report it and stop draining.
             _report?.Invoke(new HtmlScriptError(source, error)
             {
-                IsBudgetExceeded = error is Jaunt.JsLimitExceededException or Jaunt.JsCompileException { Code: "CompileTimeout" } ||
+                Kind = kind,
+                IsBudgetExceeded = error is TimeoutException or Jaunt.JsLimitExceededException or Jaunt.JsCompileException { Code: "CompileTimeout" } ||
                     error is JsException { IsBudgetExceeded: true } ||
                     error is InvalidOperationException failure && IsEngineBudgetError(failure)
             });
+            if (_budget.Failure is { } terminal) FailScriptLoading($"Script loading stopped during {source}.", terminal);
+            return error;
         }
         ThrowIfRendererFailed();
+        return null;
+    }
+
+    private void FailScriptLoading(string message, Exception cause)
+    {
+        var completion = (_primary ?? this)._loadCompletion;
+        if (_page.Lifetime.IsCancellationRequested || completion is not { Task.IsCompleted: false }) return;
+        _budget.Failure ??= cause;
+        completion.TrySetException(new InvalidOperationException(message, cause));
     }
 
     private void RunWithDeadline(Action action)
@@ -556,10 +594,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         var pageLimit = loading && _budget.Remaining <= _options.ScriptTimeout;
         var limit = pageLimit ? _budget.Remaining : _options.ScriptTimeout;
         if (limit <= TimeSpan.Zero)
-        {
-            _budget.Exceeded = true;
-            throw new TimeoutException("Page script time budget exceeded.");
-        }
+            throw (_budget.Failure = new TimeoutException("Page script time budget exceeded."));
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_page.Lifetime);
         _activeScript = deadline.Token;
         var start = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -572,15 +607,18 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         catch (Exception error) when (!_page.Lifetime.IsCancellationRequested && (deadline.IsCancellationRequested ||
             error is Jaunt.JsLimitExceededException { Kind: Jaunt.JsLimitKind.Timeout } or Jaunt.JsCompileException { Code: "CompileTimeout" }))
         {
-            _budget.Exceeded = pageLimit;
-            throw new TimeoutException(pageLimit ? "Page script time budget exceeded." : "Script execution time budget exceeded.", error);
+            var timeout = new TimeoutException(pageLimit ? "Page script time budget exceeded." : "Script execution time budget exceeded.", error);
+            if (pageLimit || _engine is HtmlJauntScriptHost { IsFaulted: true }) _budget.Failure = timeout;
+            throw timeout;
+        }
+        catch (Exception error) when (_engine is HtmlJauntScriptHost { IsFaulted: true })
+        {
+            _budget.Failure ??= error;
+            throw;
         }
         finally
         {
             _activeScript = default;
-            // Jaunt permanently faults the realm on VM termination. Finish parser continuations,
-            // but never send further scripts, event handlers or checkpoints into a faulted VM.
-            if (_engine is HtmlJauntScriptHost { IsFaulted: true }) _budget.Exceeded = true;
             if (loading)
             {
                 _budget.Remaining -= System.Diagnostics.Stopwatch.GetElapsedTime(start);

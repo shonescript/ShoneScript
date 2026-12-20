@@ -31,7 +31,8 @@ internal sealed class HtmlRendererSession : IDisposable
     }
 
     internal static async Task<(HtmlRendererSession Session, HtmlRendererResult Initial)> OpenAsync(HtmlPublicNetwork.Scope scope,
-        HtmlResource resource, long document, HtmlBrowserOptions options, CancellationToken operation, CancellationToken lifetime)
+        HtmlResource resource, long document, HtmlBrowserOptions options, CancellationToken operation, CancellationToken lifetime,
+        bool prefersReducedMotion = false)
     {
         if (!HtmlWindowsSandbox.IsSupported || !File.Exists(WorkerExecutable)) throw new IOException("Isolated renderer unavailable.");
         using var startup = CancellationTokenSource.CreateLinkedTokenSource(operation, lifetime);
@@ -53,7 +54,7 @@ internal sealed class HtmlRendererSession : IDisposable
             using (deadline.Token.Register(session.Dispose))
             {
                 var config = new HtmlRendererOpen(HtmlRendererResource.From(resource), options.ScriptOptions.MaximumLoopIterations,
-                    options.MaximumDocumentNodes, options.MaximumDocumentDepth);
+                    options.MaximumDocumentNodes, options.MaximumDocumentDepth, prefersReducedMotion);
                 await session._wire.WriteAsync(HtmlRendererMessage.Open, document, 1, config, HtmlRendererJson.Default.HtmlRendererOpen, deadline.Token).ConfigureAwait(false);
                 var first = await session.ReceiveAsync(deadline.Token).ConfigureAwait(false);
                 if (first.Snapshot is null) throw new InvalidDataException("Missing renderer display data.");

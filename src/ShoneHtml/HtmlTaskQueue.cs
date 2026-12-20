@@ -11,6 +11,7 @@ internal sealed class HtmlTaskQueue(SynchronizationContext? context, Cancellatio
     private bool _disposed;
     private bool _overflow;
     private bool _pumping;
+    private Action? _recovery;
 
     public bool Post(string source, Action work)
     {
@@ -27,6 +28,21 @@ internal sealed class HtmlTaskQueue(SynchronizationContext? context, Cancellatio
         }
         if (notify) context!.Post(static queue => ((HtmlTaskQueue)queue!).Pump(), this);
         return accepted;
+    }
+
+    // Single coalescing slot for bookkeeping that must settle after a rejected post.
+    // This is not an alternative queue for application callbacks.
+    public void PostRecovery(Action work)
+    {
+        bool notify;
+        lock (_ready)
+        {
+            if (_disposed || lifetime.IsCancellationRequested) return;
+            _recovery = work;
+            notify = context is not null && !_scheduled;
+            if (notify) _scheduled = true;
+        }
+        if (notify) context!.Post(static queue => ((HtmlTaskQueue)queue!).Pump(), this);
     }
 
     public void Pump()
@@ -49,6 +65,11 @@ internal sealed class HtmlTaskQueue(SynchronizationContext? context, Cancellatio
                         _overflow = false;
                         item = ("task queue", static () => throw new InvalidOperationException("Page task queue limit exceeded."));
                     }
+                    else if (_recovery is { } recovery)
+                    {
+                        _recovery = null;
+                        item = ("task queue recovery", recovery);
+                    }
                     else if (!_ready.TryDequeue(out item)) break;
                 }
                 run(item.Source, item.Work);
@@ -58,7 +79,7 @@ internal sealed class HtmlTaskQueue(SynchronizationContext? context, Cancellatio
         {
             _pumping = false;
             lock (_ready)
-                _scheduled = context is not null && !_disposed && !lifetime.IsCancellationRequested && (_ready.Count > 0 || _overflow);
+                _scheduled = context is not null && !_disposed && !lifetime.IsCancellationRequested && (_ready.Count > 0 || _overflow || _recovery is not null);
             if (_scheduled) context!.Post(static queue => ((HtmlTaskQueue)queue!).Pump(), this);
         }
     }
@@ -69,6 +90,7 @@ internal sealed class HtmlTaskQueue(SynchronizationContext? context, Cancellatio
         {
             _disposed = true;
             _ready.Clear();
+            _recovery = null;
         }
     }
 }

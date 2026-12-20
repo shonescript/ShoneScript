@@ -79,6 +79,84 @@ public sealed class HtmlWriteAndMessagingTests
     [Theory]
     [InlineData(JsEngineEnum.ShoneJs)]
     [InlineData(JsEngineEnum.ClearScriptV8)]
+    public Task FiniteFiberStyleTraversalCompletesInMessagePortListener(JsEngineEnum engine) => Task.Run(() =>
+    {
+        var errors = new List<HtmlScriptError>();
+        using var page = HtmlPage.Parse("""
+            <script>
+            const channel = new MessageChannel();
+            const root = { child: null, sibling: null, tag: 0, flags: 1 };
+            let tail = root;
+            for (let i = 0; i < 70; i++) {
+                tail.child = { child: null, sibling: { child: null, sibling: null, tag: 5, flags: 0 }, tag: i % 2, flags: 1 };
+                tail = tail.child;
+            }
+            let count = 0;
+            function visitChildren(node, state) {
+                if (node.flags & 1) for (node = node.child; node !== null;)
+                    visit(node, state), node = node.sibling;
+            }
+            function visit(node, state) {
+                var saved = state;
+                switch (node.tag) {
+                    case 1: visitChildren(node, state), count++; break;
+                    case 5: count++; break;
+                    default: visitChildren(node, state), count++;
+                    case 6:
+                        // Scope preparation also inspects the unexecuted arms of the switch.
+                        if (saved) for (let i = 0; i < 1; i++) { if (i) { if (i > 1) { var unused; } } }
+                }
+            }
+            channel.port1.onmessage = function runCommit() {
+                visit(root, null);
+                document.title = String(count);
+            };
+            channel.port2.postMessage(null);
+            </script>
+            """, new() { ScriptEngine = engine, CaptureShoneJsDepthDiagnostics = true, OnScriptError = errors.Add });
+        page.PumpTasks();
+        Assert.True(errors.Count == 0, string.Join("; ", errors.Select(error => error.Exception.Message)));
+        Assert.Equal("141", page.Title);
+    });
+
+    [Fact]
+    public Task DepthFailuresIdentifyWindowAndPortListenersAndDoNotPoisonLaterMessages() => Task.Run(() =>
+    {
+        var errors = new List<HtmlScriptError>();
+        using var page = HtmlPage.Parse("""
+            <title>start;</title><script>
+            function descend() { return descend(); }
+            const channel = new MessageChannel();
+            window.addEventListener('message', function windowListener(e) {
+                if (e.data === 'fail') { document.title += 'window;'; descend(); }
+                Promise.resolve().then(() => { document.title += 'next window;'; });
+            });
+            channel.port1.onmessage = function portListener(e) {
+                if (e.data === 'fail') { document.title += 'port;'; descend(); }
+                Promise.resolve().then(() => { document.title += 'next port;'; });
+                Promise.resolve().then(() => { document.title += 'FIFO;'; });
+            };
+            window.postMessage('fail', '*');
+            channel.port2.postMessage('fail');
+            window.postMessage('next', '*');
+            channel.port2.postMessage('next');
+            </script>
+            """, new() { ScriptEngine = JsEngineEnum.ShoneJs, CaptureShoneJsDepthDiagnostics = true, OnScriptError = errors.Add });
+        page.PumpTasks();
+        Assert.Equal("start;window;port;next window;next port;FIFO;", page.Title);
+        Assert.Collection(errors,
+            error => Assert.Equal(HtmlScriptErrorKind.WindowMessageListener, error.Kind),
+            error => Assert.Equal(HtmlScriptErrorKind.MessagePortListener, error.Kind));
+        Assert.All(errors, error =>
+        {
+            Assert.True(error.IsBudgetExceeded);
+            Assert.Null(Assert.IsType<ShoneJs.JsDepthDiagnostic>(ShoneJs.JsDepthDiagnostic.FromException(error.Exception)).Job);
+        });
+    });
+
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
     public void WritesInsertAtTheParserCursorAndExecuteNestedClassicScripts(JsEngineEnum engine)
     {
         var errors = new List<HtmlScriptError>();

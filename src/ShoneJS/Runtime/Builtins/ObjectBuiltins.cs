@@ -243,7 +243,7 @@ public static class ObjectBuiltins
         {
             // Forwarding to another native call/apply can recurse without running script code.
             if (!System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack())
-                throw new InvalidOperationException("Execution nesting limit exceeded");
+                throw Interpreter.NativeForwardingDepthError();
             Interpreter.ChargeNativeWork();
             return receiver.Data is JsFunction { IsCallable: true } function
                 ? function : throw JsException.TypeError("Function receiver is not callable");
@@ -452,7 +452,7 @@ public static class ObjectBuiltins
         return descriptor;
     }
 
-    private static JsValue SetIntegrityLevel(JsValue value, bool freeze)
+    internal static JsValue SetIntegrityLevel(JsValue value, bool freeze)
     {
         if (value.Data is not JsObject obj)
             return value;

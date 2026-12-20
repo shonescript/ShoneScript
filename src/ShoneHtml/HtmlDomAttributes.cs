@@ -86,7 +86,7 @@ internal sealed partial class HtmlScriptHost
             var existing = element.Attributes.FirstOrDefault(item => item.Name.Equals(attr.Name, StringComparison.OrdinalIgnoreCase))
                 ?? throw new JsException(Error("NotFoundError", "Attribute is not owned by this element"));
             element.RemoveAttribute(existing.Name);
-            MarkDomDirty(element);
+            MarkDomDirty(element, existing.Name);
             return value;
         });
     }
@@ -122,7 +122,7 @@ internal sealed partial class HtmlScriptHost
             if (element is IHtmlImageElement image && name.Equals("src", StringComparison.OrdinalIgnoreCase)) UpdateImageSource(image);
         }
         else element.SetAttribute(namespaceUri, name, value);
-        MarkDomDirty(element);
+        MarkDomDirty(element, name);
     }
 
     private sealed class NamedNodeMap(HtmlScriptHost host, IElement element) : JsObject, ILiveScriptObject
@@ -159,7 +159,7 @@ internal sealed partial class HtmlScriptHost
         {
             var existing = Find(name, namespaceUri, namespaceAware) ?? throw new JsException(Error("NotFoundError", "Attribute not found"));
             element.RemoveAttribute(existing.Name);
-            host.MarkDomDirty(element);
+            host.MarkDomDirty(element, existing.Name);
             return host.Wrap(existing);
         }
 

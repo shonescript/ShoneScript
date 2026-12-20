@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="ShoneHtml.AwAUI" />
+    <InternalsVisibleTo Include="ShoneHtml.Tests" />
     <ProjectReference Include="../ShoneHtml/ShoneHtml.csproj" />
     <PackageReference Include="AngleSharp" Version="1.11.1" />
   </ItemGroup>

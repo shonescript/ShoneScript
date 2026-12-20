@@ -202,12 +202,12 @@ internal sealed partial class HtmlScriptHost
 
     private void Global(string name, int arity, Func<JsValue, JsValue[], JsValue> call) => _engine.SetGlobal(name, HostFunction(call, arity));
 
-    private void Constructor(string name, int arity, Func<JsValue[], JsValue> create, JsObject? prototype = null, bool callable = false)
+    private void Constructor(string name, int arity, Func<JsValue[], JsValue> create, JsObject? prototype = null, bool callable = false,
+        Func<JsValue[], JsFunction, JsValue>? constructWithTarget = null)
     {
-        var function = new JsFunction((_, args) => callable ? create(args) : throw TypeError($"Use new {name}()"), arity, create)
-        {
-            Prototype = _functionPrototype
-        };
+        JsValue Call(JsValue _, JsValue[] args) => callable ? create(args) : throw TypeError($"Use new {name}()");
+        var function = constructWithTarget is null ? new JsFunction(Call, arity, create) : new JsFunction(Call, arity, constructWithTarget);
+        function.Prototype = _functionPrototype;
         function.DefineOwnProperty("name", PropertyDescriptor.Data(JsValue.From(name), configurable: true));
         if (prototype is not null)
         {

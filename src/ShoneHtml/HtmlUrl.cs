@@ -55,7 +55,7 @@ internal sealed partial class HtmlScriptHost
             Accessor(prototype, part, e => JsValue.From(UrlPart(AsUrl(e).Address, part)), part == "origin" ? null : (e, v) =>
             {
                 var url = AsUrl(e);
-                if (ChangeUrl(url.Address, part, v.ToJsString()) is { } address) url.SetAddress(address);
+                if (ChangeUrl(url.Address, part, UrlArgumentString(v)) is { } address) url.SetAddress(address);
                 else if (part == "href") throw TypeError("Invalid URL");
             });
         Accessor(prototype, "searchParams", e => JsValue.From(AsUrl(e).Params));
@@ -111,13 +111,28 @@ internal sealed partial class HtmlScriptHost
         return JsValue.From(iterator);
     }
 
-    private static Uri? ParseUrl(JsValue[] args)
+    private Uri? ParseUrl(JsValue[] args)
     {
-        var input = args[0].ToJsString();
-        if (Arg(args, 1).Type == JsType.Undefined)
+        var input = UrlArgumentString(args[0]);
+        var baseValue = Arg(args, 1);
+        if (baseValue.Type == JsType.Undefined)
             return Uri.TryCreate(input, UriKind.Absolute, out var absolute) ? absolute : null;
-        return Uri.TryCreate(args[1].ToJsString(), UriKind.Absolute, out var baseAddress) &&
+        return Uri.TryCreate(UrlArgumentString(baseValue), UriKind.Absolute, out var baseAddress) &&
             Uri.TryCreate(baseAddress, input, out var resolved) ? resolved : null;
+    }
+
+    private string UrlArgumentString(JsValue value)
+    {
+        // URL and Location have stringifiers. The raw JsValue formatter does not
+        // invoke them, so e.g. new URL("", window.location) would parse [object Object].
+        if (value.Data is not JsObject obj) return value.ToJsString();
+        foreach (var name in new[] { "toString", "valueOf" })
+            if (obj.Get(name, value).Data is JsFunction method)
+            {
+                var primitive = _engine.Invoke(method, value, []);
+                if (primitive.Data is not JsObject) return primitive.ToJsString();
+            }
+        throw TypeError("Cannot convert object to primitive value");
     }
 
     private UrlParams CreateParams(JsValue input)

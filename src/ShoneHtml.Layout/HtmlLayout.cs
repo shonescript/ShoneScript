@@ -18,7 +18,7 @@ public readonly record struct HtmlDrawItem(Rect Bounds, IElement Element, Color?
     internal int RootStackLevel { get; init; }
     internal HtmlSticky? Sticky { get; init; }
     internal PaintGeometry? Geometry { get; init; }
-    internal CssFade? Fade { get; init; }
+    internal HtmlPaintGroup? EffectGroup { get; init; }
     internal string? ObjectFit { get; init; }
     internal double ControlRowHeight { get; init; }
     public string? MarkerType { get; init; }
@@ -65,11 +65,8 @@ public readonly record struct HtmlDrawItem(Rect Bounds, IElement Element, Color?
     {
         if (!placed.Contains(point)) return false;
         if (Geometry is not { Matrix: var m, Box: var box }) return true;
-        var det = m.Determinant;
-        if (det == 0) return false;
-        var x = point.X - (placed.X - Bounds.X) - m.E;
-        var y = point.Y - (placed.Y - Bounds.Y) - m.F;
-        return box.Contains(new((m.D * x - m.C * y) / det, (m.A * y - m.B * x) / det));
+        var position = point.Offset(Bounds.X - placed.X, Bounds.Y - placed.Y);
+        return HtmlScrollFrame.InversePoint(position, m, out var local) && box.Contains(local);
     }
 
     internal static Rect Project(Rect box, in CssTransform m)
@@ -98,6 +95,9 @@ public sealed class HtmlScrollRegion(int index, IElement element, Rect port, Htm
     public bool Fixed { get; } = fixedPosition;
     internal HtmlSticky? Sticky { get; init; }
     internal bool MovesWithSticky { get; init; }
+    internal bool MovesWithMotion { get; init; }
+    internal HtmlMotion? Motion { get; init; }
+    internal Rect LayoutPort { get; init; }
     public Rect? VerticalCull { get; } = parent?.VerticalCull ?? (y == HtmlOverflow.Visible ? null : port);
     public double MaxX { get; private set; }
     public double MaxY { get; private set; }
@@ -123,6 +123,8 @@ public sealed partial class HtmlScrollFrame
     private readonly RegionFrame[] _regions;
     private readonly Point _offset;
     private readonly Rect _viewport;
+    private readonly Point[] _scrollOffsets;
+    private static readonly Rect UnboundedClip = new(-1e15, -1e15, 2e15, 2e15);
 
     public HtmlScrollFrame(HtmlLayoutResult layout, Rect viewport, Point offset, Func<IElement, Point>? elementOffset = null)
         : this(layout, viewport, offset, elementOffset, viewport) { }
@@ -134,19 +136,31 @@ public sealed partial class HtmlScrollFrame
         _viewport = viewport;
         _offset = offset;
         _regions = new RegionFrame[layout.ScrollRegions.Count];
-        foreach (var region in layout.ScrollRegions)
+        _scrollOffsets = new Point[layout.ScrollRegions.Count];
+        if (elementOffset is not null)
+            foreach (var region in layout.ScrollRegions) _scrollOffsets[region.Index] = region.Clamp(elementOffset(region.Element));
+        _animationTime = layout.TimelineTime;
+        UpdateRegions();
+    }
+
+    private void UpdateRegions()
+    {
+        foreach (var region in _layout.ScrollRegions)
         {
             var (translation, parentClip) = ContentSpace(region.Parent, region.Fixed);
             if (region.Sticky is { } sticky) translation = Stick(sticky, translation, region.Parent);
-            var port = region.Port.Offset(translation.X, translation.Y);
+            var port = (region.Motion is { } motion ? HtmlDrawItem.Project(region.LayoutPort, SampleTransform(motion)) : region.Port)
+                .Offset(translation.X, translation.Y);
             var inner = port with
             {
                 Width = Math.Max(0, port.Width - (region.BarY ? HtmlScrollRegion.BarSize : 0)),
                 Height = Math.Max(0, port.Height - (region.BarX ? HtmlScrollRegion.BarSize : 0))
             };
             var clip = Intersect(parentClip, inner, region.X != HtmlOverflow.Visible, region.Y != HtmlOverflow.Visible);
-            var scroll = region.Clamp(elementOffset?.Invoke(region.Element) ?? default);
-            _regions[region.Index] = new(port, inner, parentClip, clip, new(translation.X - scroll.X, translation.Y - scroll.Y));
+            var parentScrollClip = region.Parent is { } parent ? _regions[parent.Index].ScrollClip : UnboundedClip;
+            var scrollClip = Intersect(parentScrollClip, inner, region.X != HtmlOverflow.Visible, region.Y != HtmlOverflow.Visible);
+            var scroll = _scrollOffsets[region.Index];
+            _regions[region.Index] = new(port, inner, parentClip, clip, scrollClip, new(translation.X - scroll.X, translation.Y - scroll.Y));
         }
     }
 
@@ -168,8 +182,10 @@ public sealed partial class HtmlScrollFrame
         foreach (var source in _layout.GetVisibleItems(_offset.Y, _offset.Y + _viewport.Height, _offset.Y))
         {
             var item = Sample(source);
+            var reach = ObserveEffects(item.EffectGroup);
             var (bounds, clip) = Place(item, item.PaintBounds);
-            if (!Intersect(bounds, clip).IsEmpty) yield return item;
+            if (reach > 0) clip = PaintClip(item, reach);
+            if (!Intersect(bounds, clip).IsEmpty && !Intersect(Expand(bounds, reach), _viewport).IsEmpty) yield return item;
         }
     }
 
@@ -180,7 +196,7 @@ public sealed partial class HtmlScrollFrame
     {
         item = Sample(item);
         var (bounds, clip) = Place(item);
-        return !clip.IsEmpty && clip.Contains(point) && item.Contains(bounds, point);
+        return !clip.IsEmpty && clip.Contains(point) && item.Contains(bounds, point) && WithinEffectClips(item.EffectGroup, point);
     }
 
     public static Rect Intersect(Rect a, Rect b, bool x = true, bool y = true)
@@ -196,7 +212,7 @@ public sealed partial class HtmlScrollFrame
         parent is { } region ? (_regions[region.Index].Translation, _regions[region.Index].Clip) :
         (fixedPosition ? default : new(-_offset.X, -_offset.Y), _viewport);
 
-    private readonly record struct RegionFrame(Rect Port, Rect Inner, Rect ParentClip, Rect Clip, Point Translation);
+    private readonly record struct RegionFrame(Rect Port, Rect Inner, Rect ParentClip, Rect Clip, Rect ScrollClip, Point Translation);
 }
 
 public sealed class HtmlLayoutResult
@@ -215,6 +231,8 @@ public sealed class HtmlLayoutResult
         ViewportX = viewportX;
         ViewportY = viewportY;
         _items = items;
+        HasPaintGroups = Array.Exists(items, static item => item.EffectGroup is not null);
+        HasMovingScrollRegions = Array.Exists(scrollRegions, static region => region.Motion is not null);
         ScrollRegions = scrollRegions;
         RegionsByElement = scrollRegions.ToDictionary(region => region.Element, region => region, (IEqualityComparer<IElement>)ReferenceEqualityComparer.Instance);
         _flowCount = Array.FindIndex(items, static item => item.Fixed);
@@ -245,11 +263,15 @@ public sealed class HtmlLayoutResult
     public IReadOnlyDictionary<IElement, HtmlScrollRegion> RegionsByElement { get; }
 
     internal Size ViewportSize { get; init; }
+    internal bool HasPaintGroups { get; }
+    internal bool HasMovingScrollRegions { get; }
+    internal HtmlAnimationTimeline? Timeline { get; init; }
+    internal TimeSpan TimelineTime { get; init; }
 
     private static Rect CullBounds(HtmlDrawItem item)
     {
         // A sticky subtree can outlive its normal-flow batch, including nested clips.
-        if (item.ScrollParent?.MovesWithSticky != true)
+        if (item.ScrollParent is not { MovesWithSticky: true } and not { MovesWithMotion: true } && item.EffectGroup?.HasBlur != true)
         {
             if (item.ScrollParent?.VerticalCull is { } clip) return clip;
             if (item.Geometry?.Motion is null && item.Sticky is null) return item.PaintBounds;
@@ -306,7 +328,7 @@ public sealed class HtmlLayoutResult
     internal HtmlDrawItem? HitTestFrame(Point point, double offsetY, HtmlScrollFrame frame)
     {
         for (var i = _items.Length - 1; i >= _flowCount; i--)
-            if (frame.Contains(_items[i], point)) return _items[i];
+            if (frame.Contains(_items[i], point)) return frame.Sample(_items[i]);
         return Hit(1, point.Y + offsetY, point, frame);
     }
 
@@ -321,7 +343,7 @@ public sealed class HtmlLayoutResult
         for (var i = end - 1; i >= start; i--)
         {
             var item = _items[i];
-            if (frame.Contains(item, point)) return item;
+            if (frame.Contains(item, point)) return frame.Sample(item);
         }
         return null;
     }
@@ -348,13 +370,14 @@ public sealed partial class HtmlLayout
     private Func<IElement, string?>? _externalStyleSheet;
     private Func<IElement, Size?>? _imageSize;
     private IElement? _focused, _hovered, _active;
-    private bool _dark;
+    private bool _dark, _reducedMotion;
+    private HtmlAnimationTimeline _timeline = new();
     private HtmlLayoutResult? _result;
 
     public HtmlLayoutResult Get(IDocument document, long version, double width, Func<string, HtmlTextStyle, Size> measure,
         double viewportHeight = 0, Func<IElement, string?>? externalStyleSheet = null, Func<IElement, Size?>? imageSize = null,
         IElement? focusedElement = null, IElement? hoveredElement = null, IElement? activeElement = null, bool dark = true,
-        HtmlViewportRange viewportRange = default)
+        HtmlViewportRange viewportRange = default, bool reducedMotion = false, TimeSpan? animationTime = null)
     {
         ArgumentNullException.ThrowIfNull(document);
         ArgumentNullException.ThrowIfNull(measure);
@@ -362,13 +385,16 @@ public sealed partial class HtmlLayout
         viewportHeight = Nonnegative(viewportHeight);
         if (_result is not null && ReferenceEquals(_document, document) && _version == version && _width == width &&
             _height == viewportHeight && _viewportRange == viewportRange && _measure == measure && _externalStyleSheet == externalStyleSheet && _imageSize == imageSize &&
-            ReferenceEquals(_focused, focusedElement) && ReferenceEquals(_hovered, hoveredElement) && ReferenceEquals(_active, activeElement) && _dark == dark)
+            ReferenceEquals(_focused, focusedElement) && ReferenceEquals(_hovered, hoveredElement) && ReferenceEquals(_active, activeElement) &&
+            _dark == dark && _reducedMotion == reducedMotion)
             return _result;
 
         if (_measure != measure || !ReferenceEquals(_document, document))
             _measurements.Clear();
+        if (!ReferenceEquals(_document, document)) _timeline = new();
+        _timeline.Begin(animationTime);
         _measure = measure;
-        _styles.BeginEntries(ReferenceEquals(_document, document) ? _result?.UsedLayout : null);
+        _styles.BeginEntries(ReferenceEquals(_document, document) ? _result?.UsedLayout : null, animationTime);
         _result = null;
         if (!ReferenceEquals(_document, document) || _version != version || _externalStyleSheet != externalStyleSheet)
             _styles.Update(document, externalStyleSheet);
@@ -381,14 +407,16 @@ public sealed partial class HtmlLayout
         _imageSize = imageSize;
         (_focused, _hovered, _active) = (focusedElement, hoveredElement, activeElement);
         _dark = dark;
-        _styles.BeginLayout(width, viewportHeight, focusedElement, hoveredElement, activeElement, dark, viewportRange);
+        _reducedMotion = reducedMotion;
+        _styles.BeginLayout(width, viewportHeight, focusedElement, hoveredElement, activeElement, dark, viewportRange, reducedMotion, groupOpacity: true);
         try
         {
-            _result = new Builder(_styles, Measure, imageSize).Build(document, width, viewportHeight);
+            _result = new Builder(_styles, Measure, imageSize, _timeline).Build(document, width, viewportHeight);
             return _result;
         }
         finally
         {
+            _timeline.End();
             _styles.EndLayout();
         }
     }
@@ -396,6 +424,7 @@ public sealed partial class HtmlLayout
     public void Clear()
     {
         _styles = new();
+        _timeline = new();
         _document = null;
         _measure = null;
         _externalStyleSheet = null;
@@ -426,7 +455,7 @@ public sealed partial class HtmlLayout
 
     private readonly record struct MeasureKey(string Text, string? Family, double Size, bool Bold, bool Italic);
 
-    private sealed partial class Builder(HtmlStyles styles, Func<string, HtmlTextStyle, Size> measure, Func<IElement, Size?>? imageSize)
+    private sealed partial class Builder(HtmlStyles styles, Func<string, HtmlTextStyle, Size> measure, Func<IElement, Size?>? imageSize, HtmlAnimationTimeline timeline)
     {
         private readonly HtmlUsedLayout _used = new();
         private double _rootFont = HtmlTextStyle.Default.FontSize;
@@ -475,7 +504,8 @@ public sealed partial class HtmlLayout
                 result = result.OrderBy(item => item.RootStackLevel).ToList();
             }
             return new(Math.Max(width, extent.X), Math.Max(viewport.Y, extent.Y), [.. result], [.. regions],
-                ViewportOverflow(viewportX), ViewportOverflow(viewportY)) { UsedLayout = _used, ViewportSize = new(width, viewportHeight) };
+                ViewportOverflow(viewportX), ViewportOverflow(viewportY))
+            { UsedLayout = _used, ViewportSize = new(width, viewportHeight), Timeline = timeline, TimelineTime = timeline.ChangeTime };
 
             static HtmlOverflow ViewportOverflow(HtmlOverflow overflow) => overflow switch
             {
@@ -522,10 +552,11 @@ public sealed partial class HtmlLayout
             if (generated.Display == HtmlDisplay.Block) frame.Content.FlushLine();
         }
 
-        private static Point Flatten(Plane plane, List<HtmlDrawItem> result, List<HtmlScrollRegion> regions, bool fixedPosition)
+        private Point Flatten(Plane plane, List<HtmlDrawItem> result, List<HtmlScrollRegion> regions, bool fixedPosition)
         {
+            Dictionary<InlinePaint, HtmlPaintGroup>? inlineGroups = null;
             var pending = new Stack<PaintFrame>();
-            pending.Push(Open(plane, 0, 0, null, CssTransform.Identity));
+            pending.Push(Open(plane, 0, 0, null, CssTransform.Identity, fixedPosition));
             Point extent = default;
             while (pending.TryPop(out var current))
             {
@@ -542,7 +573,7 @@ public sealed partial class HtmlLayout
                     }
                     if (pending.TryPop(out var parent))
                     {
-                        parent.Include(current.Right, current.Bottom);
+                        if (!current.DetachedPosition) parent.Include(current.Right, current.Bottom);
                         pending.Push(parent);
                     }
                     else extent = new(current.Right, current.Bottom);
@@ -551,18 +582,40 @@ public sealed partial class HtmlLayout
 
                 var entry = current.Items[current.Next++];
                 var clip = current.Region ?? current.Parent;
+                var inlineSticky = current.Region is null ? current.Sticky : null;
+                var effectGroup = current.EffectGroup;
+                if (entry.Inline is { } inline)
+                {
+                    inlineGroups ??= new(ReferenceEqualityComparer.Instance);
+                    if (entry.OwnInline)
+                    {
+                        if (inline.Parent is { } ancestor && inlineGroups.TryGetValue(ancestor, out var outerGroup)) effectGroup = outerGroup;
+                        var motion = MakeMotion(inline.Element, inline.Style, entry.Item.Bounds);
+                        inlineGroups[inline] = effectGroup = new(effectGroup, inline.Element, motion, new(current.X, current.Y),
+                            current.Transform, current.Motion, clip, inlineSticky, current.Fixed, HtmlElementMotion.Blurs(inline.Style));
+                    }
+                    else if (inlineGroups.TryGetValue(inline, out var inlineGroup)) effectGroup = inlineGroup;
+                }
                 if (entry.Nested is { } nested)
                 {
-                    var child = Open(nested, current.X, current.Y, clip, current.Transform, current.Motion,
-                        current.Region is null ? current.Sticky : null);
+                    PaintFrame child;
+                    if (nested.ViewportFixed)
+                    {
+                        for (var group = effectGroup; group is not null && !group.HasViewportFixedDescendants; group = group.Parent)
+                            group.HasViewportFixedDescendants = true;
+                        child = Open(nested, 0, 0, null, CssTransform.Identity, true, effectGroup: effectGroup);
+                    }
+                    else child = Open(nested, current.X, current.Y, clip, current.Transform, current.Fixed, current.Motion, inlineSticky, effectGroup);
                     // Transforms can extend overflow but never shrink the original layout box.
-                    if (nested.Transform != CssTransform.Identity && nested.Items.Count != 0)
+                    if (!child.DetachedPosition && nested.Transform != CssTransform.Identity && nested.Items.Count != 0)
                     {
                         var original = HtmlDrawItem.Project(nested.Items[0].Item.Bounds.Offset(child.X, child.Y), current.Transform);
                         current.Include(original.Right, original.Bottom);
                     }
                     pending.Push(current);
-                    child.RootStackLevel = current.RootStackLevel != 0 ? current.RootStackLevel : entry.ZIndex;
+                    // Even a zero-z paint group is an atomic root stack entry. A descendant
+                    // z-index changes order within it, not relative to viewport-fixed siblings.
+                    child.RootStackLevel = effectGroup is not null || current.RootStackLevel != 0 ? current.RootStackLevel : entry.ZIndex;
                     pending.Push(child);
                     continue;
                 }
@@ -574,15 +627,19 @@ public sealed partial class HtmlLayout
                 {
                     var image = entry.Item.ImageBounds?.Offset(current.X, current.Y);
                     var control = entry.Item.ControlBounds?.Offset(current.X, current.Y);
-                    result.Add(entry.Item with
+                    var item = entry.Item with
                     {
-                        Bounds = moved, Fixed = fixedPosition, RootStackLevel = current.RootStackLevel,
+                        Bounds = moved, Fixed = current.Fixed, RootStackLevel = current.RootStackLevel,
                         ScrollParent = ownScrollBox ? current.Parent : clip,
                         Sticky = ownScrollBox || current.Region is null ? current.Sticky : null,
                         Geometry = current.Transform == CssTransform.Identity && current.Motion is null ? null : new(current.Transform, layout, image, control, current.Motion),
                         ImageBounds = image is { } img ? HtmlDrawItem.Project(img, current.Transform) : null,
-                        ControlBounds = control is { } ctrl ? HtmlDrawItem.Project(ctrl, current.Transform) : null
-                    });
+                        ControlBounds = control is { } ctrl ? HtmlDrawItem.Project(ctrl, current.Transform) : null,
+                        EffectGroup = effectGroup
+                    };
+                    if ((entry.OwnInline || current.Next == 1) && item.Mask is not null && effectGroup is { } group && ReferenceEquals(item.Element, group.Owner))
+                        group.MaskItem = item;
+                    result.Add(item);
                 }
                 current.Include(ownScrollBox ? current.Region!.Port.Right : moved.Right,
                     ownScrollBox ? current.Region!.Port.Bottom : moved.Bottom);
@@ -591,12 +648,12 @@ public sealed partial class HtmlLayout
             return extent;
 
             PaintFrame Open(Plane nested, double parentX, double parentY, HtmlScrollRegion? parent, CssTransform transform,
-                HtmlMotion? motion = null, HtmlSticky? sticky = null)
+                bool isFixed, HtmlMotion? motion = null, HtmlSticky? sticky = null, HtmlPaintGroup? effectGroup = null)
             {
                 var x = parentX + nested.X;
                 var y = parentY + nested.Y;
-                if (nested.Animation is not null || motion is not null && nested.Transform != CssTransform.Identity)
-                    motion = new(motion, transform, nested.Transform, nested.Animation, x, y);
+                if (nested.Moves || motion is not null && nested.Transform != CssTransform.Identity)
+                    motion = new(motion, transform, nested.Transform, nested.Moves ? nested.Animation : null, x, y);
                 // Translate the local plane's pivot into document space before composing ancestors.
                 if (nested.Transform != CssTransform.Identity)
                 {
@@ -604,6 +661,9 @@ public sealed partial class HtmlLayout
                     if (combined.IsFinite) transform = combined;
                 }
                 if (nested.Sticky is { } constraints) sticky = constraints.Project(nested, x, y, sticky);
+                if (nested.Effects && nested.Animation is { } animation && nested.Items.Count > 0 && nested.Items[0].Item.Element is { } owner)
+                    effectGroup = new(effectGroup, owner, animation, new(x, y), transform, motion, parent, sticky, isFixed,
+                        nested.MayBlur);
                 HtmlScrollRegion? region = null;
                 if (nested.Scroll is { } scroll)
                 {
@@ -612,13 +672,15 @@ public sealed partial class HtmlLayout
                     var border = item.BorderWidth;
                     var port = new Rect(box.X + border, box.Y + border,
                         Math.Max(0, box.Width - 2 * border), Math.Max(0, box.Height - 2 * border));
-                    region = new(regions.Count, item.Element, HtmlDrawItem.Project(port, transform), scroll.X, scroll.Y, parent, fixedPosition)
+                    region = new(regions.Count, item.Element, HtmlDrawItem.Project(port, transform), scroll.X, scroll.Y, parent, isFixed)
                     {
-                        Sticky = sticky, MovesWithSticky = sticky is not null || parent?.MovesWithSticky == true
+                        Sticky = sticky, MovesWithSticky = sticky is not null || parent?.MovesWithSticky == true,
+                        Motion = motion, LayoutPort = port, MovesWithMotion = motion is not null || parent?.MovesWithMotion == true
                     };
                     regions.Add(region);
                 }
-                return new(nested.PaintItems, x, y, parent, region, nested.Scroll ?? default, transform, motion, sticky);
+                return new(nested.PaintItems, x, y, parent, region, nested.Scroll ?? default, transform, motion, sticky,
+                    effectGroup, isFixed, nested.ViewportFixed);
             }
         }
 
@@ -630,6 +692,7 @@ public sealed partial class HtmlLayout
             if (isRoot)
                 _rootFont = style.Text.FontSize;
             if (style.Display == HtmlDisplay.None) return false;
+            if (!_probing && style.Display != HtmlDisplay.Contents && style.Animations is { } specs) timeline.Bind(element, specs);
             if (style.Position is HtmlPosition.Absolute or HtmlPosition.Fixed && rootStyle is null)
             {
                 QueuePositioned(element, style, flow);
@@ -663,7 +726,8 @@ public sealed partial class HtmlLayout
             {
                 SpanBox? span = null;
                 if (style.Background is not null || style.BackgroundImage is not null || style.MaskImage is not null || style.BoxShadows is not null ||
-                    style.Outline is { Style: not HtmlBorderStyle.None } || border > 0 || insets != default || margin.Left != 0 || margin.Right != 0)
+                    style.Outline is { Style: not HtmlBorderStyle.None } || border > 0 || insets != default || margin.Left != 0 || margin.Right != 0 ||
+                    HtmlElementMotion.Effects(style))
                 {
                     flow.PlacePendingSpace(insets.Left, CanWrap(style.WhiteSpace));
                     flow.Spacer(margin.Left);
@@ -676,8 +740,10 @@ public sealed partial class HtmlLayout
 
             var isAtomic = style.Display is HtmlDisplay.Inline or HtmlDisplay.InlineBlock or HtmlDisplay.InlineFlex or HtmlDisplay.InlineGrid;
             var scrolls = HasOverflowBox(element, style);
-            var transforms = style.Animation is not null || style.Transform is not null && CssTransform.IsValid(style.Transform);
-            var isolated = floating || transforms || isAtomic || style.Position != HtmlPosition.Static || scrolls;
+            var transforms = HtmlElementMotion.Moves(style) || style.Transform is not null &&
+                !style.Transform.Equals("none", StringComparison.OrdinalIgnoreCase) && CssTransform.IsValid(style.Transform);
+            var containsFixed = transforms || HtmlElementMotion.Blurs(style);
+            var isolated = floating || containsFixed || HtmlElementMotion.Effects(style) || isAtomic || style.Position != HtmlPosition.Static || scrolls;
             if (!isAtomic && !floating)
             {
                 flow.FlushLine();
@@ -732,7 +798,12 @@ public sealed partial class HtmlLayout
             explicitHeight = forceHeight is { } forcedHeight ? Math.Max(0, forcedHeight - insets.Vertical) : preferredHeight;
             var x = isolated ? 0 : flow.X + margin.Left;
             var y = isolated ? 0 : flow.Y + margin.Top;
-            var position = style.Position == HtmlPosition.Static && !transforms ? flow.Position : new PositionContext(contentPlane);
+            var position = flow.Position;
+            if (style.Position != HtmlPosition.Static || containsFixed)
+            {
+                position = new(contentPlane);
+                position.Fixed = containsFixed ? position : flow.Position.Fixed;
+            }
             var item = AddBox(contentPlane, element, style, border, insets);
             if (style.HasBorder)
             {
@@ -859,8 +930,15 @@ public sealed partial class HtmlLayout
             }
             if (!_probing) _used.SetBox(frame.Element, width, outerHeight, flow.Width, flow.ExplicitHeight, frame.Margin.Left, frame.Margin.Right,
                 content.MaxUsedWidth + Resolve(style.Padding, flow.Width, font).Horizontal);
-            if (frame.Isolated && style.Animation is { } animation)
-                content.Plane.Animation = new(animation, style.Transform, style.TransformOrigin, width, outerHeight, font, _rootFont);
+            if (frame.Isolated)
+            {
+                var plane = content.Plane;
+                plane.Moves = HtmlElementMotion.Moves(style);
+                plane.Effects = HtmlElementMotion.Effects(style);
+                plane.MayBlur = HtmlElementMotion.Blurs(style);
+                if (plane.Moves || plane.Effects)
+                    plane.Animation = MakeMotion(frame.Element, style, new(frame.Box.X, frame.Box.Y, width, outerHeight));
+            }
             if (frame.Isolated && style.Transform is not null)
                 content.Plane.Transform = CssTransform.Resolve(style.Transform, style.TransformOrigin, width, outerHeight, font, _rootFont);
             if (HasOverflowBox(frame.Element, style))
@@ -942,7 +1020,7 @@ public sealed partial class HtmlLayout
         private void QueuePositioned(IElement element, in HtmlStyle style, Flow flow)
         {
             if (_probing) return;
-            var target = style.Position == HtmlPosition.Fixed ? _fixed : flow.Position;
+            var target = style.Position == HtmlPosition.Fixed ? flow.Position.Fixed ?? _fixed : flow.Position;
             (target.Pending ??= []).Add(new(element, style, flow.Plane, flow.X + flow.Cursor, flow.Y));
         }
 
@@ -983,20 +1061,39 @@ public sealed partial class HtmlLayout
                     // (including bottom-aligned panels) only get their offsets after layout.
                     var (staticX, staticY) = (item.StaticX, item.StaticY);
                     var stackLevel = style.ZIndex ?? 0;
+                    var viewportFixed = ReferenceEquals(context, _fixed);
+                    var paintPlane = context.Plane;
+                    var (paintX, paintY) = (0d, 0d);
+                    var hasStaticAnchor = false;
                     for (var plane = item.Source; plane != null && plane != context.Plane; plane = plane.Parent)
                     {
-                        staticX += plane.X;
-                        staticY += plane.Y;
-                        // Fixed descendants paint in viewport space but still participate
-                        // in the outer stacking context, above its in-flow content.
-                        if (style.Position == HtmlPosition.Fixed && plane.StackLevel != 0)
-                            stackLevel = plane.StackLevel;
+                        // Opacity/clip-path can own paint without owning the containing block.
+                        // Absolute descendants rebase local offsets; viewport-fixed descendants
+                        // keep their separate viewport coordinates inside the paint group.
+                        if ((style.Position == HtmlPosition.Absolute || viewportFixed) && ReferenceEquals(paintPlane, context.Plane) && plane.Effects)
+                            paintPlane = plane;
+                        if (!viewportFixed && !ReferenceEquals(paintPlane, context.Plane))
+                        {
+                            paintX += plane.X;
+                            paintY += plane.Y;
+                        }
+                        if (!hasStaticAnchor)
+                        {
+                            staticX += plane.X;
+                            staticY += plane.Y;
+                        }
+                        if (viewportFixed)
+                        {
+                            hasStaticAnchor |= plane.ViewportFixed;
+                            if (ReferenceEquals(paintPlane, context.Plane) && plane.StackLevel != 0) stackLevel = plane.StackLevel;
+                        }
                     }
-                    rendered.Plane.X = left is { } l ? box.X + l : right is { } r
-                        ? box.Right - r - rendered.Width - margin.Horizontal : staticX;
-                    rendered.Plane.Y = top is { } t ? box.Y + t : bottom is { } b
-                        ? box.Bottom - b - rendered.Height - margin.Vertical : staticY;
-                    context.Plane.AddNested(rendered.Plane, stackLevel);
+                    rendered.Plane.ViewportFixed = viewportFixed && !ReferenceEquals(paintPlane, context.Plane);
+                    rendered.Plane.X = (left is { } l ? box.X + l : right is { } r
+                        ? box.Right - r - rendered.Width - margin.Horizontal : staticX) - paintX;
+                    rendered.Plane.Y = (top is { } t ? box.Y + t : bottom is { } b
+                        ? box.Bottom - b - rendered.Height - margin.Vertical : staticY) - paintY;
+                    paintPlane.AddNested(rendered.Plane, stackLevel);
                 }
             }
             finally { _specialDepth--; }
@@ -1579,6 +1676,9 @@ public sealed partial class HtmlLayout
         private Edges Resolve(CssEdges edges, double width, double font) => new(edges.Top.Resolve(width, font, _rootFont),
             edges.Right.Resolve(width, font, _rootFont), edges.Bottom.Resolve(width, font, _rootFont), edges.Left.Resolve(width, font, _rootFont));
 
+        private HtmlElementMotion MakeMotion(IElement element, in HtmlStyle style, Rect box) =>
+            new(style, !_probing && style.Animations is { } specs ? timeline.Bind(element, specs) : [], box, _rootFont);
+
         private HtmlDrawItem.BoxEffects? Effects(in HtmlStyle style)
         {
             var outline = style.Outline is { Style: not HtmlBorderStyle.None } ? style.Outline : null;
@@ -1598,9 +1698,8 @@ public sealed partial class HtmlLayout
         {
             var index = plane.Items.Count;
             plane.Items.Add(new(new(default, element, style.Background, style.BorderColor ?? style.Text.Color, border, null, style.Text,
-                Opacity: style.Opacity, BorderRadius: style.BorderRadius is { Unit: CssUnit.Pixels } radius ? Math.Max(0, radius.Value) : 0)
+                BorderRadius: style.BorderRadius is { Unit: CssUnit.Pixels } radius ? Math.Max(0, radius.Value) : 0)
             {
-                Fade = style.Fade,
                 Effects = Effects(style),
                 Mask = style.MaskImage is { } mask ? new(mask, style.MaskComposite,
                     new(insets.Top, insets.Right, insets.Bottom, insets.Left), _rootFont) : null,
@@ -1615,10 +1714,13 @@ public sealed partial class HtmlLayout
             plane.Items[index] = entry with { Item = entry.Item with { Bounds = bounds } };
         }
 
-        private readonly record struct PaintEntry(HtmlDrawItem Item, Plane? Nested = null, int ZIndex = 0);
+        private readonly record struct PaintEntry(HtmlDrawItem Item, Plane? Nested = null, int ZIndex = 0,
+            InlinePaint? Inline = null, bool OwnInline = false);
+        private sealed record InlinePaint(IElement Element, HtmlStyle Style, InlinePaint? Parent);
         private readonly record struct ScrollPlane(HtmlOverflow X, HtmlOverflow Y, double IntrinsicRight, double IntrinsicBottom);
         private record struct PaintFrame(IReadOnlyList<PaintEntry> Items, double X, double Y, HtmlScrollRegion? Parent,
-            HtmlScrollRegion? Region, ScrollPlane Scroll, CssTransform Transform, HtmlMotion? Motion, HtmlSticky? Sticky)
+            HtmlScrollRegion? Region, ScrollPlane Scroll, CssTransform Transform, HtmlMotion? Motion, HtmlSticky? Sticky,
+            HtmlPaintGroup? EffectGroup, bool Fixed, bool DetachedPosition)
         {
             internal int Next;
             internal int RootStackLevel;
@@ -1652,7 +1754,8 @@ public sealed partial class HtmlLayout
             internal StickyPlane? Sticky;
             private bool _stickyLayer;
             internal CssTransform Transform = CssTransform.Identity;
-            internal CssTransform.Animation? Animation;
+            internal HtmlElementMotion? Animation;
+            internal bool Moves, Effects, MayBlur, ViewportFixed;
             private bool _sort;
             internal IReadOnlyList<PaintEntry> PaintItems => !_sort ? Items : Items[0].Nested is null
                 ? Items.Take(1).Concat(Items.Skip(1).OrderBy(PaintOrder)).ToArray()
@@ -1660,14 +1763,14 @@ public sealed partial class HtmlLayout
 
             private static (int ZIndex, bool Sticky) PaintOrder(PaintEntry entry) => (entry.ZIndex, entry.Nested?._stickyLayer == true);
 
-            internal void AddNested(Plane nested, int zIndex = 0)
+            internal void AddNested(Plane nested, int zIndex = 0, InlinePaint? inline = null)
             {
                 nested.Parent = this;
                 nested.StackLevel = zIndex;
                 // Paint sticky navigation above ordinary in-flow siblings even with z-index:auto.
                 nested._stickyLayer |= nested.Sticky is not null;
                 if (Items.Count == 0 && nested._stickyLayer) _stickyLayer = true;
-                Items.Add(new(default, nested, zIndex));
+                Items.Add(new(default, nested, zIndex, inline));
                 _sort |= zIndex != 0 || nested._stickyLayer;
             }
         }
@@ -1675,6 +1778,7 @@ public sealed partial class HtmlLayout
         private sealed class PositionContext(Plane plane)
         {
             internal readonly Plane Plane = plane;
+            internal PositionContext? Fixed;
             internal List<Positioned>? Pending;
         }
 
@@ -1696,6 +1800,7 @@ public sealed partial class HtmlLayout
             internal double Start;
             internal double OuterTop;
             internal double OuterBottom;
+            internal InlinePaint? Inline;
         }
 
         private static bool CanWrap(HtmlWhiteSpace whiteSpace) => whiteSpace is HtmlWhiteSpace.Normal or HtmlWhiteSpace.PreWrap;
@@ -1706,12 +1811,12 @@ public sealed partial class HtmlLayout
             PositionContext position)
         {
             private List<SpanBox>? _spans;
+            private InlinePaint? _inline;
             private (IElement Element, HtmlStyle Style)? _space;
             private readonly StringBuilder _text = new();
             private IElement? _textElement;
             private HtmlTextStyle _textStyle;
             private HtmlDrawItem.TextPaint? _decoration;
-            private CssFade? _textFade;
             private double _textStart;
             private double _textEnd;
             private double _textHeight;
@@ -1880,10 +1985,9 @@ public sealed partial class HtmlLayout
                     FlushText();
                     _textElement = element;
                     _textStyle = tokenStyle.Text;
-                    _textFade = tokenStyle.Fade;
                     _decoration = !tokenStyle.Visible || tokenStyle.TextDecorationLine == "none" && tokenStyle.TextShadows is null
                         ? null : new(tokenStyle.TextDecorationLine, tokenStyle.DecorationStyle, tokenStyle.DecorationColor,
-                            tokenStyle.TextShadows, tokenStyle.Opacity);
+                            tokenStyle.TextShadows, 1);
                     _textStart = Cursor;
                     _textHeight = 0;
                 }
@@ -1906,7 +2010,7 @@ public sealed partial class HtmlLayout
                 var run = _text.ToString();
                 if (style.Ellipsis && style.OverflowX != HtmlOverflow.Visible && _textEnd > LineRight)
                     run = Ellipsize(run, LineRight - _textStart);
-                Plane.Items.Add(new(new HtmlDrawItem(bounds, element, null, default, 0, run, _textStyle) { TextDecoration = _decoration, Fade = _textFade }));
+                Plane.Items.Add(new(new HtmlDrawItem(bounds, element, null, default, 0, run, _textStyle) { TextDecoration = _decoration }, Inline: _inline));
                 _textElement = null;
                 _text.Clear();
             }
@@ -1925,7 +2029,7 @@ public sealed partial class HtmlLayout
                 var baseline = AtomicBaseline(frame, height);
                 RecordLineItem(baseline, frame.Style.VerticalAlign, height + margin.Vertical);
                 IncludeBaseline(baseline, height + margin.Vertical);
-                Plane.AddNested(nested, zIndex);
+                Plane.AddNested(nested, zIndex, _inline);
                 Advance(width, height + margin.Vertical);
             }
 
@@ -1968,6 +2072,7 @@ public sealed partial class HtmlLayout
                         _lineHeight = Math.Max(_lineHeight, owner.LineHeight(span.Style, span.Style.Text.FontSize) + SpanTop + SpanBottom);
                     FinishSpan(span, _lineHeight);
                 }
+                if (span.Inline is { } inline && ReferenceEquals(_inline, inline)) _inline = inline.Parent;
                 _spans!.RemoveAt(_spans.Count - 1);
                 SpanTop -= span.Insets.Top;
                 SpanBottom -= span.Insets.Bottom;
@@ -1994,6 +2099,12 @@ public sealed partial class HtmlLayout
             {
                 RecordLineItem(TextBaseline(span.Style, owner.LineHeight(span.Style, span.Style.Text.FontSize)));
                 span.Index = owner.AddBox(Plane, span.Element, span.Style, span.Border, span.Insets);
+                if (HtmlElementMotion.Effects(span.Style))
+                {
+                    _inline = span.Inline = new(span.Element, span.Style with { Animation = null }, _inline);
+                    Plane.Items[span.Index] = Plane.Items[span.Index] with { Inline = _inline, OwnInline = true };
+                }
+                else if (_inline is not null) Plane.Items[span.Index] = Plane.Items[span.Index] with { Inline = _inline };
                 span.Start = Cursor;
                 span.OuterTop = outerTop;
                 span.OuterBottom = outerBottom;
@@ -2020,6 +2131,7 @@ public sealed partial class HtmlLayout
                 {
                     foreach (var span in _spans)
                         FinishSpan(span, _lineHeight);
+                    _inline = null;
                     _needSpanContinuations = true;
                 }
                 if (_lineHeight > 0)

@@ -591,9 +591,11 @@ internal sealed partial class HtmlScriptHost
         {
             var query = Arg(args, 0).ToJsString().Trim();
             var media = query.Length == 0 ? "not all" : query;
-            var matches = query.Contains("width", StringComparison.OrdinalIgnoreCase) ||
-                query.Contains("display-mode: browser", StringComparison.OrdinalIgnoreCase) ||
-                query.Contains("color-gamut: srgb", StringComparison.OrdinalIgnoreCase);
+            var matches = query.Contains("prefers-reduced-motion", StringComparison.OrdinalIgnoreCase)
+                ? HtmlStyles.MatchHostMedia(query, _page.GetLayoutMetrics(), _page.PrefersReducedMotion)
+                : query.Contains("width", StringComparison.OrdinalIgnoreCase) ||
+                    query.Contains("display-mode: browser", StringComparison.OrdinalIgnoreCase) ||
+                    query.Contains("color-gamut: srgb", StringComparison.OrdinalIgnoreCase);
             var result = NewEventTarget();
             result.DefineOwnProperty("media", PropertyDescriptor.Data(JsValue.From(media), configurable: true));
             result.DefineOwnProperty("matches", PropertyDescriptor.Data(JsValue.From(matches), configurable: true));

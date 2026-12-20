@@ -75,6 +75,9 @@ public sealed class JsEngineOptions
 
     /// <summary>Gives the engine its own Symbol.for registry at construction. By default engines share the process registry.</summary>
     public bool IsolateSymbolRegistry { get; set; }
+
+    /// <summary>Captures bounded snapshots on depth guard exceptions. Read when the engine is created.</summary>
+    public bool CaptureDepthDiagnostics { get; set; }
 }
 
 /// <summary>A parsed JavaScript script that can be passed to <see cref="JsEngine.Execute"/>.</summary>
@@ -128,7 +131,8 @@ public sealed class JsEngine : IJavaScriptEngine
     public JsEngine(JsEngineOptions? options = null)
     {
         Options = options ?? new JsEngineOptions();
-        _interpreter = new Interpreter(Options.EnableBigFloat, Options.IsolateSymbolRegistry, Options.EnableStructuredClone);
+        _interpreter = new Interpreter(Options.EnableBigFloat, Options.IsolateSymbolRegistry, Options.EnableStructuredClone,
+            Options.CaptureDepthDiagnostics);
         _interpreter.InitializeEval();
     }
 
@@ -286,6 +290,16 @@ public sealed class JsEngine : IJavaScriptEngine
         ConfigureExecution();
         return _interpreter.RunGuarded(() => function.Call(receiver, arguments), cancellationToken);
     }
+
+    /// <summary>Invokes a JavaScript constructor subject to engine cancellation and limits.</summary>
+    public JsValue Construct(JsFunction function, JsValue[] arguments, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(function);
+        ArgumentNullException.ThrowIfNull(arguments);
+        ConfigureExecution();
+        return _interpreter.RunGuarded(() => function.Construct(arguments), cancellationToken);
+    }
+
     /// <summary>Sets a binding in this engine's global environment.</summary>
     public void SetGlobal(string name, JsValue value) => _interpreter.SetGlobal(name, value);
     /// <summary>Reads a binding from this engine's global environment.</summary>

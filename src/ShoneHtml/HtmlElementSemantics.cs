@@ -153,6 +153,8 @@ internal sealed partial class HtmlScriptHost
             ReflectString(target, "rel", "rel");
             ReflectUrl(target, "href");
         }
+        ReflectString(link, "media", "media");
+        ReflectString(_htmlPrototypes["style"], "media", "media");
         foreach (var target in new[] { script, frame, input, _htmlPrototypes["source"], _htmlPrototypes["video"], _htmlPrototypes["audio"] })
             ReflectUrl(target, "src");
         ReflectString(script, "nonce", "nonce");
@@ -242,7 +244,7 @@ internal sealed partial class HtmlScriptHost
     {
         CheckDomText(text, "Attribute value");
         element.SetAttribute(attribute, text);
-        MarkDomDirty(element);
+        MarkDomDirty(element, attribute);
     }
 
     private static string EditableState(IElement element) => element.GetAttribute("contenteditable")?.ToLowerInvariant() switch

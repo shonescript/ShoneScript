@@ -99,8 +99,12 @@ internal sealed partial class HtmlScriptHost
             var target = Document(e);
             var source = Node(Arg(a, 0));
             if (source is IDocument) throw new JsException(Error("NotSupportedError", "Cannot adopt a document"));
-            MarkDomDirty(source.Parent);
-            return Wrap(target.Adopt(source));
+            var previousParent = source.Parent;
+            var changes = CustomCandidates(source);
+            var adopted = target.Adopt(source);
+            UpdateTreeStyleLinks(changes);
+            MarkDomDirty(previousParent);
+            return Wrap(adopted);
         });
     }
 
@@ -137,10 +141,16 @@ internal sealed partial class HtmlScriptHost
         }
     }
 
-    private void MarkDomDirty(INode? node)
+    private void MarkDomDirty(INode? node, string? attribute = null)
     {
         if ((node as IDocument ?? node?.Owner) == _page.Document) _page.MarkDirty();
-        if (_definitions.Count != 0 && node is IElement element) NotifyAttributes(element);
+        if (node is IElement element)
+        {
+            if (HtmlPage.IsHtmlLink(element) && (attribute is null || attribute.Equals("rel", StringComparison.OrdinalIgnoreCase) ||
+                attribute.Equals("disabled", StringComparison.OrdinalIgnoreCase) || attribute.Equals("href", StringComparison.OrdinalIgnoreCase)))
+                UpdateStyleLink(element);
+            if (_definitions.Count != 0) NotifyAttributes(element);
+        }
         PrepareInsertedScripts(node);
     }
 

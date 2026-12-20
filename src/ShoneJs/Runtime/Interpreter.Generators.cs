@@ -20,9 +20,10 @@ public sealed partial class Interpreter
         public JsValue Value { get; } = value;
     }
 
-    private sealed class Generator(BlockStmt body, ExecutionContext context, bool isAsync = false) : JsObject
+    private sealed class Generator(BlockStmt body, ExecutionContext context, DiagnosticFrame? diagnosticFrame, bool isAsync = false) : JsObject
     {
         public override string HostObjectTag => IsAsync ? "AsyncGenerator" : "Generator";
+        public DiagnosticFrame? DiagnosticFrame = diagnosticFrame;
         public BlockStmt? Body = body;
         public ExecutionContext Context = context;
         public JsOperation<Completion>? Operation;
@@ -39,6 +40,7 @@ public sealed partial class Interpreter
         public void Finish()
         {
             Body = null;
+            DiagnosticFrame = null;
             Context = default;
             Operation = null;
             Suspension = null;
@@ -49,7 +51,7 @@ public sealed partial class Interpreter
     private sealed record AsyncGeneratorRequest(ResumeKind Kind, JsValue Value, Action<JsValue> Resolve, Action<JsValue> Reject);
 
     private JsValue CreateGenerator(BlockStmt body, JsFunction function) =>
-        JsValue.From(new Generator(body, CaptureContext())
+        JsValue.From(new Generator(body, CaptureContext(), CurrentDiagnosticFrame)
         {
             Prototype = function.Get("prototype").ObjectValue ?? _generatorPrototype
         });
@@ -67,7 +69,9 @@ public sealed partial class Interpreter
             return IteratorResult(kind == ResumeKind.Return ? input : JsValue.Undefined, true);
         }
 
-        if (_callDepth >= 512) throw new InvalidOperationException("Call depth limit exceeded");
+        if (_callDepth >= 512) throw DepthError(JsDepthGuard.GeneratorCallDepth, "Call depth limit exceeded");
+        var diagnosticFrame = generator.DiagnosticFrame;
+        if (diagnosticFrame is { } frame) _diagnosticFrames!.Add(frame);
         _callDepth++;
         var caller = CaptureContext();
         var outer = _runningGenerator;
@@ -106,6 +110,7 @@ public sealed partial class Interpreter
             generator.Running = false;
             _runningGenerator = outer;
             RestoreContext(caller);
+            if (diagnosticFrame.HasValue) PopDiagnosticFrame();
             _callDepth--;
         }
     }
@@ -122,7 +127,7 @@ public sealed partial class Interpreter
                 JsValue.From(new JsFunction((receiver, _) => receiver) { Prototype = _functionPrototype }), writable: true, configurable: true));
             _asyncGeneratorPrototypeInitialized = true;
         }
-        return JsValue.From(new Generator(body, CaptureContext(), isAsync: true)
+        return JsValue.From(new Generator(body, CaptureContext(), CurrentDiagnosticFrame, isAsync: true)
         {
             Prototype = function.Get("prototype").ObjectValue ?? _asyncGeneratorPrototype
         });
@@ -162,7 +167,9 @@ public sealed partial class Interpreter
                 FinishAsyncGeneratorRequest(generator);
                 return;
             }
-            if (_callDepth >= 512) throw new InvalidOperationException("Call depth limit exceeded");
+            if (_callDepth >= 512) throw DepthError(JsDepthGuard.AsyncGeneratorCallDepth, "Call depth limit exceeded");
+            var diagnosticFrame = generator.DiagnosticFrame;
+            if (diagnosticFrame is { } frame) _diagnosticFrames!.Add(frame);
             _callDepth++;
             var caller = CaptureContext();
             var outer = _runningGenerator;
@@ -199,6 +206,7 @@ public sealed partial class Interpreter
                 generator.Running = false;
                 _runningGenerator = outer;
                 RestoreContext(caller);
+                if (diagnosticFrame.HasValue) PopDiagnosticFrame();
                 _callDepth--;
             }
         }
@@ -268,7 +276,7 @@ public sealed partial class Interpreter
         {
             generator.RequestScheduled = false;
             ProcessAsyncGeneratorRequest(generator);
-        });
+        }, JsJobKind.AsyncGenerator);
     }
 
     private JsOperation<JsValue> SuspendYield(JsValue result)

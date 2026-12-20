@@ -80,6 +80,11 @@ internal record struct HtmlStyle(HtmlTextStyle Text)
     internal double? AspectRatio;
     internal string? Transform, TransformOrigin;
     internal CssAnimation? Animation;
+    internal CssKeyframeAnimation[]? Animations;
+    internal HtmlStyles.AnimationLists? AnimationValues;
+    internal CssAnimationProperty ImportantAnimationProperties;
+    internal CssLength Blur;
+    internal CssInset? Clip;
     internal CssFade? Fade;
     internal string ObjectFit = "fill";
     internal string? BackgroundImage, BackgroundSize, BackgroundPosition, BackgroundRepeat;
@@ -133,7 +138,7 @@ internal record struct HtmlStyle(HtmlTextStyle Text)
     internal CssShadow[]? BoxShadows, TextShadows;
     internal string DecorationStyle = "solid";
     internal Color? DecorationColor;
-    internal double Opacity = 1;
+    internal double Opacity = 1, LocalOpacity = 1;
     internal bool Visible = true;
     internal bool UnitlessLineHeight;
     internal Color? UnpaintedTextColor;
@@ -154,10 +159,10 @@ internal sealed partial class HtmlStyles
     private IElement? _focused;
     private IElement? _hovered;
     private IElement? _active;
-    private bool _dark;
+    private bool _dark, _reducedMotion, _groupOpacity;
 
     internal void BeginLayout(double width, double height, IElement? focused, IElement? hovered, IElement? active, bool dark = true,
-        HtmlViewportRange viewportRange = default)
+        HtmlViewportRange viewportRange = default, bool reducedMotion = false, bool groupOpacity = false)
     {
         _viewportRange = viewportRange;
         _width = width;
@@ -166,6 +171,8 @@ internal sealed partial class HtmlStyles
         _hovered = hovered;
         _active = active;
         _dark = dark;
+        _reducedMotion = reducedMotion;
+        _groupOpacity = groupOpacity;
     }
 
     internal void EndLayout()
@@ -198,7 +205,7 @@ internal sealed partial class HtmlStyles
                 var text = element.LocalName switch
                 {
                     "style" => SheetText(element),
-                    "link" when IsStyleSheet(element) => externalStyleSheet?.Invoke(element),
+                    "link" when HtmlPage.IsStylesheetLink(element) => externalStyleSheet?.Invoke(element),
                     _ => null
                 };
                 if (text is not null) sources.Add((text, element.GetAttribute("media") ?? ""));
@@ -243,13 +250,6 @@ internal sealed partial class HtmlStyles
             ReadSheet(source.Text, ref order, string.IsNullOrWhiteSpace(source.Media) ? [] : [source.Media]);
     }
 
-    private static bool IsStyleSheet(IElement element)
-    {
-        var rel = element.GetAttribute("rel")?.Split(HtmlSpace, StringSplitOptions.RemoveEmptyEntries) ?? [];
-        return rel.Contains("stylesheet", StringComparer.OrdinalIgnoreCase) && !element.HasAttribute("disabled") &&
-            !rel.Contains("alternate", StringComparer.OrdinalIgnoreCase);
-    }
-
     private static INode? NextNode(INode node, INode root)
     {
         if (node.FirstChild is { } child)
@@ -267,7 +267,7 @@ internal sealed partial class HtmlStyles
         if (_shadowStyles.Count != 0 && HtmlShadowDom.Scope(element) is { } root && _shadowStyles.TryGetValue(root, out var scoped))
         {
             // Match in the node's own tree, but inherit through the composed parent.
-            scoped.BeginLayout(_width, _height, _focused, _hovered, _active, _dark, _viewportRange);
+            scoped.BeginLayout(_width, _height, _focused, _hovered, _active, _dark, _viewportRange, _reducedMotion, _groupOpacity);
             return scoped.Compute(element, parent, rootFont, values, forPaint, pseudo);
         }
         var parentStyle = parent;
@@ -300,6 +300,7 @@ internal sealed partial class HtmlStyles
         ApplyRules(true, CascadePhase.Color);
         ApplyRules(false, CascadePhase.Other);
         ApplyRules(true, CascadePhase.Other);
+        if (forPaint && pseudo is null) style.Animations = ReadAnimations(style);
         // Only unitless numbers are inherited as multipliers. Relative lengths compute
         // against the final font size here, irrespective of declaration order.
         var font = style.Text.FontSize;
@@ -326,7 +327,7 @@ internal sealed partial class HtmlStyles
         CssLength ResolveFontUnits(CssLength length) => length.Unit is CssUnit.Em or CssUnit.Rem ? new(length.Resolve(0, font, rootFont)) : length;
         if (forPaint)
         {
-            style.Fade = parentStyle.Fade;
+            style.Fade = _groupOpacity ? null : parentStyle.Fade;
             if (pseudo is null && style.Display != HtmlDisplay.None && _matching.Exists(static r => r.Starting))
                 ApplyEntry(element, ref style, parentStyle, rootFont, inline);
         }
@@ -338,12 +339,13 @@ internal sealed partial class HtmlStyles
             element.NamespaceUri == "http://www.w3.org/1999/xhtml" && HtmlScriptHost.IsLanguageTag(element.LocalName) ||
             element is IHtmlInputElement { Type: "hidden" }) style.Display = HtmlDisplay.None;
         if (!forPaint) return style;
-        style.Opacity *= parentStyle.Opacity;
-        if (!style.Visible || style.Opacity < 1) style.UnpaintedTextColor = style.Text.Color;
-        if (style.Opacity < 1)
+        if (!_groupOpacity) style.Opacity *= parentStyle.Opacity;
+        var paintOpacity = _groupOpacity ? 1 : style.Opacity;
+        if (!style.Visible || paintOpacity < 1) style.UnpaintedTextColor = style.Text.Color;
+        if (paintOpacity < 1)
         {
-            style.Background = style.Background is { } background ? background with { A = ScaleAlpha(background.A, style.Opacity) } : null;
-            style.Text = style.Text with { Color = style.Text.Color with { A = ScaleAlpha(style.Text.Color.A, style.Opacity) } };
+            style.Background = style.Background is { } background ? background with { A = ScaleAlpha(background.A, paintOpacity) } : null;
+            style.Text = style.Text with { Color = style.Text.Color with { A = ScaleAlpha(style.Text.Color.A, paintOpacity) } };
         }
         if (!style.Visible)
         {
@@ -353,14 +355,14 @@ internal sealed partial class HtmlStyles
             style.BackgroundImage = null;
             style.Text = style.Text with { Color = style.Text.Color with { A = 0 } };
         }
-        if (style.HasBorder && (!style.Visible || style.Opacity < 1))
+        if (style.HasBorder && (!style.Visible || paintOpacity < 1))
         {
             var colors = style.BorderColors;
             style.BorderColors = new(Fade(colors.Top), Fade(colors.Right), Fade(colors.Bottom), Fade(colors.Left));
         }
         return style;
 
-        Color? Fade(Color? color) => color is { } c ? c with { A = ScaleAlpha(c.A, style.Visible ? style.Opacity : 0) } : null;
+        Color? Fade(Color? color) => color is { } c ? c with { A = ScaleAlpha(c.A, style.Visible ? paintOpacity : 0) } : null;
         static byte ScaleAlpha(byte alpha, double opacity) => (byte)Math.Clamp(Math.Round(alpha * opacity), 0, 255);
 
         void AddMatches(string key)
@@ -398,15 +400,20 @@ internal sealed partial class HtmlStyles
                 (localVariables ??= new(StringComparer.Ordinal))[declaration.Name] = declaration.Value;
                 return;
             }
-            if (declaration.Value.Contains("var(", StringComparison.OrdinalIgnoreCase))
+            var fromVariable = declaration.Value.Contains("var(", StringComparison.OrdinalIgnoreCase);
+            if (fromVariable)
             {
                 var expanded = ExpandVariables(declaration.Value, name => style.Variables?.GetValueOrDefault(name));
-                declaration = declaration with { Value = expanded ?? "unset" };
+                declaration = declaration with { Value = expanded?.Trim() ?? "unset" };
             }
             var resolved = ResolveViewportUnits(declaration.Name, declaration.Value, _width, _height, _viewportRange);
+            if (IsAnimationDeclaration(declaration.Name))
+            {
+                if ((style.AnimationValues ??= new()).Read(declaration.Name, resolved, parentStyle.AnimationValues, fromVariable) && values is not null)
+                    values[declaration.Name] = resolved;
+                return;
+            }
             if (values is not null) values[declaration.Name] = resolved;
-            if (declaration.Name == "animation") style.Animation = ReadAnimation(resolved);
-            if (declaration.Name == "transform" && declaration.Important) style.Animation = null;
             Apply(ref style, declaration with { Value = resolved }, parentStyle, rootFont);
         }
     }
@@ -870,6 +877,14 @@ internal sealed partial class HtmlStyles
 
     private readonly Dictionary<string, bool> _mediaMatches = new(StringComparer.Ordinal);
 
+    internal static bool MatchHostMedia(string media, HtmlLayoutMetrics metrics, bool reducedMotion)
+    {
+        var styles = new HtmlStyles();
+        styles.BeginLayout(metrics.Width, metrics.Height, null, null, null, viewportRange: metrics.ViewportRange,
+            reducedMotion: reducedMotion);
+        return styles.MatchesMedia(StripComments(media));
+    }
+
     private bool MatchesMedia(string media)
     {
         if (_mediaMatches.TryGetValue(media, out var match)) return match;
@@ -909,7 +924,10 @@ internal sealed partial class HtmlStyles
     private bool MatchesMediaFeature(ReadOnlySpan<char> feature)
     {
         var separator = feature.IndexOf(':');
-        if (separator < 0) return feature is "width" ? _width > 0 : feature is "height" && _height > 0;
+        if (separator < 0) return feature switch
+        {
+            "width" => _width > 0, "height" => _height > 0, "prefers-reduced-motion" => _reducedMotion, _ => false
+        };
         var name = feature[..separator].TrimEnd();
         var value = feature[(separator + 1)..].Trim();
         if (name is "orientation")
@@ -917,7 +935,9 @@ internal sealed partial class HtmlStyles
         if (name is "hover" or "any-hover") return value is "hover";
         if (name is "pointer" or "any-pointer") return value is "fine";
         if (name is "prefers-color-scheme") return value is "light";
-        if (name is "prefers-reduced-motion") return value is "no-preference";
+        if (name is "display-mode") return value is "browser";
+        if (name is "color-gamut") return value is "srgb";
+        if (name is "prefers-reduced-motion") return value is "reduce" ? _reducedMotion : value is "no-preference" && !_reducedMotion;
         if (value.Contains('v')) value = ResolveViewportUnits("width", value.ToString(), _width, _height, _viewportRange);
         if (!TryLength(value, false, out var length) || length.Unit == CssUnit.Percent) return false;
         var boundary = length.Resolve(0, HtmlTextStyle.Default.FontSize, HtmlTextStyle.Default.FontSize);
@@ -1044,7 +1064,10 @@ internal sealed partial class HtmlStyles
                 "border-bottom-color" or "border-left-color" or "outline-color" or "text-decoration-color" => HtmlCssSupport.SupportsColor(name, keyword),
             "border" or "border-top" or "border-right" or "border-bottom" or "border-left" or "outline" =>
                 TryBorder(keyword, HtmlTextStyle.Default.Color, out _, out _, out _, out _),
-            "opacity" => TryNumber(keyword, out var opacity) && opacity is >= 0 and <= 1,
+            "opacity" => TryOpacity(keyword, out _),
+            "filter" => TryAnimationBlur(keyword, out _),
+            "clip-path" => TryAnimationClip(keyword, out _),
+            _ when IsAnimationDeclaration(name) => new AnimationLists().Read(name, value.Trim(), null, false),
             "visibility" => keyword is "visible" or "hidden" or "collapse" or "inherit" or "initial" or "unset",
             "border-radius" => TryLength(keyword, false, out _),
             "columns" or "column-count" or "column-width" => TryColumns(name, keyword, out _, out _),
@@ -1366,9 +1389,19 @@ internal sealed partial class HtmlStyles
                 else if (TryColor(value, out var background, style.Text.Color)) style.Background = background;
                 break;
             case "opacity":
-                if (inherit) style.Opacity = parent.Opacity;
-                else if (initial || keyword == "unset") style.Opacity = 1;
-                else if (TryNumber(value, out var opacity)) style.Opacity = Math.Clamp(opacity, 0, 1);
+                if (!TryOpacity(value, out var opacity) && !inherit && !initial && keyword != "unset") break;
+                style.Opacity = style.LocalOpacity = inherit ? parent.LocalOpacity : initial || keyword == "unset" ? 1 : opacity;
+                if (declaration.Important) style.ImportantAnimationProperties |= CssAnimationProperty.Opacity;
+                break;
+            case "filter":
+                if (!TryAnimationBlur(value, out var blur) && !inherit && !initial && keyword != "unset") break;
+                style.Blur = inherit ? parent.Blur : blur;
+                if (declaration.Important) style.ImportantAnimationProperties |= CssAnimationProperty.Blur;
+                break;
+            case "clip-path":
+                if (!TryAnimationClip(value, out var clip) && !inherit && !initial && keyword != "unset") break;
+                style.Clip = inherit ? parent.Clip : clip;
+                if (declaration.Important) style.ImportantAnimationProperties |= CssAnimationProperty.Clip;
                 break;
             case "visibility":
                 style.Visible = keyword switch
@@ -1451,6 +1484,8 @@ internal sealed partial class HtmlStyles
                 if (inherit) style.Transform = parent.Transform;
                 else if (keyword is "none" or "initial" or "unset") style.Transform = null;
                 else if (CssTransform.IsValid(value)) style.Transform = value;
+                else break;
+                if (declaration.Important) style.ImportantAnimationProperties |= CssAnimationProperty.Transform;
                 break;
             case "transform-origin":
                 if (inherit) style.TransformOrigin = parent.TransformOrigin;
@@ -1939,7 +1974,7 @@ internal sealed partial class HtmlStyles
     {
         if (!value.AsSpan().ContainsAny('v', 'V') || name is not (
             "width" or "height" or "min-width" or "max-width" or "min-height" or "max-height" or
-            "inset" or "top" or "right" or "bottom" or "left" or "transform" or "transform-origin" or
+            "inset" or "top" or "right" or "bottom" or "left" or "transform" or "transform-origin" or "filter" or "clip-path" or
             "margin" or "margin-top" or "margin-right" or "margin-bottom" or "margin-left" or
             "padding" or "padding-top" or "padding-right" or "padding-bottom" or "padding-left" or
             "font-size" or "line-height" or "letter-spacing" or "word-spacing" or "text-indent" or "vertical-align" or
@@ -2089,7 +2124,7 @@ internal sealed partial class HtmlStyles
         return sum.InRange;
     }
 
-    private static bool TryNumber(ReadOnlySpan<char> value, out double number) =>
+    internal static bool TryNumber(ReadOnlySpan<char> value, out double number) =>
         double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out number) && double.IsFinite(number);
 
     private static bool TryBorderWidth(ReadOnlySpan<char> value, out CssLength width)

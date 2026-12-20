@@ -406,6 +406,14 @@ public class JsFunction : JsObject
         NativeConstruct = construct;
     }
 
+    /// <summary>Creates a native callable whose construction logic receives the actual new.target.</summary>
+    public JsFunction(Func<JsValue, JsValue[], JsValue> call, int arity, Func<JsValue[], JsFunction, JsValue> construct)
+        : this(call, arity)
+    {
+        ArgumentNullException.ThrowIfNull(construct);
+        ScriptConstruct = construct;
+    }
+
     public int Arity { get; }
     internal ReadOnlyMemory<char> SourceText { get; init; }
     internal Func<JsValue[], JsValue>? NativeConstruct { get; init; }

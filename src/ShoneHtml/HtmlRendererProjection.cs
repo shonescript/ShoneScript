@@ -59,17 +59,32 @@ internal static class HtmlRendererProjection
         "br", "col", "hr", "img", "input", "link", "style", "wbr"
     };
 
-    internal static HtmlRendererSnapshot Capture(HtmlPage page, Func<IElement, int> getId)
+    internal static HtmlRendererSnapshot Capture(HtmlPage page, Func<IElement, int> getId) => CaptureCore(page, getId, null, null);
+
+    internal static bool FitsDynamicStylesheet(HtmlPage page, IElement link, string css)
+    {
+        try
+        {
+            // Always check the individual sheet, even when the link currently sits under
+            // a branch not sent to the mirror. Check aggregate limits using the same traversal.
+            new Budget().Css(css, MaximumSheetLength);
+            CaptureCore(page, null, link, css);
+            return true;
+        }
+        catch (InvalidDataException) { return false; }
+    }
+
+    private static HtmlRendererSnapshot CaptureCore(HtmlPage page, Func<IElement, int>? getId, IElement? candidate, string? candidateCss)
     {
         var title = page.Title;
         var budget = new Budget();
         budget.Text(title, MaximumTitle);
-        var nodes = new List<HtmlRendererNode>();
-        var ids = new HashSet<int>();
+        var nodes = getId is null ? null : new List<HtmlRendererNode>();
+        var ids = getId is null ? null : new HashSet<int>();
         var visited = 0;
         if (page.Document.DocumentElement is { LocalName: "html" } root)
             Visit(root, 0, 1);
-        return new(title, nodes.ToArray());
+        return new(title, nodes?.ToArray() ?? []);
 
         void Visit(INode node, int parent, int depth)
         {
@@ -77,7 +92,7 @@ internal static class HtmlRendererProjection
             if (node is IText text)
             {
                 budget.Text(text.Data, MaximumText);
-                nodes.Add(new(0, parent, null, text.Data, null, null, null));
+                nodes?.Add(new(0, parent, null, text.Data, null, null, null));
                 return;
             }
             if (node is not IElement element || element.NamespaceUri != NamespaceNames.HtmlUri ||
@@ -85,19 +100,19 @@ internal static class HtmlRendererProjection
                 return;
 
             var tag = element.LocalName;
-            var id = getId(element);
-            Require(id > 0 && ids.Add(id));
+            var id = getId?.Invoke(element) ?? 1;
+            if (ids is not null) Require(id > 0 && ids.Add(id));
             var attributes = CaptureAttributes(element);
             budget.Attributes(tag, attributes);
             var css = tag switch
             {
                 "style" => element.TextContent,
-                "link" => page.GetExternalStyle(element),
+                "link" when HtmlPage.IsStylesheetLink(element) => element == candidate ? candidateCss : page.GetExternalStyle(element),
                 _ => null
             };
             if (css is not null)
                 budget.Css(css, MaximumSheetLength);
-            var pixels = tag switch
+            var pixels = nodes is null ? null : tag switch
             {
                 "img" => page.GetPixels(element),
                 "canvas" => page.GetCanvasPixels(element),
@@ -108,7 +123,7 @@ internal static class HtmlRendererProjection
                 budget.Image(PixelBytes(pixels));
                 pixels = pixels with { Rgba = (byte[])pixels.Rgba.Clone() };
             }
-            nodes.Add(new(id, parent, tag, null, attributes, css, pixels));
+            nodes?.Add(new(id, parent, tag, null, attributes, css, pixels));
             if (!Leaves.Contains(tag))
                 for (var child = node.FirstChild; child is not null; child = child.NextSibling)
                     Visit(child, id, depth + 1);

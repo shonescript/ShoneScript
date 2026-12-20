@@ -89,16 +89,24 @@ internal sealed partial class HtmlScriptHost
         }
     }
 
-    private void QueueMessage(JsObject target, JsValue data, string origin = "") => PostTask("message", () =>
+    private HtmlScriptErrorKind MessageListenerKind(JsObject target) => target switch
     {
-        if (target is MessagePort { Closed: true }) return;
-        var evt = NewEvent("message", false, false);
-        evt.DefineOwnProperty("data", PropertyDescriptor.Data(data));
-        evt.DefineOwnProperty("origin", PropertyDescriptor.Data(JsValue.From(origin)));
-        evt.DefineOwnProperty("source", PropertyDescriptor.Data(target == _window ? JsValue.From(_window) : JsValue.Null));
-        evt.DefineOwnProperty("ports", PropertyDescriptor.Data(JsValue.From(NewArray())));
-        Dispatch(target, evt);
-    });
+        MessagePort => HtmlScriptErrorKind.MessagePortListener,
+        _ when ReferenceEquals(target, _window) => HtmlScriptErrorKind.WindowMessageListener,
+        _ => HtmlScriptErrorKind.Other
+    };
+
+    private void QueueMessage(JsObject target, JsValue data, string origin = "") =>
+        PostTask(target is MessagePort ? "MessagePort message" : "Window message", () =>
+        {
+            if (target is MessagePort { Closed: true }) return;
+            var evt = NewEvent("message", false, false);
+            evt.DefineOwnProperty("data", PropertyDescriptor.Data(data));
+            evt.DefineOwnProperty("origin", PropertyDescriptor.Data(JsValue.From(origin)));
+            evt.DefineOwnProperty("source", PropertyDescriptor.Data(target == _window ? JsValue.From(_window) : JsValue.Null));
+            evt.DefineOwnProperty("ports", PropertyDescriptor.Data(JsValue.From(NewArray())));
+            Dispatch(target, evt);
+        }, MessageListenerKind(target));
 
     // Snapshot ordinary data without exposing a live sender-side object to a later task.
     private JsValue SnapshotMessage(JsValue value)

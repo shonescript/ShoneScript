@@ -12,6 +12,8 @@ internal sealed partial class HtmlScriptHost
     private TaskCompletionSource? _loadCompletion;
     private bool _domContentLoaded;
     private int _asyncScripts;
+    private bool CanContinueScriptLoading => !_page.Lifetime.IsCancellationRequested && _budget.Failure is null &&
+        _loadCompletion?.Task.IsFaulted != true;
     private readonly Dictionary<string, Uri> _moduleImports = new(StringComparer.Ordinal);
 
     internal static bool IsLanguageTag(string name) => name is "js" or "lua" or "py" or "lisp" or "prolog" or "cs";
@@ -38,9 +40,10 @@ internal sealed partial class HtmlScriptHost
     {
         foreach (var script in ReserveScripts(scripts))
         {
-            if (_page.Lifetime.IsCancellationRequested) return;
+            if (!CanContinueScriptLoading) return;
             RunInlineScript(script.Element, script.Element.TextContent, script.Index, script.InvalidSource);
         }
+        if (!CanContinueScriptLoading) return;
         SetReadyState("interactive");
         FireDomContentLoaded();
         CompleteIfReady();
@@ -113,7 +116,7 @@ internal sealed partial class HtmlScriptHost
 
         void AdvanceParser()
         {
-            while (!_page.Lifetime.IsCancellationRequested)
+            while (CanContinueScriptLoading)
             {
                 // Resume at the writer's insertion point, including after a blocking download.
                 for (var i = _writtenScripts.Count - 1; i >= 0; i--) parser.Push(_writtenScripts[i]);
@@ -135,14 +138,14 @@ internal sealed partial class HtmlScriptHost
                     RunInlineScript(script.Element, script.Text, script.Index, script.InvalidSource);
                 }
             }
-            if (_page.Lifetime.IsCancellationRequested) return;
+            if (!CanContinueScriptLoading) return;
             SetReadyState("interactive");
             AdvanceDeferred();
         }
 
         void AdvanceDeferred()
         {
-            if (_page.Lifetime.IsCancellationRequested) return;
+            if (!CanContinueScriptLoading) return;
             if (deferred.TryDequeue(out var next)) { BeginScript(next, AdvanceDeferred); return; }
             FireDomContentLoaded();
             CompleteIfReady();
@@ -159,6 +162,8 @@ internal sealed partial class HtmlScriptHost
 
     private void FireDomContentLoaded()
     {
+        if (!CanContinueScriptLoading) return;
+        BeginIndependentCheckpoint();
         _domContentLoaded = true;
         if (_primary is null) _options.OnDomContentLoaded?.Invoke();
         Dispatch(GetWrapper(_page.Document), NewEvent("DOMContentLoaded", true, false));
@@ -168,6 +173,8 @@ internal sealed partial class HtmlScriptHost
 
     private void SetReadyState(string value)
     {
+        if (!CanContinueScriptLoading) return;
+        BeginIndependentCheckpoint();
         _readyState = value;
         Dispatch(GetWrapper(_page.Document), NewEvent("readystatechange", false, false));
         DrainJobs("readystatechange");
@@ -176,8 +183,9 @@ internal sealed partial class HtmlScriptHost
 
     private void CompleteIfReady()
     {
-        if (!_domContentLoaded || _asyncScripts != 0 || _page.Lifetime.IsCancellationRequested || _readyState == "complete") return;
+        if (!_domContentLoaded || _asyncScripts != 0 || _pendingStyleLinks.Count != 0 || !CanContinueScriptLoading || _readyState == "complete") return;
         SetReadyState("complete");
+        if (!CanContinueScriptLoading) return;
         FireLoad();
         _dedicatedJs?.FireLoad();
         _page.PublishChanges();
@@ -186,9 +194,11 @@ internal sealed partial class HtmlScriptHost
 
     private void FireLoad()
     {
+        if (!CanContinueScriptLoading) return;
+        BeginIndependentCheckpoint();
         Dispatch(_window, NewEvent("load", false, false));
         // Bing's legacy event.custom layer remaps window load listeners onto its onP1 event bus.
-        if (_engine is HtmlJauntScriptHost jaunt && !_budget.Exceeded && !_checkpointFailed)
+        if (_engine is HtmlJauntScriptHost jaunt && _budget.Failure is null && !_checkpointFailed)
             jaunt.DispatchLegacyPageEvent("onP1");
         DrainJobs("load");
     }
@@ -309,7 +319,7 @@ internal sealed partial class HtmlScriptHost
         catch (RendererBudgetException) { }
         catch (InvalidOperationException error) when (Renderer is not null && IsEngineBudgetError(error))
         {
-            TerminateRenderer(error.Message);
+            TerminateRenderer(error.Message, error);
         }
         catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException or InvalidOperationException or
             FormatException or ArgumentException or ShoneJs.Parsing.JsSyntaxException or Jaunt.JsCompileException)
@@ -339,7 +349,7 @@ internal sealed partial class HtmlScriptHost
 
     private void FinishScript(Script script, Action done, bool success)
     {
-        if (_page.Lifetime.IsCancellationRequested) return;
+        if (!CanContinueScriptLoading) return;
         if (script.External || !success)
         {
             Dispatch(GetWrapper(script.Element), NewEvent(success ? "load" : "error", false, false));

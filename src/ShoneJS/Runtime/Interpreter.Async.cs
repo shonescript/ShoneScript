@@ -173,7 +173,7 @@ public sealed partial class Interpreter
             case SwitchStmt selection: return await SwitchAsync(selection);
             case LabelledStmt labelled: return await ExecuteLabelledAsync(labelled);
             case TryStmt attempt: return await TryAsync(attempt);
-            default: return ExecCore(statement);
+            default: return ExecOther(statement);
         }
     }
 
@@ -437,7 +437,7 @@ public sealed partial class Interpreter
             case TypeAssertionExpr assertion: return await EvalAsync(assertion.Expression);
             case SatisfiesExpr satisfies: return await EvalAsync(satisfies.Expression);
             case NonNullExpr assertion: return await EvalAsync(assertion.Expression);
-            default: return EvalCore(expression);
+            default: return EvalOther(expression);
         }
     }
 

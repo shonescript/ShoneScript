@@ -43,12 +43,15 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
     private TextEngine? _textEngine;
     private float _width;
     private float _height;
+    private HtmlViewportRange _viewportRange;
     private LayoutPoint _scrollOffset;
     private bool _disposed;
+    private bool _reducedMotion;
     private IDisposable? _animationTimer;
 
     private readonly record struct PaintTextKey(string Text, HtmlTextStyle Style, HtmlDrawItem.TextPaint? Decoration);
     private readonly record struct MeasureTextKey(string Text, HtmlTextStyle Style);
+    private IDocument? _animationDocument;
     private TimeSpan? _animationStart;
 
     public HtmlAwAUILayoutSurface(HtmlPage page)
@@ -158,6 +161,8 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         _svgSourceChars = 0;
         ClearTextCaches();
         _paintedFrame = null;
+        _animationDocument = null;
+        _animationStart = null;
         _layout.Clear();
         _result = null;
         _frame = null;
@@ -215,78 +220,107 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
             _frame = new HtmlScrollFrame(_result, new LayoutRect(0, 0, width, height), _scrollOffset, NestedOffset);
         }
 
-        if (Root?.Clock is { } clock)
-            _frame.AnimationTime = clock.Now - (_animationStart ??= clock.Now);
-        _frame.NeedsAnimationFrame = false;
-        using var masks = new MaskScope(context.DrawingContext);
-        foreach (var item in _frame.VisibleItems())
+        var frame = _frame;
+        frame.NeedsAnimationFrame = false;
+        frame.AnimationTime = DocumentAnimationTime();
+        if (_result.HasPaintGroups)
+            PaintEffectGroups(context, frame);
+        else
         {
-            var placed = _frame.Place(item);
-            var rect = ToUiRect(placed.Bounds);
-            if (rect.IsEmpty || placed.Clip.IsEmpty) continue;
-            masks.Update(item, rect, ToUiRect(placed.Clip));
-            context.DrawingContext.Save();
-            try
+            foreach (var item in frame.VisibleItems())
             {
-                context.DrawingContext.ClipRect(ToUiRect(placed.Clip));
-                var imageRect = item.ImageBounds is { } imageBounds ? ToUiRect(_frame.Place(item, imageBounds).Bounds) : default;
-                if (item.Geometry is { Matrix: var matrix, Box: var box } geometry)
-                {
-                    if (matrix.Determinant == 0) continue;
-                    // Keep the scroll clip in viewport coordinates. Draw the untransformed fragment
-                    // at its local origin so large document offsets cancel before converting to float.
-                    var x = placed.Bounds.X - Math.Min(0, matrix.A * box.Width) - Math.Min(0, matrix.C * box.Height);
-                    var y = placed.Bounds.Y - Math.Min(0, matrix.B * box.Width) - Math.Min(0, matrix.D * box.Height);
-                    context.DrawingContext.Transform(new System.Numerics.Matrix3x2((float)matrix.A, (float)matrix.B,
-                        (float)matrix.C, (float)matrix.D, (float)x, (float)y));
-                    rect = new UiRect(0, 0, (float)box.Width, (float)box.Height);
-                    if (geometry.Image is { } source) imageRect = ToUiRect(source.Offset(-box.X, -box.Y));
-                }
-                if (item.MarkerType is not null && item.Text is null)
-                {
-                    PaintMarker(context.DrawingContext, item, rect);
-                    continue;
-                }
-                PaintBox(context.DrawingContext, item, rect);
-                if (item.Text is null && _result.RegionsByElement.TryGetValue(item.Element, out var region) && (region.BarX || region.BarY))
-                    PaintScrollBars(context.DrawingContext, region, rect.Inflate(-(float)item.BorderWidth));
-
-                if (item.Element.LocalName == "iframe" && item.ImageBounds is not null)
-                    PaintChild(context, item.Element, imageRect);
-                else if (item.Element.LocalName == "svg" && item.ImageBounds is not null)
-                    PaintInlineSvg(context.DrawingContext, item, imageRect);
-                else if (item.ImageBounds is not null)
-                    PaintReplacedImage(context.DrawingContext, item.Element, imageRect, item.ObjectFit);
-                else if (item.Element.LocalName == "canvas")
-                    PaintReplacedImage(context.DrawingContext, item.Element, rect, "fill");
-
-                if (item.Text is { Length: > 0 } text)
-                    PaintText(context, text, item.TextStyle, rect, item.TextDecoration);
-
-                if (item.ControlBounds is { } controlBounds)
-                {
-                    var controlRect = ToUiRect(_frame.Place(item, controlBounds).Bounds);
-                    ControlHost?.Invoke(item.Element, controlRect);
-                    NativeControlHost?.Place(item.Element, controlRect);
-                    ControlOverlayRequested?.Invoke(item.Element, controlRect);
-                    // Keep a visible, deterministic fallback when no native host is attached.
-                    if (ControlHost is null && ControlOverlayRequested is null && NativeControlHost?.Editing(item.Element) != true)
-                    {
-                        if (item.Geometry is { Control: { } sourceControl, Box: var layoutBox })
-                            controlRect = ToUiRect(sourceControl.Offset(-layoutBox.X, -layoutBox.Y));
-                        PaintControl(context, item, controlRect);
-                    }
-                }
-            }
-            finally
-            {
-                context.DrawingContext.Restore();
+                var placed = frame.Place(item);
+                PaintFragment(context, frame, item, placed.Bounds, placed.Clip);
             }
         }
-        _paintedFrame = _frame;
+        _paintedFrame = frame;
         NativeControlHost?.EndFrame();
-        if (_frame.NeedsAnimationFrame && _animationTimer is null)
-            _animationTimer = Root?.Clock?.Schedule(TimeSpan.FromMilliseconds(16), OnAnimationFrame);
+        if (frame.NeedsAnimationFrame)
+            _animationTimer ??= Root?.Clock?.Schedule(TimeSpan.FromMilliseconds(16), OnAnimationFrame);
+        else if (_animationTimer is not null)
+        {
+            _animationTimer.Dispose();
+            _animationTimer = null;
+        }
+    }
+
+    private TimeSpan DocumentAnimationTime()
+    {
+        if (!ReferenceEquals(_animationDocument, _page.Document))
+        {
+            // document.open() and renderer replacement can reuse this surface, but starting-style
+            // transitions (and motion in general) need a fresh document clock.
+            _animationDocument = _page.Document;
+            _animationStart = null;
+            _paintedFrame = null;
+        }
+        if (Root?.Clock is not { } clock) return TimeSpan.Zero;
+        var now = clock.Now;
+        return now - (_animationStart ??= now);
+    }
+
+    private void PaintFragment(DrawingSurfacePaintContext context, HtmlScrollFrame frame, HtmlDrawItem item, LayoutRect bounds, LayoutRect clip)
+    {
+        var rect = ToUiRect(bounds);
+        var clipRect = ToUiRect(clip);
+        if (rect.IsEmpty || clipRect.IsEmpty || !rect.IsFinite || !clipRect.IsFinite) return;
+        context.DrawingContext.Save();
+        try
+        {
+            context.DrawingContext.ClipRect(clipRect);
+            var imageRect = item.ImageBounds is { } imageBounds ? ToUiRect(frame.Place(item, imageBounds).Bounds) : default;
+            if (item.Geometry is { Matrix: var matrix, Box: var box } geometry)
+            {
+                if (matrix.Determinant == 0) return;
+                // Keep the scroll clip in viewport coordinates. Subtract large document offsets
+                // in doubles before converting the fragment-local transform to floats.
+                var x = bounds.X - Math.Min(0, matrix.A * box.Width) - Math.Min(0, matrix.C * box.Height);
+                var y = bounds.Y - Math.Min(0, matrix.B * box.Width) - Math.Min(0, matrix.D * box.Height);
+                context.DrawingContext.Transform(new System.Numerics.Matrix3x2((float)matrix.A, (float)matrix.B,
+                    (float)matrix.C, (float)matrix.D, (float)x, (float)y));
+                rect = new UiRect(0, 0, (float)box.Width, (float)box.Height);
+                if (geometry.Image is { } source) imageRect = ToUiRect(source.Offset(-box.X, -box.Y));
+            }
+            if (item.MarkerType is not null && item.Text is null)
+            {
+                PaintMarker(context.DrawingContext, item, rect);
+                return;
+            }
+            PaintBox(context.DrawingContext, item, rect);
+            if (item.Text is null && _result is { } result && result.RegionsByElement.TryGetValue(item.Element, out var region) && (region.BarX || region.BarY))
+                PaintScrollBars(context.DrawingContext, region, rect.Inflate(-(float)item.BorderWidth));
+
+            if (item.Element.LocalName == "iframe" && item.ImageBounds is not null)
+                PaintChild(context, item.Element, imageRect);
+            else if (item.Element.LocalName == "svg" && item.ImageBounds is not null)
+                PaintInlineSvg(context.DrawingContext, item, imageRect);
+            else if (item.ImageBounds is not null)
+                PaintReplacedImage(context.DrawingContext, item.Element, imageRect, item.ObjectFit);
+            else if (item.Element.LocalName == "canvas")
+                PaintReplacedImage(context.DrawingContext, item.Element, rect, "fill");
+
+            if (item.Text is { Length: > 0 } text)
+                PaintText(context, text, item.TextStyle, rect, item.TextDecoration);
+
+            if (item.ControlBounds is { } controlBounds)
+            {
+                var controlRect = ToUiRect(frame.Place(item, controlBounds).Bounds);
+                ControlHost?.Invoke(item.Element, controlRect);
+                NativeControlHost?.Place(item.Element, controlRect);
+                ControlOverlayRequested?.Invoke(item.Element, controlRect);
+                // Keep a visible, deterministic fallback when no native host is attached.
+                if (ControlHost is null && ControlOverlayRequested is null && NativeControlHost?.Editing(item.Element) != true)
+                {
+                    if (item.Geometry is { Control: { } sourceControl, Box: var layoutBox })
+                        controlRect = ToUiRect(sourceControl.Offset(-layoutBox.X, -layoutBox.Y));
+                    PaintControl(context, item, controlRect);
+                }
+            }
+        }
+        finally
+        {
+            context.DrawingContext.Restore();
+        }
     }
 
     private void OnAnimationFrame()
@@ -390,23 +424,28 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
 
     private void EnsureLayout(float width, float height, TextEngine textEngine)
     {
-        if (_layoutRevision == _page.LayoutRevision && _textEngine is not null && ReferenceEquals(_textEngine, textEngine) &&
-            Math.Abs(_width - width) < 0.01f && Math.Abs(_height - (_page.GetLayoutMetrics().Height is > 0 and var h ? h : height)) < 0.01f && _result is not null)
+        var reducedMotion = _page.PrefersReducedMotion;
+        var viewport = _page.GetLayoutMetrics();
+        var viewportHeight = viewport.Height > 0 ? (float)viewport.Height : Math.Max(0, height);
+        if (_layoutRevision == _page.LayoutRevision && _reducedMotion == reducedMotion && _viewportRange == viewport.ViewportRange &&
+            ReferenceEquals(_textEngine, textEngine) && Math.Abs(_width - width) < 0.01f &&
+            Math.Abs(_height - viewportHeight) < 0.01f && _result is not null)
             return;
 
         if (_textEngine is null || !ReferenceEquals(_textEngine, textEngine) || _layoutRevision != _page.LayoutRevision)
             ClearTextCaches();
         _textEngine = textEngine;
         _width = Math.Max(1, width);
-        var viewport = _page.GetLayoutMetrics();
-        _height = viewport.Height > 0 ? (float)viewport.Height : Math.Max(0, height);
+        _height = viewportHeight;
+        _viewportRange = viewport.ViewportRange;
         _layoutRevision = _page.LayoutRevision;
+        _reducedMotion = reducedMotion;
         _result = _layout.Get(_page.Document, _layoutRevision, _width,
             (text, style) => MeasureText(text, style, textEngine), _height,
             externalStyleSheet: _page.GetExternalStyle,
             imageSize: element => GetImageSize(element),
             focusedElement: _page.FocusedElement,
-            dark: true);
+            dark: true, viewportRange: _viewportRange, reducedMotion: reducedMotion, animationTime: DocumentAnimationTime());
         _frame = null;
         PublishLayoutBoxes(_result);
         TrimImageCache();
@@ -570,7 +609,10 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
     {
         EnsureLayoutBoxes();
         if (_result is null || _width <= 0 || _height <= 0) return null;
-        var frame = _frame ?? new HtmlScrollFrame(_result, new LayoutRect(0, 0, _width, _height), _scrollOffset, NestedOffset);
+        var frame = _frame ?? new HtmlScrollFrame(_result, new LayoutRect(0, 0, _width, _height), _scrollOffset, NestedOffset)
+        {
+            AnimationTime = _paintedFrame?.AnimationTime ?? DocumentAnimationTime()
+        };
         var point = new LayoutPoint(x, y);
         var hits = new List<IElement>();
         var seen = new HashSet<IElement>(ReferenceEqualityComparer.Instance);
@@ -640,7 +682,7 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         if (_result is null) return null;
         foreach (var item in _result.Items.Reverse())
             if (ReferenceEquals(item.Element, element))
-                return ToUiRect((_frame is null ? item.Bounds : _frame.Place(item).Bounds));
+                return ToUiRect(_frame is null ? item.Bounds : _frame.Place(_frame.Sample(item)).Bounds);
         return null;
     }
 
@@ -658,7 +700,11 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         NativeControlHost?.Sync();
         foreach (var (element, child) in _children.ToArray())
         {
-            if (FrameAddress(element) == child.Address) continue;
+            if (FrameAddress(element) == child.Address)
+            {
+                child.UpdateMotionPreference(_page.PrefersReducedMotion);
+                continue;
+            }
             _children.Remove(element);
             child.Dispose();
         }

@@ -59,6 +59,31 @@ public sealed class HtmlWebComponentsTests
     [Theory]
     [InlineData(JsEngineEnum.ShoneJs)]
     [InlineData(JsEngineEnum.ClearScriptV8)]
+    public void ConstructorsInitializeExistingElementsAndTheirShadowContent(JsEngineEnum engine) => Check(engine, """
+        const host = document.getElementById('host');
+        host.innerHTML = '<feed-card></feed-card>';
+        const original = host.firstChild;
+        let constructed = 0;
+        class FeedBase extends HTMLElement {
+          constructor() { super(); constructed++; this.view = this.attachShadow({mode:'open'}); }
+          titleForCard() { return this.localName; }
+          connectedCallback() { this.view.textContent = this.headline(); }
+        }
+        class FeedCard extends FeedBase {
+          #headline = 'Loaded';
+          constructor() { super(); this.headline = () => this.#headline + ':' + super.titleForCard(); }
+          connectedCallback() { super.connectedCallback(); }
+        }
+        customElements.define('feed-card', FeedCard);
+        const created = new FeedCard();
+        host.appendChild(created);
+        document.title = [original === host.firstChild, original instanceof FeedCard, original.shadowRoot.textContent,
+            created.localName, created.shadowRoot.textContent, constructed].join('|');
+        """, "true|true|Loaded:feed-card|feed-card|Loaded:feed-card|2");
+
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
     public void ShadowRootsAreRealIsolatedSubtrees(JsEngineEnum engine) => Check(engine, """
         var host = document.getElementById('host');
         var root = host.attachShadow({mode:'open'});

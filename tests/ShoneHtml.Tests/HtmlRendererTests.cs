@@ -177,6 +177,22 @@ public sealed class HtmlRendererTests
     }
 
     [Fact]
+    public async Task DepthGuardInPromiseCheckpointAbortsIsolatedRenderer()
+    {
+        await using var worker = await WorkerPipe.StartAsync();
+        await worker.OpenAsync("""
+            <title>Before</title>
+            <script>
+              function recursive() { return recursive(); }
+              Promise.resolve().then(recursive).catch(() => { document.title = 'rejected'; });
+              Promise.resolve().then(() => { document.title = 'residual'; });
+            </script>
+            <script>document.title = 'next script';</script>
+            """);
+        Assert.Equal(1, await worker.Exit.WaitAsync(worker.Token));
+    }
+
+    [Fact]
     public async Task RejectsMalformedOpenPayload()
     {
         await using var worker = await WorkerPipe.StartAsync();
@@ -207,6 +223,83 @@ public sealed class HtmlRendererTests
 
         await worker.WritePollWithResetWireSequenceAsync();
         Assert.Equal(1, await worker.Exit.WaitAsync(worker.Token));
+    }
+
+    [Fact]
+    public async Task BrokersDynamicStylesheetAndAppliesItInMirror()
+    {
+        await using var worker = await WorkerPipe.StartAsync();
+        await worker.OpenAsync("""
+            <title>Waiting for stylesheet</title><p id="target">Styled</p>
+            <script>
+              const link = document.createElement('link');
+              link.id = 'dynamic-sheet';
+              link.setAttribute('rel', 'stylesheet');
+              link.setAttribute('href', '/dynamic.css');
+              link.addEventListener('load', () => { document.title = 'Stylesheet loaded'; });
+              document.head.appendChild(link);
+            </script>
+            """);
+
+        var frame = await worker.ReadAsync(HtmlRendererMessage.Request, Document, 1);
+        var request = frame.Decode(HtmlRendererJson.Default.HtmlRendererRequest);
+        Assert.Equal(HtmlPublicRequestKind.Style, request.Kind);
+        Assert.Equal(Origin + "/dynamic.css", request.Address);
+        Assert.Equal("GET", request.Method);
+        Assert.Null(request.Body);
+        const string css = "#target { color: navy; }";
+        await worker.Wire.WriteAsync(HtmlRendererMessage.Resource, Document, frame.Correlation,
+            Resource("/dynamic.css", css, "text/css"), HtmlRendererJson.Default.HtmlRendererResource, worker.Token);
+
+        var result = await worker.ReadResultAsync(1);
+        var snapshot = Snapshot(result);
+        Assert.Equal("Stylesheet loaded", snapshot.Title);
+        var projectedLink = Assert.Single(snapshot.Nodes, node => node.Tag == "link");
+        Assert.Equal(css, projectedLink.Css);
+        Assert.DoesNotContain("href", projectedLink.Attributes!.Keys);
+
+        using var browser = new HtmlBrowser();
+        using var mirror = HtmlPage.CreateRendererMirror(browser, new Uri(Origin));
+        mirror.ApplyRendererSnapshot(snapshot, result.FocusedId);
+        var link = mirror.Document.GetElementById("dynamic-sheet");
+        Assert.NotNull(link);
+        Assert.Null(link.GetAttribute("href"));
+        Assert.Equal("rgb(0, 0, 128)", mirror.GetComputedStyle(mirror.Document.GetElementById("target")!)["color"]);
+    }
+
+    [Fact]
+    public async Task RejectsOversizedDynamicStylesheetWithoutAbortingWorker()
+    {
+        await using var worker = await WorkerPipe.StartAsync();
+        await worker.OpenAsync("""
+            <title>Waiting for stylesheet</title><button id="run" type="button">Run</button>
+            <script>
+              document.getElementById('run').addEventListener('click', () => { document.title = 'Worker still running'; });
+              const link = document.createElement('link');
+              link.setAttribute('rel', 'stylesheet');
+              link.setAttribute('href', '/oversized.css');
+              link.addEventListener('load', () => { document.title = 'Unexpected stylesheet load'; });
+              link.addEventListener('error', () => { document.title = 'Stylesheet rejected'; });
+              document.head.appendChild(link);
+            </script>
+            """);
+
+        var frame = await worker.ReadAsync(HtmlRendererMessage.Request, Document, 1);
+        var request = frame.Decode(HtmlRendererJson.Default.HtmlRendererRequest);
+        Assert.Equal(HtmlPublicRequestKind.Style, request.Kind);
+        Assert.Equal(Origin + "/oversized.css", request.Address);
+        // Valid CSS under the resource byte cap, but over the 64 KiB per-sheet projection cap.
+        var css = "#run { color: navy; } /*" + new string('x', 64 * 1024) + "*/";
+        await worker.Wire.WriteAsync(HtmlRendererMessage.Resource, Document, frame.Correlation,
+            Resource("/oversized.css", css, "text/css"), HtmlRendererJson.Default.HtmlRendererResource, worker.Token);
+
+        var snapshot = Snapshot(await worker.ReadResultAsync(1));
+        Assert.Equal("Stylesheet rejected", snapshot.Title);
+        Assert.Null(Assert.Single(snapshot.Nodes, node => node.Tag == "link").Css);
+        var mirror = HtmlRendererProjection.Materialize(snapshot);
+        Assert.Empty(mirror.Styles);
+        await worker.ClickAsync(2, mirror.Ids[mirror.Document.GetElementById("run")!]);
+        Assert.Equal("Worker still running", Snapshot(await worker.ReadResultAsync(2)).Title);
     }
 
     private const string PixelPage = """

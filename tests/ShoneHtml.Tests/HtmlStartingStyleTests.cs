@@ -16,6 +16,14 @@ public sealed class HtmlStartingStyleTests
         return Assert.Single(frame.VisibleItems(), item => item.Element.Id == id && item.Text is null);
     }
 
+    private static double Opacity(HtmlScrollFrame frame, HtmlDrawItem item)
+    {
+        var opacity = 1d;
+        for (var group = item.EffectGroup; group is not null; group = group.Parent)
+            opacity *= frame.SampleEffects(group).Opacity;
+        return opacity;
+    }
+
     [Fact]
     public void StartingRuleInterpolatesPaintAndHitTargetButNotLayoutOrComputedStyle()
     {
@@ -33,15 +41,18 @@ public sealed class HtmlStartingStyleTests
         var first = Box(frame, 0);
         Assert.Equal(90, first.Bounds.X);
         Assert.Equal(40, first.LayoutBounds.Width);
-        Assert.Equal(0, first.Background!.Value.A);
-        Assert.Equal(0, Box(frame, .5).Opacity);
+        Assert.Equal(255, first.Background!.Value.A); // applied to the composited subtree, not to each ink
+        Assert.Equal(0, Opacity(frame, Box(frame, .5)));
         Assert.Equal(50, Box(frame, 1).Bounds.X);
-        Assert.Equal(.5, Box(frame, 1).Opacity);
-        Assert.Equal(.25, Box(frame, 1, "child").Opacity);
-        Assert.Equal(64, Assert.Single(frame.VisibleItems(), i => i.Text == "hi").TextStyle.Color.A);
+        Assert.Equal(.5, Opacity(frame, Box(frame, 1)));
+        Assert.Equal(.25, Opacity(frame, Box(frame, 1, "child")));
+        var text = Assert.Single(frame.VisibleItems(), i => i.Text == "hi");
+        Assert.Equal(255, text.TextStyle.Color.A);
+        Assert.Equal(.25, Opacity(frame, text));
         Assert.Equal("child", frame.HitTest(new Point(55, 5))?.Element.Id);
         Assert.Equal(10, Box(frame, 2).Bounds.X);
-        Assert.Equal(1, Box(frame, 3).Opacity);
+        Assert.Equal(1, Opacity(frame, Box(frame, 3)));
+        Assert.False(frame.NeedsAnimationFrame);
         Assert.Equal("1", page.GetComputedStyle(target)["opacity"]);
     }
 
@@ -61,9 +72,9 @@ public sealed class HtmlStartingStyleTests
             """);
         var frame = Frame(page, new());
         var start = Box(frame, 0);
-        Assert.Equal(0, start.Opacity);
+        Assert.Equal(0, Opacity(frame, start));
         Assert.Equal(30, start.Bounds.Y - start.LayoutBounds.Y);
-        Assert.Equal(.5, Box(frame, .5).Opacity, 4);
+        Assert.Equal(.5, Opacity(frame, Box(frame, .5)), 4);
         Assert.Equal(start.LayoutBounds, Box(frame, 1).Bounds);
     }
 
@@ -94,8 +105,28 @@ public sealed class HtmlStartingStyleTests
     {
         using var page = HtmlPage.Parse($"<style>{css}</style><div id='target' style='height:10px'></div>");
         var frame = Frame(page, new());
-        Assert.Equal(.75, Box(frame, 0).Opacity);
-        Assert.Equal(.75, Box(frame, .5).Opacity);
+        Assert.Equal(.75, Opacity(frame, Box(frame, 0)));
+        Assert.Equal(.75, Opacity(frame, Box(frame, .5)));
+    }
+
+    [Fact]
+    public void EntryClockUsesExplicitLayoutTimeForANewDocumentAndDynamicAttach()
+    {
+        using var first = HtmlPage.Parse("<div id='target'></div>");
+        using var second = HtmlPage.Parse("""
+            <style>div { height:20px; transition:opacity 1s linear; @starting-style { opacity:0 } }</style>
+            <div id=target></div><div id=later style="display:none"></div>
+            """);
+        var layout = new HtmlLayout();
+        Frame(first, layout);
+        HtmlScrollFrame At(long version, double time) => new(layout.Get(second.Document, version, 320,
+            (_, _) => new Size(20, 10), animationTime: TimeSpan.FromSeconds(time)), new(0, 0, 320, 240), default);
+        var frame = At(0, 5);
+        Assert.Equal(0, Opacity(frame, Box(frame, 5)));
+        Assert.Equal(.5, Opacity(frame, Box(frame, 5.5)));
+        second.Document.GetElementById("later")!.RemoveAttribute("style");
+        frame = At(1, 8);
+        Assert.Equal(.5, Opacity(frame, Box(frame, 8.5, "later")));
     }
 
     [Fact]
@@ -107,18 +138,21 @@ public sealed class HtmlStartingStyleTests
             """);
         var layout = new HtmlLayout();
         var frame = Frame(page, layout);
-        Assert.Equal(0, Box(frame, 0).Opacity);
-        Assert.Equal(.25, Box(Frame(page, layout, 1), .25).Opacity);
+        Assert.Equal(0, Opacity(frame, Box(frame, 0)));
+        frame = Frame(page, layout, 1);
+        Assert.Equal(.25, Opacity(frame, Box(frame, .25)));
         page.Document.GetElementById("existing")!.ClassName = "enter";
         var target = page.Document.GetElementById("target")!;
         target.SetAttribute("style", "display:none");
         frame = Frame(page, layout, 2);
-        Assert.Equal(1, Box(frame, .5, "existing").Opacity);
+        Assert.Equal(1, Opacity(frame, Box(frame, .5, "existing")));
         target.RemoveAttribute("style");
         frame = Frame(page, layout, 3);
-        Assert.Equal(0, Box(frame, 8).Opacity);
-        Assert.Equal(.5, Box(frame, 8.5).Opacity);
-        Assert.Equal(1, Box(Frame(page, layout, 4), 10).Opacity);
-        Assert.Equal(1, Box(Frame(page, layout, 5), 0).Opacity);
+        Assert.Equal(0, Opacity(frame, Box(frame, 8)));
+        Assert.Equal(.5, Opacity(frame, Box(frame, 8.5)));
+        frame = Frame(page, layout, 4);
+        Assert.Equal(1, Opacity(frame, Box(frame, 10)));
+        frame = Frame(page, layout, 5);
+        Assert.Equal(1, Opacity(frame, Box(frame, 0)));
     }
 }

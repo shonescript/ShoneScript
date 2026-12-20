@@ -125,13 +125,13 @@ internal sealed partial class HtmlScriptHost
             if (_definitions.ContainsKey(name) || _definitions.Values.Any(d => d.Constructor == ctor))
                 throw new JsException(Error("NotSupportedError", "Duplicate custom element definition"));
             _definitions.Add(name, new CustomDefinition(ctor, prototype, observed, formAssociated));
-            ReactToTreeChange(CustomCandidates(_page.Document));
+            InvokeCustomTreeReactions(CustomCandidates(_page.Document));
             if (_waiting.Remove(name, out var waiter)) waiter.Resolve(JsValue.From(ctor));
             return JsValue.Undefined;
         });
         Method(registry, "get", 1, (_, a) => _definitions.TryGetValue(Arg(a, 0).ToJsString(), out var definition)
             ? JsValue.From(definition.Constructor) : JsValue.Undefined);
-        Method(registry, "upgrade", 1, (_, a) => { ReactToTreeChange(CustomCandidates(Node(Arg(a, 0)))); return JsValue.Undefined; });
+        Method(registry, "upgrade", 1, (_, a) => { InvokeCustomTreeReactions(CustomCandidates(Node(Arg(a, 0)))); return JsValue.Undefined; });
         Method(registry, "whenDefined", 1, (_, a) =>
         {
             var name = Arg(a, 0).ToJsString();
@@ -256,9 +256,11 @@ internal sealed partial class HtmlScriptHost
 
     private JsValue ReadScriptProperty(JsObject obj, string key) => _projected?.GetHandler(obj, key) ?? obj.Get(key);
 
-    private JsValue ConstructHtmlElement(JsValue[] args)
+    private JsValue ConstructProjectedHtmlElement(JsValue[] args) =>
+        _projected is not null && Arg(args, 0).Data is JsFunction ctor ? ConstructHtmlElement(ctor) : throw TypeError("Illegal constructor");
+
+    private JsValue ConstructHtmlElement(JsFunction ctor)
     {
-        if (_projected is null || Arg(args, 0).Data is not JsFunction ctor) throw TypeError("Illegal constructor");
         if (_constructing is { } target && target.Constructor == ctor)
         {
             _constructing = null;
@@ -280,57 +282,87 @@ internal sealed partial class HtmlScriptHost
     {
         if (element.LocalName == "script" && IsTrustedInProcess && _page.Browser is not null)
             TrackCreatedScript(element);
-        if (_definitions.ContainsKey(element.LocalName)) ReactToTreeChange(CustomCandidates(element));
+        if (_definitions.ContainsKey(element.LocalName)) InvokeCustomTreeReactions(CustomCandidates(element));
         return Wrap(element);
     }
 
-    // Snapshot the affected branches before a fragment is emptied or user callbacks edit the tree.
-    private List<IElement>? CustomChildren(INode node) => _definitions.Count == 0 ? null : CustomCandidates(node.ChildNodes.ToArray());
+    // Snapshot the affected custom elements and links before a fragment is emptied
+    // or user callbacks edit the tree. Unrelated attribute edits never walk branches.
+    private bool TracksTreeChanges => _definitions.Count != 0 || BrowserOptions is not null;
+    private List<IElement>? CustomChildren(INode node) => TracksTreeChanges ? CustomCandidates(node.ChildNodes.ToArray()) : null;
     private List<IElement>? CustomCandidates(params INode[] roots)
     {
-        if (_definitions.Count == 0) return null;
+        if (!TracksTreeChanges) return null;
         var stack = new Stack<INode>(roots.Reverse());
-        var result = new List<IElement>();
+        List<IElement>? result = null;
         while (stack.TryPop(out var node))
         {
             for (var child = node.LastChild; child is not null; child = child.PreviousSibling) stack.Push(child);
             if (node is not IElement element) continue;
             if (HtmlShadowDom.GetRoot(element) is { } shadow) stack.Push(shadow);
-            if (_definitions.ContainsKey(element.LocalName) && element.NamespaceUri == "http://www.w3.org/1999/xhtml" && element.Owner == _page.Document)
-                result.Add(element);
+            if (BrowserOptions is not null && HtmlPage.IsHtmlLink(element) ||
+                _definitions.ContainsKey(element.LocalName) && element.NamespaceUri == NamespaceNames.HtmlUri && element.Owner == _page.Document)
+                (result ??= []).Add(element);
         }
         return result;
     }
 
     private void ReactToReplacement(INode root, List<IElement>? previous)
     {
-        ReactToTreeChange(previous);
-        ReactToTreeChange(CustomChildren(root));
+        var inserted = CustomChildren(root);
+        UpdateTreeStyleLinks(previous);
+        UpdateTreeStyleLinks(inserted);
+        InvokeCustomTreeReactions(previous);
+        InvokeCustomTreeReactions(inserted);
     }
 
     private void ReactToTreeChange(List<IElement>? elements)
     {
-        if (elements is null || elements.Count == 0) return;
+        UpdateTreeStyleLinks(elements);
+        InvokeCustomTreeReactions(elements);
+    }
+
+    private void UpdateTreeStyleLinks(List<IElement>? elements)
+    {
+        if (elements is null) return;
+        foreach (var element in elements)
+            if (HtmlPage.IsHtmlLink(element))
+            {
+                _page.MarkDirty(); // A loaded sheet can move without changing its URL or generation.
+                UpdateStyleLink(element);
+            }
+    }
+
+    private void InvokeCustomTreeReactions(List<IElement>? elements)
+    {
+        if (_definitions.Count == 0 || elements is null) return;
         if (_reactionDepth >= 64) throw BudgetError("Custom element reaction limit exceeded");
         _reactionDepth++;
         try
         {
             foreach (var element in elements)
             {
+                if (!_definitions.TryGetValue(element.LocalName, out var definition) || element.Owner != _page.Document) continue;
                 if (!_customElements.TryGetValue(element, out var state))
                 {
-                    var definition = _definitions[element.LocalName];
                     state = new CustomState(definition);
                     _customElements.Add(element, state);
                     var wrapper = GetWrapper(element);
                     wrapper.Prototype = definition.Prototype;
-                    // ShoneJs cannot construct a native subclass; upgrade the real node in place
-                    // so its prototype, methods and lifecycle still work without copying expandos.
-                    if (_projected is { } runtime)
+                    // super() adopts the existing node instead of allocating a second DOM object.
+                    // Keep the isolated renderer's existing prototype-only upgrade behavior.
+                    if (Renderer is null)
                     {
                         var previous = _constructing;
                         _constructing = (wrapper, definition.Constructor);
-                        try { runtime.UpgradeElement(wrapper, definition.Constructor, definition.Prototype); }
+                        try
+                        {
+                            if (_projected is { } runtime)
+                                runtime.UpgradeElement(wrapper, definition.Constructor, definition.Prototype);
+                            else if (_engine is HtmlShoneScriptRuntime shone &&
+                                !ReferenceEquals(shone.Engine.Construct(definition.Constructor, [], shone.ExecutionToken).Data, wrapper))
+                                throw TypeError("Custom element constructor must return the element being upgraded");
+                        }
                         catch (JsException error) { _report?.Invoke(new HtmlScriptError("custom element constructor", error)); continue; }
                         finally { _constructing = previous; }
                     }

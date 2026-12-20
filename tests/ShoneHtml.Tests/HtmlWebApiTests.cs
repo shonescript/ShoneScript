@@ -361,6 +361,30 @@ public sealed class HtmlWebApiTests
     [InlineData(JsEngineEnum.ShoneJs)]
     [InlineData(JsEngineEnum.ClearScriptV8)]
     [InlineData(JsEngineEnum.Jaunt)]
+    public async Task UrlConstructorsUseTheLocationAndUrlStringifiers(JsEngineEnum engine)
+    {
+        var errors = new ConcurrentQueue<HtmlScriptError>();
+        await using var server = new BrowserHttpFixture(_ => Response.Text("""
+            <script>
+              const copy = new URL('', window.location);
+              const nested = new URL('feed', copy);
+              let order = '';
+              const viaObjects = URL.parse({toString() { order += 'input'; return '/cards'; }},
+                {toString() { order += '-base'; return location.href; }});
+              copy.href = nested;
+              document.title = [URL.canParse('', document.location), copy.pathname, viaObjects.pathname, order].join('|');
+            </script>
+            """));
+        using var browser = Trusted(errors, engine);
+        await browser.NavigateAsync(server.Address("/news/index")).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Empty(errors);
+        Assert.Equal("true|/news/feed|/cards|input-base", browser.Page!.Title);
+    }
+
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
+    [InlineData(JsEngineEnum.Jaunt)]
     public async Task FetchPreflightAuthorizesCustomHeadersAndCredentials(JsEngineEnum engine)
     {
         var errors = new ConcurrentQueue<HtmlScriptError>();

@@ -9,7 +9,7 @@ internal enum HtmlRendererMessage : ushort { Hello = 1, Open, Input, Poll, Resul
 internal enum HtmlRendererInputKind { Click = 1, Focus, Text, Change, Select, Submit, Address }
 internal sealed record HtmlRendererInput(HtmlRendererInputKind Kind, int Id = 0, string? Text = null, int Index = -1);
 internal sealed record HtmlRendererOpen(HtmlRendererResource Document, int MaximumLoopIterations,
-    int MaximumDocumentNodes = 20_000, int MaximumDocumentDepth = 96);
+    int MaximumDocumentNodes = 20_000, int MaximumDocumentDepth = 96, bool PrefersReducedMotion = false);
 internal sealed record HtmlRendererRequest(HtmlPublicRequestKind Kind, string Address, string Method, byte[]? Body,
     Dictionary<string, string>? Headers, string? Mode = null, string? Redirect = null);
 internal sealed record HtmlRendererNavigation(string Address, string Method, byte[]? Body = null, string? Query = null, bool Replace = false);

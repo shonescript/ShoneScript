@@ -22,8 +22,15 @@ internal sealed partial class HtmlScriptHost
         Accessor(_nodePrototype, "nodeName", e => JsValue.From(Node(e).NodeName));
         Accessor(_nodePrototype, "nodeValue", e => NullableString(Node(e).NodeValue), (e, v) =>
         {
-            Node(e).NodeValue = v.Type == JsType.Null ? "" : v.ToJsString();
-            MarkDomDirty(Node(e));
+            var node = Node(e);
+            var value = v.Type == JsType.Null ? "" : v.ToJsString();
+            if (node is IAttr { OwnerElement: { } owner } attr)
+                SetAttributeFromNode(owner, attr.Name, value, attr.NamespaceUri);
+            else
+            {
+                node.NodeValue = value;
+                MarkDomDirty(node);
+            }
         });
         Accessor(_nodePrototype, "ownerDocument", e => Node(e) is IDocument ? JsValue.Null : Wrap(Node(e).Owner));
         Method(_nodePrototype, "hasChildNodes", 0, (e, _) => JsValue.From(Node(e).FirstChild is not null));
@@ -325,7 +332,7 @@ internal sealed partial class HtmlScriptHost
     private void SetBooleanAttribute(IElement element, string attribute, JsValue value)
     {
         if (value.ToBoolean()) element.SetAttribute(attribute, ""); else element.RemoveAttribute(attribute);
-        MarkDomDirty(element);
+        MarkDomDirty(element, attribute);
     }
 
     private ElementProperties Properties(IElement element) => _properties.GetValue(element, e =>

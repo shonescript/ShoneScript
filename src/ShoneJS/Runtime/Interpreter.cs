@@ -86,8 +86,9 @@ public sealed partial class Interpreter
 
     public Interpreter() : this(enableBigFloat: false) { }
 
-    internal Interpreter(bool enableBigFloat, bool isolateSymbolRegistry = false, bool enableStructuredClone = false)
+    internal Interpreter(bool enableBigFloat, bool isolateSymbolRegistry = false, bool enableStructuredClone = false, bool captureDepthDiagnostics = false)
     {
+        if (captureDepthDiagnostics) _diagnosticFrames = [];
         _env = _varEnv = _global;
         _objectPrototype = Builtins.ObjectBuiltins.Install(SetGlobal, () => _arrayPrototype, out var symbolPrototype, out _functionPrototype,
             (value, prototype) => _primitives!.ToObject(value, prototype));
@@ -151,7 +152,7 @@ public sealed partial class Interpreter
         }
         Builtins.StructuredCloneBuiltins.InstallCaptureStackTrace((JsFunction)GetGlobal("Error").ObjectValue!);
         if (enableStructuredClone) Builtins.StructuredCloneBuiltins.Install(SetGlobal, _objectPrototype, _arrayPrototype);
-        _promises = new Builtins.PromiseBuiltins(_objectPrototype, _arrayPrototype, AttachErrorPrototype, ConsumeStep);
+        _promises = new Builtins.PromiseBuiltins(_objectPrototype, _arrayPrototype, AttachErrorPrototype, ConsumeStep, captureDepthDiagnostics);
         _promises.Install(SetGlobal);
         LinkIntrinsicFunctions();
     }
@@ -264,7 +265,7 @@ public sealed partial class Interpreter
     {
         CheckCancellation();
         if (!System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack())
-            throw new InvalidOperationException("Execution nesting limit exceeded");
+            throw DepthError(JsDepthGuard.InterpreterStack, "Execution nesting limit exceeded");
         if (_executionDepth > 0 && _remainingSteps-- <= 0) throw new InvalidOperationException("Execution step limit exceeded");
     }
 
@@ -290,10 +291,10 @@ public sealed partial class Interpreter
         return promise;
     }
 
-    internal void EnqueueMicrotask(Action callback)
+    internal void EnqueueMicrotask(Action callback, JsJobKind kind = JsJobKind.HostMicrotask)
     {
         CheckCancellation();
-        _promises.Enqueue(callback);
+        _promises.Enqueue(callback, kind);
     }
 
     private static JsValue NarrowBigInt(JsValue[] args, bool signed)
@@ -404,27 +405,52 @@ public sealed partial class Interpreter
 
     private IEnumerable<VarStmt> HoistedVariables(IEnumerable<Stmt> statements)
     {
-        foreach (var statement in statements)
+        // Scope analysis must not consume CLR frames proportional to statement nesting
+        // on top of an already nested JS call. Preserve source order and per-node charging.
+        var pending = new Stack<IEnumerator<Stmt>>();
+        pending.Push(statements.GetEnumerator());
+        try
         {
-            ConsumeStep();
-            var variables = statement switch
+            while (pending.TryPeek(out var frame))
             {
-                VarStmt { Kind: TokenKind.Var } variable => [variable],
-                VarListStmt list => list.Declarations.Where(variable => variable.Kind == TokenKind.Var),
-                BlockStmt block => HoistedVariables(block.Body),
-                LabelledStmt labelled => HoistedVariables([labelled.Body]),
-                WithStmt with => HoistedVariables([with.Body]),
-                WhileStmt loop => HoistedVariables([loop.Body]),
-                DoWhileStmt loop => HoistedVariables([loop.Body]),
-                ForOfStmt loop => HoistedVariables([loop.Init, loop.Body]),
-                ForStmt loop => HoistedVariables(loop.Init is null ? [loop.Body] : [loop.Init, loop.Body]),
-                ForInStmt loop => HoistedVariables([loop.Init, loop.Body]),
-                IfStmt branch => HoistedVariables(branch.Else is null ? [branch.Then] : [branch.Then, branch.Else]),
-                TryStmt attempt => HoistedVariables(new[] { attempt.Body, attempt.CatchBody, attempt.FinallyBody }.OfType<Stmt>()),
-                SwitchStmt selection => HoistedVariables(selection.Cases.SelectMany(clause => clause.Body)),
-                _ => Enumerable.Empty<VarStmt>()
-            };
-            foreach (var variable in variables) yield return variable;
+                if (!frame.MoveNext())
+                {
+                    pending.Pop().Dispose();
+                    continue;
+                }
+                ConsumeStep();
+                var statement = frame.Current;
+                if (statement is VarStmt { Kind: TokenKind.Var } variable)
+                    yield return variable;
+                else if (statement is VarListStmt list)
+                {
+                    foreach (var declaration in list.Declarations)
+                        if (declaration.Kind == TokenKind.Var) yield return declaration;
+                }
+                else
+                {
+                    IEnumerable<Stmt>? children = statement switch
+                    {
+                        BlockStmt block => block.Body,
+                        LabelledStmt labelled => [labelled.Body],
+                        WithStmt with => [with.Body],
+                        WhileStmt loop => [loop.Body],
+                        DoWhileStmt loop => [loop.Body],
+                        ForOfStmt loop => [loop.Init, loop.Body],
+                        ForStmt loop => loop.Init is null ? [loop.Body] : [loop.Init, loop.Body],
+                        ForInStmt loop => [loop.Init, loop.Body],
+                        IfStmt branch => branch.Else is null ? [branch.Then] : [branch.Then, branch.Else],
+                        TryStmt attempt => new[] { attempt.Body, attempt.CatchBody, attempt.FinallyBody }.OfType<Stmt>(),
+                        SwitchStmt selection => selection.Cases.SelectMany(clause => clause.Body),
+                        _ => null
+                    };
+                    if (children is not null) pending.Push(children.GetEnumerator());
+                }
+            }
+        }
+        finally
+        {
+            while (pending.TryPop(out var frame)) frame.Dispose();
         }
     }
 
@@ -475,8 +501,7 @@ public sealed partial class Interpreter
             var value = MakeFunction(function.Parameters, function.Body, scope, isAsync: function.IsAsync,
                 restParameterIndex: function.RestParameterIndex, firstDefaultParameterIndex: function.FirstDefaultParameterIndex,
                 parameterDefaults: function.ParameterDefaults, parameterPatterns: function.ParameterPatterns, isGenerator: function.IsGenerator,
-                sourceText: function.SourceText);
-            value.ObjectValue!.DefineOwnProperty("name", PropertyDescriptor.Data(JsValue.From(function.Name), configurable: true));
+                sourceText: function.SourceText, displayName: function.Name);
             var target = functionScope && parameterScope?.HasOwn(function.Name) == true ? parameterScope
                 : functionScope ? _varEnv : scope;
             if (target.HasOwn(function.Name)) WriteBinding(target, function.Name, value);
@@ -509,11 +534,31 @@ public sealed partial class Interpreter
 
     private Completion Exec(Stmt statement)
     {
-        ConsumeStep();
-        return ExecCore(statement);
+        while (true)
+        {
+            ConsumeStep();
+            switch (statement)
+            {
+                case ExprStmt expression:
+                    return Completion.Normal(Eval(expression.Expression));
+                case IfStmt branch:
+                    var selected = Eval(branch.Test).ToBoolean() ? branch.Then : branch.Else;
+                    if (selected is null) return Completion.Normal(JsValue.Undefined);
+                    statement = selected;
+                    continue;
+                case ForStmt loop:
+                    return For(loop);
+                case SwitchStmt selection:
+                    return Switch(selection);
+                case ReturnStmt returned:
+                    return Completion.Return(returned.Value is null ? JsValue.Undefined : Eval(returned.Value));
+                default:
+                    return ExecOther(statement);
+            }
+        }
     }
 
-    private Completion ExecCore(Stmt statement) => statement switch
+    private Completion ExecOther(Stmt statement) => statement switch
     {
         BlockStmt block => ExecuteBlock(block),
         WithStmt with => ExecuteWith(with),
@@ -522,20 +567,14 @@ public sealed partial class Interpreter
         FunctionStmt or TypeAliasStmt or InterfaceStmt or SyntaxOnlyStmt => Completion.Normal(JsValue.Undefined),
         EnumStmt declaration => Completion.Normal(ExecuteEnum(declaration)),
         ClassStmt declaration => ExecuteClassDeclaration(declaration),
-        ExprStmt expression => Completion.Normal(Eval(expression.Expression)),
-        IfStmt branch => Eval(branch.Test).ToBoolean() ? Exec(branch.Then)
-            : branch.Else is null ? Completion.Normal(JsValue.Undefined) : Exec(branch.Else),
         WhileStmt loop => While(loop.Test, loop.Body),
         DoWhileStmt loop => While(loop.Test, loop.Body, runFirst: true),
-        ForStmt loop => For(loop),
         ForInStmt loop => ForIn(loop).GetResult(),
         ForOfStmt loop => ForOf(loop, resumable: false).GetResult(),
-        SwitchStmt selection => Switch(selection),
         LabelledStmt labelled => ExecuteLabelled(labelled),
         TryStmt attempt => Try(attempt),
         BreakStmt broken => Completion.Break(broken.Label),
         ContinueStmt continued => Completion.Continue(continued.Label),
-        ReturnStmt returned => Completion.Return(returned.Value is null ? JsValue.Undefined : Eval(returned.Value)),
         ThrowStmt thrown => throw new JsException(Eval(thrown.Value)),
         _ => throw new NotSupportedException($"Unsupported statement {statement.GetType().Name}")
     };
@@ -790,7 +829,7 @@ public sealed partial class Interpreter
         int? restParameterIndex = null, int? firstDefaultParameterIndex = null, IReadOnlyList<Expr?>? parameterDefaults = null,
         bool hasArgumentsBinding = true, IReadOnlyList<BindingPattern?>? parameterPatterns = null, bool isGenerator = false,
         bool isClassMethod = false, DerivedConstructorContext? lexicalDerivedThis = null, bool isDerivedConstructor = false,
-        ReadOnlyMemory<char> sourceText = default)
+        ReadOnlyMemory<char> sourceText = default, string? displayName = null)
     {
         if (name is not null) closure = new EnvironmentRecord(closure);
         var strict = isClassMethod || _strict || body?.IsStrict == true;
@@ -800,12 +839,23 @@ public sealed partial class Interpreter
         var module = _activeModule;
         var scriptUrl = _scriptUrl;
         JsFunction? function = null;
-        function = new JsFunction((receiver, arguments) => RunGuarded(() =>
+        function = new JsFunction(InvokeFunction, Math.Min(firstDefaultParameterIndex ?? parameters.Count, restParameterIndex ?? parameters.Count))
         {
+            SourceText = sourceText,
+            DefaultConstructionPrototype = constructible ? _objectPrototype : null
+        };
+
+        JsValue InvokeFunction(JsValue receiver, JsValue[] arguments)
+        {
+            // A same-realm script call already owns an execution budget and cancellation
+            // scope. Keep the per-call step/depth checks without another CLR guard frame.
+            if (!ReferenceEquals(_executingInterpreter, this)) return RunGuarded(() => InvokeFunction(receiver, arguments));
             ConsumeStep();
-            if (_callDepth >= 512) throw new InvalidOperationException("Call depth limit exceeded");
+            if (_callDepth >= 512) throw DepthError(JsDepthGuard.FunctionCallDepth, "Call depth limit exceeded");
             _callDepth++;
-            _callStack.Add(name ?? function?.GetOwnProperty("name")?.Value?.Data as string ?? "<anonymous>");
+            var frameName = name ?? function?.GetOwnProperty("name")?.Value?.Data as string ?? "<anonymous>";
+            _callStack.Add(frameName);
+            PushDiagnosticFrame(displayName ?? frameName, module?.Url ?? scriptUrl, body?.Span ?? expressionBody?.Span);
             var previous = CaptureContext();
             var previousDerivedThis = _derivedConstructor;
             _derivedConstructor = isDerivedConstructor ? previousDerivedThis : lexicalDerivedThis;
@@ -834,16 +884,14 @@ public sealed partial class Interpreter
                 RestoreContext(previous);
                 _derivedConstructor = previousDerivedThis;
                 _callStack.RemoveAt(_callStack.Count - 1);
+                PopDiagnosticFrame();
                 _callDepth--;
             }
-        }), Math.Min(firstDefaultParameterIndex ?? parameters.Count, restParameterIndex ?? parameters.Count))
-        {
-            SourceText = sourceText,
-            DefaultConstructionPrototype = constructible ? _objectPrototype : null
-        };
+        }
+
         function.Prototype = _functionPrototype;
-        if (name is not null)
-            function.DefineOwnProperty("name", PropertyDescriptor.Data(JsValue.From(name), configurable: true));
+        if ((displayName ?? name) is { } functionName)
+            function.DefineOwnProperty("name", PropertyDescriptor.Data(JsValue.From(functionName), configurable: true));
         if (isGenerator)
         {
             var prototype = new JsObject { Prototype = isAsync ? _asyncGeneratorPrototype : _generatorPrototype };

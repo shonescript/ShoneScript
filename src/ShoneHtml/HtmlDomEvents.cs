@@ -180,6 +180,7 @@ internal sealed partial class HtmlScriptHost
     private bool DispatchHostEvent(JsObject target, DomEvent evt)
     {
         if (_page.Lifetime.IsCancellationRequested) return true;
+        BeginIndependentCheckpoint();
         var result = Dispatch(target, evt);
         if (_dispatchDepth == 0)
         {
@@ -244,6 +245,7 @@ internal sealed partial class HtmlScriptHost
         evt.Current = JsValue.From(target);
         evt.Phase = phase;
         var arguments = new[] { JsValue.From(evt) };
+        var errorKind = evt.Type == "message" ? MessageListenerKind(target) : HtmlScriptErrorKind.Other;
         if ((snapshot ?? Snapshot(target, evt.Type)) is { } listeners)
         {
             foreach (var entry in listeners.Copy)
@@ -257,7 +259,7 @@ internal sealed partial class HtmlScriptHost
                     if (entry.Callback is JsFunction function) _engine.Invoke(function, evt.Current, arguments);
                     else if (entry.Callback.Get("handleEvent").Data is JsFunction handler)
                         _engine.Invoke(handler, JsValue.From(entry.Callback), arguments);
-                });
+                }, kind: errorKind);
                 evt.Passive = false;
             }
         }
@@ -269,7 +271,7 @@ internal sealed partial class HtmlScriptHost
                 if (listener.Data is JsFunction handler &&
                     _engine.Invoke(handler, evt.Current, arguments).Equals(JsValue.From(false)) && evt.Cancelable)
                     evt.Prevented = true;
-            });
+            }, kind: errorKind);
     }
 
     private static void Remove(List<Listener> list, Listener entry)

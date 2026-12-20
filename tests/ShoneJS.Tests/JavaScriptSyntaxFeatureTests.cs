@@ -36,6 +36,27 @@ public sealed class JavaScriptSyntaxFeatureTests
         Assert.NotNull(parsed);
     }
 
+    [Fact]
+    public void TaggedTemplatePassesFrozenRawAndCookedArraysWithStableSiteIdentity()
+    {
+        var result = new JsEngine().Evaluate("""
+            let last;
+            const tag = { name: 'receiver', read(strings, value) {
+              if (this.name !== 'receiver' || !Array.isArray(strings) || !Array.isArray(strings.raw) ||
+                  !Object.isFrozen(strings) || !Object.isFrozen(strings.raw) ||
+                  Object.getOwnPropertyDescriptor(strings, 'raw').enumerable || value !== 42 ||
+                  strings[0] !== 'a\n' || strings.raw[0] !== 'a\\n' || strings[1] !== 'b' || strings.raw[1] !== 'b')
+                throw new Error('Invalid template object');
+              const same = last === strings;
+              last = strings;
+              return same;
+            }};
+            const evaluateSite = () => tag.read`a\n${42}b`;
+            !evaluateSite() && evaluateSite() && !tag.read`a\n${42}b`;
+            """);
+        Assert.True(result.ToBoolean());
+    }
+
     [Theory]
     [InlineData("class A{ get #x(){ return 1; } }")]
     [InlineData("class A{ static { this.ready = true; } }")]

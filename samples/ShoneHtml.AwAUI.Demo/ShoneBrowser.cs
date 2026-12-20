@@ -1,4 +1,5 @@
 using System;
+using AwAUI.Platform;
 using AwAUI.Threading;
 using ShoneHtml.SiteCompare;
 using AwAUI.UI;
@@ -23,6 +24,7 @@ public sealed class ShoneBrowser : Component
     private readonly Action<WebNavigationCompletedEventArgs> _webViewNavigationCompletedHandler;
     private SynchronizationContext? _previousSynchronizationContext;
     private Timer? _framePump;
+    private IReducedMotionPreference? _reducedMotionPreference;
     private bool _mounted;
     private bool _lightContextInstalled;
 
@@ -358,6 +360,15 @@ public sealed class ShoneBrowser : Component
         _browserContext.Attach();
         _browser.Changed += _browserChangedHandler;
         _mounted = true;
+        // Publish the preference before navigation can run any inline matchMedia queries.
+        _reducedMotionPreference = Root?.Host?.Window.GetFeature<IReducedMotionPreference>();
+        if (_reducedMotionPreference is { } preference)
+        {
+            preference.PrefersReducedMotionChanged += OnReducedMotionChanged;
+            _browser.PrefersReducedMotion = preference.PrefersReducedMotion;
+        }
+        else if (Root?.Pipeline is RenderPipeline pipeline)
+            _browser.PrefersReducedMotion = pipeline.StyleEngine.Environment.Media.PrefersReducedMotion;
         if (_useSystemKernel.Peek()) Navigate();
         else
         {
@@ -367,9 +378,17 @@ public sealed class ShoneBrowser : Component
         }
     }
 
+    private void OnReducedMotionChanged(bool value) => _browserContext.Post(_ =>
+    {
+        if (_mounted) _browser.PrefersReducedMotion = value;
+    }, null);
+
     protected override void OnUnmount()
     {
         _mounted = false;
+        if (_reducedMotionPreference is { } preference)
+            preference.PrefersReducedMotionChanged -= OnReducedMotionChanged;
+        _reducedMotionPreference = null;
         StopFramePump();
         _browser.Changed -= _browserChangedHandler;
         RestoreLightweightContext();

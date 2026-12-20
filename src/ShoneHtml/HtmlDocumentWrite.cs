@@ -51,7 +51,9 @@ internal sealed partial class HtmlScriptHost
         CheckInsert(parent, fragment);
         AccountNode(fragment, includeRoot: false);
         var scripts = active ? fragment.QuerySelectorAll("script").ToArray() : [];
+        var changes = CustomCandidates(fragment);
         parent.InsertBefore(fragment, before?.Parent == parent ? before : null);
+        UpdateTreeStyleLinks(changes);
         MarkDomDirty(parent);
         foreach (var element in scripts)
         {

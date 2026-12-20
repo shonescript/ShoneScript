@@ -301,6 +301,101 @@ public sealed class HtmlPageTests
         AssertError(Assert.Single(errors), "script[1] Promise jobs", "limit");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LoadingSurvivesALocalDepthFailureInAnExternalCheckpoint(bool useHostMicrotask)
+    {
+        var errors = new List<HtmlScriptError>();
+        var schedule = useHostMicrotask ? "queueMicrotask(fail);" : "Promise.resolve().then(fail).catch(() => { document.title += 'rejected;'; });";
+        var failedScript = """
+            function descend() { return descend(); }
+            function fail() {
+                document.title += 'once;';
+                Promise.resolve().then(() => { document.title += 'retry;'; });
+                try { descend(); } catch (e) { document.title += 'caught;'; }
+            }
+            """ + schedule + "Promise.resolve().then(() => { document.title += 'residual;'; });";
+        await using var server = new BrowserHttpFixture(request => request.Target switch
+        {
+            "/failed.js" => BrowserHttpFixture.Response.Text(failedScript, "text/javascript"),
+            _ => BrowserHttpFixture.Response.Text("""
+                <title>start;</title><script src="/failed.js"></script>
+                <script>
+                  Promise.resolve().then(() => { document.title += 'one;'; throw 'ordinary;'; }).catch(e => { document.title += e; });
+                  Promise.resolve().then(() => { document.title += 'two;'; });
+                  document.addEventListener('DOMContentLoaded', () => {
+                    Promise.resolve().then(() => { document.title += 'dcl;'; });
+                  });
+                  window.addEventListener('load', () => {
+                    Promise.resolve().then(() => { document.title += document.readyState + ';'; });
+                  });
+                </script>
+                """)
+        });
+        using var browser = new HtmlBrowser(new HtmlBrowserOptions
+        {
+            ScriptMode = HtmlBrowserScriptMode.TrustedInProcess,
+            ScriptOptions = new() { ScriptEngine = JsEngineEnum.ShoneJs, CaptureShoneJsDepthDiagnostics = true, OnScriptError = errors.Add }
+        });
+        await browser.NavigateAsync(server.Root).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal("start;once;one;two;ordinary;dcl;complete;", browser.Page!.Title);
+        var error = Assert.Single(errors);
+        Assert.Equal(HtmlScriptErrorKind.PromiseCheckpoint, error.Kind);
+        Assert.True(error.IsBudgetExceeded);
+        var diagnostic = Assert.IsType<ShoneJs.JsDepthDiagnostic>(ShoneJs.JsDepthDiagnostic.FromException(error.Exception));
+        Assert.Equal(useHostMicrotask ? ShoneJs.JsJobKind.HostMicrotask : ShoneJs.JsJobKind.PromiseFulfillReaction, diagnostic.Job?.Kind);
+        Assert.Contains("/failed.js", diagnostic.ScriptUrl);
+    }
+
+    [Fact]
+    public async Task NonrecoverableLoadingCheckpointRetainsOriginalBudgetError()
+    {
+        var errors = new List<HtmlScriptError>();
+        using var page = HtmlPage.Parse("""
+            <title>before</title>
+            <script>
+              function loop() { Promise.resolve().then(loop); }
+              Promise.resolve().then(loop);
+            </script>
+            <script>document.title = 'after';</script>
+            """, new() { EnableScripts = false });
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => page.LoadScriptsAsync(new()
+        {
+            ScriptEngine = JsEngineEnum.ShoneJs, MaximumLoopIterations = 4, OnScriptError = errors.Add
+        }));
+        var error = Assert.Single(errors);
+        Assert.Equal(HtmlScriptErrorKind.PromiseCheckpoint, error.Kind);
+        Assert.True(error.IsBudgetExceeded);
+        Assert.Same(error.Exception, failure.InnerException);
+        Assert.Equal("before", page.Title);
+    }
+
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
+    public void ClassMethodNamesDoNotShadowEnclosingBindingsInPromiseJobs(JsEngineEnum engine)
+    {
+        var errors = new List<HtmlScriptError>();
+        using var page = HtmlPage.Parse("""
+            <script>
+              const suffix = 'lexical';
+              class Reporter {
+                encodeURIComponent(value) { return value != null && encodeURIComponent(value) || ''; }
+                suffix() { return suffix; }
+                ['method']() { return this.suffix(); }
+              }
+              Promise.resolve().then(function report() {
+                const reporter = new Reporter();
+                document.title = [reporter.encodeURIComponent('one two'), reporter.encodeURIComponent(null),
+                  reporter.encodeURIComponent.name, reporter.method(), reporter.method.name].join('|');
+              });
+            </script>
+            """, new() { ScriptEngine = engine, OnScriptError = errors.Add });
+        Assert.Empty(errors);
+        Assert.Equal("one%20two||encodeURIComponent|lexical|method", page.Title);
+    }
+
     [Fact]
     public void OuterHtmlReplacesInParentContextAndPreservesDetachedReferences()
     {

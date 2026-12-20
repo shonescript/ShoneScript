@@ -79,6 +79,7 @@ public sealed class HtmlBrowser : IDisposable
     private long _documentId;
     private long _nextDocumentId;
     private bool _disposed;
+    private volatile bool _prefersReducedMotion;
 
     public HtmlBrowser(HtmlBrowserOptions? options = null, SynchronizationContext? context = null)
     {
@@ -94,6 +95,7 @@ public sealed class HtmlBrowser : IDisposable
         if (Options.RequestTimeout <= TimeSpan.Zero || Options.RequestTimeout.TotalMilliseconds > int.MaxValue)
             throw new ArgumentOutOfRangeException(nameof(options), "Request timeout must be positive and finite.");
         ArgumentNullException.ThrowIfNull(Options.ScriptOptions);
+        _prefersReducedMotion = Options.ScriptOptions.PrefersReducedMotion;
         ValidateScriptEngine(Options.ScriptOptions.ScriptEngine, requireRunnable: false);
         ScriptEngine = Options.ScriptOptions.ScriptEngine;
         Options.ScriptOptions.ValidateLimits();
@@ -112,6 +114,17 @@ public sealed class HtmlBrowser : IDisposable
     public JsEngineEnum ScriptEngine { get; private set; }
     private volatile HtmlPage? _page;
     public HtmlPage? Page { get => _page; private set => _page = value; }
+    /// <summary>Host reduced-motion preference for this browsing context, including future navigations.</summary>
+    public bool PrefersReducedMotion
+    {
+        get => _prefersReducedMotion;
+        set => Run(() =>
+        {
+            if (_disposed || _prefersReducedMotion == value) return;
+            _prefersReducedMotion = value;
+            Page?.MotionPreferenceChanged();
+        });
+    }
     public Uri? Address => Page?.Address;
     public bool CanGoBack => _index > 0;
     public bool CanGoForward => _index + 1 < _history.Count;
@@ -338,7 +351,7 @@ public sealed class HtmlBrowser : IDisposable
                 try
                 {
                     (renderer, initial) = await HtmlRendererSession.OpenAsync(scope, resource, ++_rendererGeneration,
-                        Options, operation.Token, pending.Lifetime);
+                        Options, operation.Token, pending.Lifetime, PrefersReducedMotion);
                     pending.ApplyRendererSnapshot(initial.Snapshot!, initial.FocusedId);
                     pending.AttachRenderer(renderer);
                 }

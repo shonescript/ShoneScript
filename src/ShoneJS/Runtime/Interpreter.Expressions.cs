@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Sdcb.Arithmetic;
+using System.Runtime.CompilerServices;
 using System.Text;
 using ShoneJs.Parsing;
 
@@ -20,11 +21,31 @@ public sealed partial class Interpreter
 
     private JsValue Eval(Expr expression)
     {
-        ConsumeStep();
-        return EvalCore(expression);
+        // Calls often occur in long chains of comma expressions and conditionals.
+        // Dispatch them here rather than retaining the general evaluator frame on
+        // each call. The selected/tail expression still consumes its own step.
+        while (true)
+        {
+            ConsumeStep();
+            switch (expression)
+            {
+                case CallExpr call:
+                    return Call(call.Target, call.Arguments);
+                case ConditionalExpr condition:
+                    expression = Eval(condition.Test).ToBoolean() ? condition.Then : condition.Else;
+                    continue;
+                case SequenceExpr sequence:
+                    if (sequence.Expressions.Count == 0) return JsValue.Undefined;
+                    for (var i = 0; i < sequence.Expressions.Count - 1; i++) Eval(sequence.Expressions[i]);
+                    expression = sequence.Expressions[^1];
+                    continue;
+                default:
+                    return EvalOther(expression);
+            }
+        }
     }
 
-    private JsValue EvalCore(Expr expression) => expression switch
+    private JsValue EvalOther(Expr expression) => expression switch
     {
         LiteralExpr literal => literal.Value switch
         {
@@ -58,7 +79,6 @@ public sealed partial class Interpreter
         DestructuringAssignExpr assignment => AssignDestructuring(assignment.Pattern, Eval(assignment.Value)),
         CompoundAssignExpr assignment => Assign(assignment.Target, assignment.Value, assignment.Op),
         UpdateExpr update => Update(update),
-        CallExpr call => Call(call.Target, call.Arguments),
         NewExpr call => Construct(call),
         FunctionExpr function => MakeFunction(function.Parameters, function.Body, _env, function.Name, function.IsMethod,
             isAsync: function.IsAsync, isGenerator: function.IsGenerator, restParameterIndex: function.RestParameterIndex,
@@ -73,8 +93,6 @@ public sealed partial class Interpreter
         ArrayExpr array => MakeArray(array),
         ObjectExpr obj => MakeObject(obj),
         DocumentExpr document => MakeDocument(document),
-        ConditionalExpr condition => Eval(condition.Test).ToBoolean() ? Eval(condition.Then) : Eval(condition.Else),
-        SequenceExpr sequence => sequence.Expressions.Aggregate(JsValue.Undefined, (_, item) => Eval(item)),
         YieldExpr => throw JsException.TypeError("yield requires an executing generator"),
         TypeAssertionExpr assertion => Eval(assertion.Expression),
         SatisfiesExpr satisfies => Eval(satisfies.Expression),
@@ -95,7 +113,7 @@ public sealed partial class Interpreter
         if (binding is null) throw JsException.ReferenceError("super is not available here");
         var baseObject = binding.Read("super").ObjectValue ?? throw JsException.TypeError("Cannot read super property");
         var key = Builtins.ObjectBuiltins.ToPropertyKey(Eval(member.Key));
-        return new Reference(ReferenceKind.SuperMember, this, key, value: JsValue.From(baseObject), superReceiver: _this);
+        return new Reference(ReferenceKind.SuperMember, this, key, value: JsValue.From(baseObject), superReceiver: GetThis());
     }
 
     private JsValue MakeClass(ClassExpr definition)
@@ -152,17 +170,26 @@ public sealed partial class Interpreter
             elementKeys[element] = (key, privateSlot);
             if (element.Method is { } method)
             {
-                if (element.IsConstructor) { constructor = MakeFunction(method.Parameters, method.Body, classScope, isMethod: true,
-                    restParameterIndex: method.RestParameterIndex, firstDefaultParameterIndex: method.FirstDefaultParameterIndex, isGenerator: method.IsGenerator,
-                    parameterDefaults: method.ParameterDefaults, parameterPatterns: method.ParameterPatterns, isClassMethod: true, isDerivedConstructor: definition.SuperClass is not null).Data as JsFunction; continue; }
+                if (element.IsConstructor)
+                {
+                    var constructorScope = new EnvironmentRecord(classScope);
+                    constructorScope.Declare("__shone_super_base", instanceSuperBase);
+                    constructor = MakeFunction(method.Parameters, method.Body, constructorScope, isMethod: true,
+                        restParameterIndex: method.RestParameterIndex, firstDefaultParameterIndex: method.FirstDefaultParameterIndex, isGenerator: method.IsGenerator,
+                        parameterDefaults: method.ParameterDefaults, parameterPatterns: method.ParameterPatterns, isClassMethod: true,
+                        isDerivedConstructor: definition.SuperClass is not null).Data as JsFunction;
+                    continue;
+                }
                 var methodScope = new EnvironmentRecord(classScope);
                 var superBase = element.IsStatic
                     ? definition.SuperClass is null ? JsValue.From(_objectPrototype) : superConstructor is null ? JsValue.Null : JsValue.From(superConstructor)
                     : definition.SuperClass is null ? JsValue.From(_objectPrototype) : superPrototype is null ? JsValue.Null : JsValue.From(superPrototype);
                 methodScope.Declare("__shone_super_base", superBase);
-                var value = MakeFunction(method.Parameters, method.Body, methodScope, name: privateSlot?.Name ?? key.String ?? $"[Symbol.{key.Symbol!.Description}]", isMethod: true,
+                // A method's name property is not a lexical binding in its body.
+                var value = MakeFunction(method.Parameters, method.Body, methodScope, isMethod: true,
                     isAsync: method.IsAsync, isGenerator: method.IsGenerator, restParameterIndex: method.RestParameterIndex, firstDefaultParameterIndex: method.FirstDefaultParameterIndex,
-                    parameterDefaults: method.ParameterDefaults, parameterPatterns: method.ParameterPatterns, isClassMethod: true, sourceText: method.SourceText);
+                    parameterDefaults: method.ParameterDefaults, parameterPatterns: method.ParameterPatterns, isClassMethod: true, sourceText: method.SourceText,
+                    displayName: privateSlot?.Name ?? key.String ?? $"[Symbol.{key.Symbol!.Description}]");
                 if (privateSlot is not null)
                 {
                     if (element.AccessorKind is ObjectPropertyKind.Getter or ObjectPropertyKind.Setter)
@@ -365,16 +392,36 @@ public sealed partial class Interpreter
         return JsValue.From(builder.ToString());
     }
 
+    private readonly ConditionalWeakTable<TaggedTemplateExpr, JsArray> _templateSites = new();
+
     private JsValue TaggedTemplate(TaggedTemplateExpr tagged)
     {
-        var tag = Eval(tagged.Tag);
-        if (tag.Data is not JsFunction function) throw JsException.TypeError("Tagged template target is not callable");
-        var strings = new JsArray { Prototype = _arrayPrototype };
-        foreach (var quasi in tagged.Template.Quasis) strings.Add(JsValue.From(quasi.Cooked));
+        var reference = IsReference(tagged.Tag) ? Resolve(tagged.Tag) : ValueReference(Eval(tagged.Tag));
+        var tag = reference.Read();
         var args = new JsValue[1 + tagged.Template.Expressions.Count];
+        if (!_templateSites.TryGetValue(tagged, out var strings))
+            _templateSites.Add(tagged, strings = MakeTemplateObject(tagged));
         args[0] = JsValue.From(strings);
         for (var i = 0; i < tagged.Template.Expressions.Count; i++) args[i + 1] = Eval(tagged.Template.Expressions[i]);
-        return function.Call(JsValue.Undefined, args);
+        if (tag.Data is not JsFunction { IsCallable: true } function) throw JsException.TypeError("Tagged template target is not callable");
+        return function.Call(reference.Receiver, args);
+    }
+
+    private JsArray MakeTemplateObject(TaggedTemplateExpr site)
+    {
+        // Each template site has one frozen cooked array and one frozen raw array per realm.
+        var strings = new JsArray { Prototype = _arrayPrototype };
+        var raw = new JsArray { Prototype = _arrayPrototype };
+        foreach (var quasi in site.Template.Quasis)
+        {
+            ConsumeStep();
+            strings.Add(JsValue.From(quasi.Cooked));
+            raw.Add(JsValue.From(quasi.Raw));
+        }
+        var rawValue = Builtins.ObjectBuiltins.SetIntegrityLevel(JsValue.From(raw), freeze: true);
+        strings.DefineOwnProperty("raw", PropertyDescriptor.Data(rawValue));
+        Builtins.ObjectBuiltins.SetIntegrityLevel(JsValue.From(strings), freeze: true);
+        return strings;
     }
 
     private enum ReferenceKind { Value, Binding, GlobalBinding, GlobalProperty, WithBinding, Member, SuperMember, PrivateMember }
@@ -509,11 +556,18 @@ public sealed partial class Interpreter
             current = segment switch
             {
                 ChainMember member => MemberReference(value, member.Key),
-                ChainCall call => ValueReference(Invoke(value, current.Receiver, call.Arguments, chain)),
+                ChainCall call => ValueReference(InvokeChain(value, current.Receiver, call.Arguments, chain)),
                 _ => throw new NotSupportedException($"Unsupported chain segment {segment.GetType().Name}")
             };
         }
         return current;
+    }
+
+    private JsValue InvokeChain(JsValue function, JsValue receiver, List<Expr> arguments, OptionalChainExpr chain)
+    {
+        var values = EvaluateArguments(arguments);
+        if (function.ObjectValue is not JsFunction { IsCallable: true } callable) throw NotCallable(chain, function);
+        return callable.Call(receiver, values);
     }
 
     private static Reference ValueReference(JsValue value) => new(ReferenceKind.Value, value: value);
@@ -761,13 +815,11 @@ public sealed partial class Interpreter
     {
         var reference = IsReference(target) ? Resolve(target) : ValueReference(Eval(target));
         var function = reference.Read();
-        if (target is IdentifierExpr { Name: "eval" } && function.Data is JsFunction callable &&
-            ReferenceEquals(callable, _evalFunction))
-        {
-            var values = EvaluateArguments(arguments);
-            return EvaluateEval(values.Length == 0 ? JsValue.Undefined : values[0], direct: true);
-        }
-        return Invoke(function, reference.Receiver, arguments, target);
+        var directEval = target is IdentifierExpr { Name: "eval" } && function.Data is JsFunction eval && ReferenceEquals(eval, _evalFunction);
+        var values = EvaluateArguments(arguments);
+        if (directEval) return EvaluateEval(values.Length == 0 ? JsValue.Undefined : values[0], direct: true);
+        if (function.ObjectValue is not JsFunction { IsCallable: true } callable) throw NotCallable(target, function);
+        return callable.Call(reference.Receiver, values);
     }
 
     private static JsException NotCallable(Expr target, JsValue value, bool construct = false)
@@ -788,13 +840,6 @@ public sealed partial class Interpreter
         var start = target.Span.Start;
         var expected = construct ? "a constructor" : "callable";
         return JsException.TypeError($"{Describe(target, 6)} is not {expected} ({value.Type}) at {start.Line}:{start.Column}");
-    }
-
-    private JsValue Invoke(JsValue function, JsValue receiver, List<Expr> arguments, Expr target)
-    {
-        var values = EvaluateArguments(arguments);
-        if (function.ObjectValue is not JsFunction { IsCallable: true } callable) throw NotCallable(target, function);
-        return callable.Call(receiver, values);
     }
 
     private JsValue Construct(NewExpr expression)

@@ -379,7 +379,7 @@ public sealed partial class HtmlLayout
                 {
                     var rect = vertical ? new Rect(x + xs[line] - width / 2, y + ys[slot], width, ys[slot + 1] - ys[slot])
                         : new Rect(x + xs[slot], y + ys[line] - width / 2, xs[slot + 1] - xs[slot], width);
-                    plane.Items.Add(new(new(rect, table, color, default, 0, null, style.Text, Opacity: style.Opacity)));
+                    plane.Items.Add(new(new(rect, table, color, default, 0, null, style.Text)));
                 }
             }
         }

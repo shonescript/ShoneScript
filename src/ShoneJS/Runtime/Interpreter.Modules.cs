@@ -37,7 +37,7 @@ public sealed partial class Interpreter
             {
                 var target = ResolveSpecifier(parent, referrer, specifier);
                 // Import never evaluates the target in the caller's current turn.
-                EnqueueMicrotask(() => _promises.Observe(EvaluateModule(target), resolve, reject));
+                EnqueueMicrotask(() => _promises.Observe(EvaluateModule(target), resolve, reject), JsJobKind.ModuleImport);
             }
         }
         catch (JsException error)

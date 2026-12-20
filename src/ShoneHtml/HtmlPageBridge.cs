@@ -12,14 +12,14 @@ public sealed partial class HtmlPage
     public IReadOnlyList<HtmlStylesheetSnapshot> GetStylesheets()
     {
         var result = new List<HtmlStylesheetSnapshot>();
-        foreach (var node in Document.QuerySelectorAll("style,link[rel~='stylesheet']"))
+        foreach (var node in Document.QuerySelectorAll("style,link"))
         {
             if (node.LocalName == "style")
             {
                 result.Add(new(null, HtmlStyles.SheetText(node), true, node.GetAttribute("media")));
                 continue;
             }
-            if (node.HasAttribute("disabled")) continue;
+            if (!IsStylesheetLink(node)) continue;
             result.Add(new(node.GetAttribute("href"), GetExternalStyle(node) ?? "", false, node.GetAttribute("media")));
         }
         foreach (var css in HtmlScriptHost.AdoptedStylesheetText(Document)) result.Add(new(null, css, true, null));

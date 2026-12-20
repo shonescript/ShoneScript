@@ -11,7 +11,8 @@ internal sealed partial class HtmlScriptHost
     {
         Constructor("Node", 0, _ => throw TypeError("Illegal constructor"), _nodePrototype);
         Constructor("Element", 0, _ => throw TypeError("Illegal constructor"), _elementPrototype);
-        Constructor("HTMLElement", 0, ConstructHtmlElement, _htmlElementPrototype);
+        Constructor("HTMLElement", 0, ConstructProjectedHtmlElement, _htmlElementPrototype,
+            constructWithTarget: Renderer is null && _engine is HtmlShoneScriptRuntime ? (_, target) => ConstructHtmlElement(target) : null);
         var character = new JsObject { Prototype = _nodePrototype };
         Constructor("CharacterData", 0, _ => throw TypeError("Illegal constructor"), character);
         _textPrototype.Prototype = _commentPrototype.Prototype = character;
@@ -82,7 +83,7 @@ internal sealed partial class HtmlScriptHost
             ResetCanvasDimension(element, name);
             if (element is AngleSharp.Html.Dom.IHtmlImageElement image && name.Equals("src", StringComparison.OrdinalIgnoreCase))
                 UpdateImageSource(image);
-            MarkDomDirty(element);
+            MarkDomDirty(element, name);
             return JsValue.From(force);
         });
         BindTraversal();

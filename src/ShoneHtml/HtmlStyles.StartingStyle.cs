@@ -76,10 +76,12 @@ internal sealed partial class HtmlStyles
 
     private HtmlUsedLayout? _priorBoxes;
     private Dictionary<IElement, CssEntryClock>? _previousEntries, _entries;
+    private double? _entryStart;
 
-    internal void BeginEntries(HtmlUsedLayout? priorBoxes)
+    internal void BeginEntries(HtmlUsedLayout? priorBoxes, TimeSpan? changeTime)
     {
         _priorBoxes = priorBoxes;
+        _entryStart = changeTime?.TotalSeconds;
         _previousEntries = priorBoxes is null ? null : _entries;
         _entries = null;
     }
@@ -90,7 +92,7 @@ internal sealed partial class HtmlStyles
         // the original clock when a resize or an unrelated DOM change rebuilds the layout.
         var clock = _entries?.GetValueOrDefault(element) ?? _previousEntries?.GetValueOrDefault(element);
         if (clock is { Finished: true } || clock is null && _priorBoxes?.GetBox(element) is not null) return;
-        clock ??= new(_priorBoxes is null ? 0 : null);
+        clock ??= new(_entryStart ?? (_priorBoxes is null ? 0d : null));
 
         var start = new HtmlStyle(parent.Text);
         var transitions = new TransitionList();
@@ -123,14 +125,15 @@ internal sealed partial class HtmlStyles
         AddIndividual("scale", scale);
         if (prefix.Length != 0) start.Transform = prefix + start.Transform;
         var changed = false;
-        if (fade is { } f && start.Opacity != style.Opacity)
+        if (fade is { } f && start.LocalOpacity != style.LocalOpacity)
         {
             clock.Include(f);
-            style.Fade = new(parent.Fade, clock, f, start.Opacity, style.Opacity);
+            style.Fade = new(parent.Fade, clock, f, start.LocalOpacity, style.LocalOpacity);
             style.Opacity = 1; // Apply this factor at paint time, including to descendants.
             changed = true;
         }
-        if (motion is { } m && start.Transform != style.Transform && style.Animation is null)
+        if (motion is { } m && start.Transform != style.Transform &&
+            style.Animations?.Any(static animation => animation.Transform is not null) != true)
         {
             clock.Include(m);
             style.Animation = new(m.Duration, 1, m.Timing, [(0, start.Transform ?? "none")], clock, m.Delay);

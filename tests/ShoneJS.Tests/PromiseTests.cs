@@ -149,6 +149,48 @@ public class PromiseTests
         Assert.Throws<InvalidOperationException>(engine.DrainJobs);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void DepthGuardAbortsOnlyTheFailedCheckpointAndCannotBecomeARejection(bool capture)
+    {
+        var engine = new JsEngine(new JsEngineOptions { CaptureDepthDiagnostics = capture });
+        const string url = "https://example.test/jobs.js";
+        engine.EvaluateScript("""
+            let log = '';
+            function recursive() { return recursive(); }
+            Object.defineProperty(recursive, 'name', { get() { log += 'getter'; return 'wrong'; } });
+            Promise.resolve().then(() => { log += 'before;'; });
+            Promise.resolve().then(function failed() {
+                log += 'once;';
+                Promise.resolve().then(() => { log += 'queued by failed job;'; });
+                try { recursive(); } catch (e) { log += 'caught;'; }
+            }).catch(() => { log += 'rejected;'; });
+            Promise.resolve().then(() => { log += 'queued behind failed job;'; });
+            """, new Uri(url));
+
+        var failure = Assert.Throws<InvalidOperationException>(engine.DrainJobs);
+        Assert.True(JsDepthDiagnostic.IsDepthGuardFailure(failure));
+        Assert.Contains(failure.Message, new[] { "Execution nesting limit exceeded", "Call depth limit exceeded" });
+        if (capture)
+        {
+            var detail = Assert.IsType<JsDepthDiagnostic>(JsDepthDiagnostic.FromException(failure));
+            Assert.Equal(new JsJobDiagnostic(JsJobKind.PromiseFulfillReaction, 2), detail.Job);
+            Assert.InRange(detail.CallDepth, 1, 512);
+            Assert.InRange(detail.Frames.Count, 1, 24);
+            Assert.Equal(url, detail.ScriptUrl);
+            Assert.Contains(detail.Frames, frame => frame.FunctionName == "recursive" && frame.ScriptUrl == url && frame.Span?.Start.Line == 2);
+        }
+        else Assert.Null(JsDepthDiagnostic.FromException(failure));
+
+        engine.Evaluate("""
+            Promise.resolve().then(() => { log += 'first;'; throw 'expected;'; }).catch(e => { log += e; });
+            Promise.resolve().then(() => { log += 'second;'; });
+            """);
+        engine.DrainJobs();
+        Assert.Equal("before;once;first;second;expected;", engine.Evaluate("log").ToJsString());
+    }
+
     private static string RunRecorded(string script)
     {
         var engine = new JsEngine();
