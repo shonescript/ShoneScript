@@ -754,8 +754,8 @@ public sealed partial class HtmlLayout
 
             var isAtomic = style.Display is HtmlDisplay.Inline or HtmlDisplay.InlineBlock or HtmlDisplay.InlineFlex or HtmlDisplay.InlineGrid;
             var scrolls = HasOverflowBox(element, style);
-            var transforms = HtmlElementMotion.Moves(style) || style.Transform is not null &&
-                !style.Transform.Equals("none", StringComparison.OrdinalIgnoreCase) && CssTransform.IsValid(style.Transform);
+            var composedTransform = CssTransform.Compose(style.Translate, style.Rotate, style.Scale, style.Transform);
+            var transforms = HtmlElementMotion.Moves(style) || composedTransform is not null && CssTransform.IsValid(composedTransform);
             var containsFixed = transforms || HtmlElementMotion.Blurs(style);
             var isolated = floating || containsFixed || HtmlElementMotion.Effects(style) || isAtomic || style.Position != HtmlPosition.Static || scrolls;
             if (!isAtomic && !floating)
@@ -961,8 +961,9 @@ public sealed partial class HtmlLayout
                 if (plane.Moves || plane.Effects)
                     plane.Animation = MakeMotion(frame.Element, style, new(frame.Box.X, frame.Box.Y, width, outerHeight));
             }
-            if (frame.Isolated && style.Transform is not null)
-                content.Plane.Transform = CssTransform.Resolve(style.Transform, style.TransformOrigin, width, outerHeight, font, _rootFont);
+            if (frame.Isolated && CssTransform.Compose(style.Translate, style.Rotate, style.Scale, style.Transform) is not null)
+                content.Plane.Transform = CssTransform.Resolve(style.Transform, style.Translate, style.Rotate, style.Scale,
+                    style.TransformOrigin, width, outerHeight, font, _rootFont);
             if (HasOverflowBox(frame.Element, style))
             {
                 // An overflow plane owns the shell and all flow descendants, but not viewport-fixed descendants.

@@ -18,6 +18,38 @@ public sealed class HtmlTransformAnimationTests
         new(result, new(0, 0, 300, 240), default, nested);
 
     [Fact]
+    public void IndividualTransformsComposeInCssOrderForStaticGeometry()
+    {
+        using var page = HtmlPage.Parse("""
+            <style>body{margin:0}#target{position:absolute;left:0;top:0;width:40px;height:20px;translate:50% 0;transform:translateX(5px)}</style>
+            <div id=target></div>
+            """);
+        var frame = Frame(new HtmlLayout().Get(page.Document, 0, 300, Measure));
+        var item = Sample(frame, 0);
+        Assert.Equal(25, item.Bounds.X, 8);
+        Assert.Equal(40, item.Bounds.Width, 8);
+    }
+
+    [Fact]
+    public void IndividualTranslateAndScaleKeyframesAnimateTogether()
+    {
+        using var page = HtmlPage.Parse("""
+            <style>
+                body{margin:0}
+                #target{position:absolute;left:0;top:0;width:40px;height:20px;transform-origin:0 0;animation:drift 1s linear both}
+                @keyframes drift{from{translate:10px 0;scale:1}to{translate:30px 0;scale:2}}
+            </style><div id=target></div>
+            """);
+        var layout = new HtmlLayout();
+        var start = Sample(Frame(layout.Get(page.Document, 0, 300, Measure)), 0);
+        var middle = Sample(Frame(layout.Get(page.Document, 0, 300, Measure)), .5);
+        Assert.Equal(10, start.Bounds.X, 8);
+        Assert.Equal(40, start.Bounds.Width, 8);
+        Assert.Equal(20, middle.Bounds.X, 8);
+        Assert.Equal(60, middle.Bounds.Width, 8);
+    }
+
+    [Fact]
     public void UiArcTracksShareGeometryAndPaintClockWithoutRelayout()
     {
         using var page = HtmlPage.Parse("""

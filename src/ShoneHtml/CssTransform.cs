@@ -26,10 +26,40 @@ internal readonly partial record struct CssTransform(double A, double B, double 
     internal static bool IsValid(string? transform) => TryParse(transform, default, out _);
     internal static bool IsValidOrigin(string? origin) => TryOrigin(origin, default, out _);
 
-    internal static CssTransform Resolve(string? transform, string? origin, double width, double height, double font, double rootFont)
+    internal static bool IsValidIndividual(string property, string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value.Equals("none", StringComparison.OrdinalIgnoreCase)) return true;
+        var tokens = HtmlStyles.CssTokens(value);
+        return property switch
+        {
+            "translate" when tokens.Count is 1 or 2 => IsValid($"translate({string.Join(',', tokens)})"),
+            "rotate" when tokens.Count == 1 => IsValid($"rotate({tokens[0]})"),
+            "scale" when tokens.Count is 1 or 2 => IsValid($"scale({string.Join(',', tokens)})"),
+            _ => false
+        };
+    }
+
+    internal static string? Compose(string? translate, string? rotate, string? scale, string? transform)
+    {
+        List<string> parts = [];
+        Add("translate", translate);
+        Add("rotate", rotate);
+        Add("scale", scale);
+        if (!string.IsNullOrWhiteSpace(transform) && !transform.Equals("none", StringComparison.OrdinalIgnoreCase)) parts.Add(transform);
+        return parts.Count == 0 ? null : string.Join(' ', parts);
+
+        void Add(string name, string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value) || value.Equals("none", StringComparison.OrdinalIgnoreCase)) return;
+            parts.Add($"{name}({string.Join(',', HtmlStyles.CssTokens(value))})");
+        }
+    }
+
+    internal static CssTransform Resolve(string? transform, string? translate, string? rotate, string? scale,
+        string? origin, double width, double height, double font, double rootFont)
     {
         var box = new ReferenceBox(width, height, font, rootFont);
-        if (!TryParse(transform, box, out var matrix)) return Identity;
+        if (!TryParse(Compose(translate, rotate, scale, transform), box, out var matrix)) return Identity;
         TryOrigin(origin, box, out var pivot);
         return matrix.Around(pivot.X, pivot.Y);
     }
@@ -110,9 +140,9 @@ internal readonly partial record struct CssTransform(double A, double B, double 
                 return true;
             case "scale" when args.Length <= 2:
             case "scalex" or "scaley" when args.Length == 1:
-                if (!Scale(first, out var sx)) return false;
+                if (!Scale(first, box, out var sx)) return false;
                 var sy = sx;
-                if (args.Length == 2 && !Scale(second, out sy)) return false;
+                if (args.Length == 2 && !Scale(second, box, out sy)) return false;
                 matrix = Identity with { A = name is "scaley" ? 1 : sx, D = name is "scalex" ? 1 : sy };
                 return true;
             case "rotate" or "rotatez" when args.Length == 1:
@@ -135,12 +165,18 @@ internal readonly partial record struct CssTransform(double A, double B, double 
         double.TryParse(token, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint | NumberStyles.AllowExponent,
             CultureInfo.InvariantCulture, out value) && double.IsFinite(value) && token[^1] != '.';
 
-    private static bool Scale(ReadOnlySpan<char> token, out double value)
+    private static bool Scale(ReadOnlySpan<char> token, ReferenceBox box, out double value)
     {
-        if (!token.EndsWith('%')) return Number(token, out value);
-        if (!Number(token[..^1], out value)) return false;
-        value /= 100;
-        return true;
+        if (token.EndsWith('%'))
+        {
+            if (!Number(token[..^1], out value)) return false;
+            value /= 100;
+            return true;
+        }
+        if (Number(token, out value)) return true;
+        if (!HtmlStyles.TryTransformLength(token, out var length)) return false;
+        value = length.Resolve(0, box.Font, box.RootFont);
+        return double.IsFinite(value);
     }
 
     // Half-turns keep right angles exact, including the serialized zeros.

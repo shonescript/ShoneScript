@@ -84,9 +84,11 @@ internal sealed class HtmlElementMotion
         _box = box;
         var (width, height) = (box.Width, box.Height);
         var font = style.Text.FontSize;
-        _transform = CssTransform.Resolve(style.Transform, style.TransformOrigin, width, height, font, rootFont);
+        var underlying = CssTransform.Compose(style.Translate, style.Rotate, style.Scale, style.Transform);
+        _transform = CssTransform.Resolve(style.Transform, style.Translate, style.Rotate, style.Scale,
+            style.TransformOrigin, width, height, font, rootFont);
         if (style.Animation is { } entry)
-            _entry = new(entry, style.Transform, style.TransformOrigin, width, height, font, rootFont);
+            _entry = new(entry, underlying, style.TransformOrigin, width, height, font, rootFont);
         _fade = style.Fade;
         _opacity = style.LocalOpacity;
         _blur = ResolveBlur(style.Blur);
@@ -96,7 +98,7 @@ internal sealed class HtmlElementMotion
         {
             var spec = style.Animations![i];
             _tracks[i] = new(spec, clocks[i], spec.Transform is { } transform
-                    ? new CssTransform.Animation(transform, spec.Timing, style.Transform, style.TransformOrigin, width, height, font, rootFont) : null,
+                    ? new CssTransform.Animation(transform, spec.Timing, underlying, style.TransformOrigin, width, height, font, rootFont) : null,
                 Complete(spec.Opacity, _opacity, static value => value),
                 Complete(spec.Blur, _blur, ResolveBlur), Complete(spec.Clip, _clip, ResolveInset));
         }

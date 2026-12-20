@@ -13,7 +13,7 @@ internal sealed record CssAnimation(double Duration, double Iterations, string T
 internal enum CssAnimationDirection { Normal, Reverse, Alternate, AlternateReverse }
 internal enum CssAnimationFill { None, Forwards, Backwards, Both }
 [Flags]
-internal enum CssAnimationProperty { None = 0, Transform = 1, Opacity = 2, Blur = 4, Clip = 8 }
+internal enum CssAnimationProperty { None = 0, Transform = 1, Opacity = 2, Blur = 4, Clip = 8, Translate = 16, Rotate = 32, Scale = 64 }
 
 internal readonly record struct CssInset(CssEdges Insets, CssEdges RadiusX, CssEdges RadiusY);
 internal readonly record struct CssAnimationFrame<T>(double At, T Value, CssAnimationTiming? Timing);
@@ -174,7 +174,7 @@ internal sealed partial class HtmlStyles
             var end = EndBlock(css);
             if (end < 0) break;
             var declarations = ReadDeclarations(css[..end]).Where(d => !d.Important && d.Name is
-                "transform" or "opacity" or "filter" or "clip-path" or "animation-timing-function").ToArray();
+                "transform" or "translate" or "rotate" or "scale" or "opacity" or "filter" or "clip-path" or "animation-timing-function").ToArray();
             css = css[(end + 1)..];
             if (declarations.Length == 0) continue;
             foreach (var range in selectors.Split(','))
@@ -207,7 +207,7 @@ internal sealed partial class HtmlStyles
             {
                 var frames = Frames(this, name) ?? (attached is null ? null : Frames(attached, name));
                 if (frames is null) continue;
-                tracks = ReadTracks(frames, style.Variables, style.ImportantAnimationProperties);
+                tracks = ReadTracks(frames, style.Variables, style.ImportantAnimationProperties, style);
                 if (names.Length > 1) (resolved ??= new(StringComparer.Ordinal))[name] = tracks;
             }
             // Keep the clock attached even when every track is currently suppressed.
@@ -222,7 +222,8 @@ internal sealed partial class HtmlStyles
         T At<T>(T[]? list, T fallback) => list is null ? fallback : list[index % list.Length];
     }
 
-    private KeyframeTracks ReadTracks(KeyframeRule[] frames, IReadOnlyDictionary<string, string>? variables, CssAnimationProperty important)
+    private KeyframeTracks ReadTracks(KeyframeRule[] frames, IReadOnlyDictionary<string, string>? variables,
+        CssAnimationProperty important, in HtmlStyle style)
     {
         List<CssAnimationFrame<string>>? transforms = null;
         List<CssAnimationFrame<double>>? opacities = null;
@@ -231,7 +232,7 @@ internal sealed partial class HtmlStyles
         for (var i = 0; i < frames.Length;)
         {
             var at = frames[i].At;
-            string? transform = null;
+            string? transform = null, translate = null, rotate = null, scale = null;
             double? opacity = null;
             CssLength? blur = null;
             CssInset? clip = null;
@@ -251,6 +252,9 @@ internal sealed partial class HtmlStyles
                     {
                         case CssAnimationProperty.Transform when value.Equals("none", StringComparison.OrdinalIgnoreCase) || CssTransform.IsValid(value):
                             transform = value; break;
+                        case CssAnimationProperty.Translate when CssTransform.IsValidIndividual("translate", value): translate = value; break;
+                        case CssAnimationProperty.Rotate when CssTransform.IsValidIndividual("rotate", value): rotate = value; break;
+                        case CssAnimationProperty.Scale when CssTransform.IsValidIndividual("scale", value): scale = value; break;
                         case CssAnimationProperty.Opacity when TryOpacity(value, out var alpha):
                             opacity = alpha; break;
                         case CssAnimationProperty.Blur when TryAnimationBlur(value, out var radius):
@@ -262,7 +266,9 @@ internal sealed partial class HtmlStyles
                     }
                 }
             } while (++i < frames.Length && frames[i].At == at);
-            if (transform is not null) (transforms ??= []).Add(new(at, transform, timing));
+            if (translate is not null || rotate is not null || scale is not null || transform is not null)
+                (transforms ??= []).Add(new(at, CssTransform.Compose(translate ?? style.Translate, rotate ?? style.Rotate,
+                    scale ?? style.Scale, transform ?? style.Transform) ?? "none", timing));
             if (opacity is { } alphaValue) (opacities ??= []).Add(new(at, alphaValue, timing));
             if (blur is { } blurValue) (blurs ??= []).Add(new(at, blurValue, timing));
             if (hasClip) (clips ??= []).Add(new(at, clip, timing));
@@ -273,6 +279,9 @@ internal sealed partial class HtmlStyles
     private static CssAnimationProperty AnimationProperty(string property) => property switch
     {
         "transform" => CssAnimationProperty.Transform,
+        "translate" => CssAnimationProperty.Translate,
+        "rotate" => CssAnimationProperty.Rotate,
+        "scale" => CssAnimationProperty.Scale,
         "opacity" => CssAnimationProperty.Opacity,
         "filter" => CssAnimationProperty.Blur,
         "clip-path" => CssAnimationProperty.Clip,

@@ -84,6 +84,7 @@ internal record struct HtmlStyle(HtmlTextStyle Text)
     internal HtmlClear Clear;
     internal double? AspectRatio;
     internal string? Transform, TransformOrigin;
+    internal string? Translate, Rotate, Scale;
     internal CssAnimation? Animation;
     internal CssKeyframeAnimation[]? Animations;
     internal HtmlStyles.AnimationLists? AnimationValues;
@@ -1163,6 +1164,9 @@ internal sealed partial class HtmlStyles
             "clear" => keyword is "none" or "left" or "right" or "inline-start" or "inline-end" or "both",
             "vertical-align" => ParseVerticalAlign(keyword) is not null || TryLength(keyword, true, out _),
             "transform" => keyword == "none" || CssTransform.IsValid(value),
+            "translate" => CssTransform.IsValidIndividual("translate", keyword),
+            "rotate" => CssTransform.IsValidIndividual("rotate", keyword),
+            "scale" => CssTransform.IsValidIndividual("scale", keyword),
             "transform-origin" => CssTransform.IsValidOrigin(value),
             "position" => keyword is "static" or "relative" or "absolute" or "fixed" or "sticky",
             "overflow" => TryOverflow(keyword, out _, out _),
@@ -1621,6 +1625,22 @@ internal sealed partial class HtmlStyles
                 else if (CssTransform.IsValid(value)) style.Transform = value;
                 else break;
                 if (declaration.Important) style.ImportantAnimationProperties |= CssAnimationProperty.Transform;
+                break;
+            case "translate": case "rotate": case "scale":
+                var individual = declaration.Name;
+                var individualValue = keyword is "none" or "initial" or "unset" ? null : value.Trim();
+                if (inherit) individualValue = individual switch { "translate" => parent.Translate, "rotate" => parent.Rotate, _ => parent.Scale };
+                if (!CssTransform.IsValidIndividual(individual, individualValue ?? "none")) break;
+                if (individual == "translate") style.Translate = individualValue;
+                else if (individual == "rotate") style.Rotate = individualValue;
+                else style.Scale = individualValue;
+                if (declaration.Important)
+                    style.ImportantAnimationProperties |= individual switch
+                    {
+                        "translate" => CssAnimationProperty.Translate,
+                        "rotate" => CssAnimationProperty.Rotate,
+                        _ => CssAnimationProperty.Scale
+                    };
                 break;
             case "transform-origin":
                 if (inherit) style.TransformOrigin = parent.TransformOrigin;

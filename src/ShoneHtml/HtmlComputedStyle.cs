@@ -140,7 +140,11 @@ internal static class HtmlComputedStyle
         values.TryAdd("max-height", "none");
         var borderWidth = used?.Width ?? (Resolve(style.Width ?? default) + (style.BorderBox ? 0 : horizontal));
         var borderHeight = used?.Height ?? ((style.Height ?? default).Resolve(viewport.Height, font, rootFont) + (style.BorderBox ? 0 : vertical));
-        values["transform"] = CssTransform.Computed(style.Transform, borderWidth, borderHeight, font, rootFont);
+        values["transform"] = CssTransform.Computed(CssTransform.Compose(style.Translate, style.Rotate, style.Scale, style.Transform),
+            borderWidth, borderHeight, font, rootFont);
+        values["translate"] = style.Translate ?? "none";
+        values["rotate"] = style.Rotate ?? "none";
+        values["scale"] = style.Scale ?? "none";
         values["transform-origin"] = CssTransform.ComputedOrigin(style.TransformOrigin, borderWidth, borderHeight, font, rootFont);
         var positioned = style.Position != HtmlPosition.Static && used is not null;
         var heightBasis = used?.HeightBasis ?? viewport.Height;
