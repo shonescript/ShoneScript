@@ -1,0 +1,88 @@
+===== 修复后判定 =====
+{"OK":20,"PARTIAL":13,"RESTRICTED":3,"TIMEOUT":1}
+
+===== 维度1：文字布局排版（r2 vs r1 vs WebView）=====
+站点	r2判定	绘制项	文本字符	r1文本	WV文本	覆盖率
+UiArc	OK	698	4627	3521	2579	179%
+易白	OK	4131	15299	15299	14475	106%
+html5test	PARTIAL	2503	8975	8975	7953	113%
+Toolshu Fishbowl	OK	438	1737	1736	1677	104%
+百度	OK	188	341	316	328	104%
+搜狗	OK	86	213	213	193	110%
+必应中国	OK	501	1014	1242	330	307%
+腾讯网	OK	2300	6039	5866	6688	90%
+新浪	PARTIAL	2383	8145	8288	9084	90%
+网易	PARTIAL	2399	16627	7836	7501	222%
+搜狐	PARTIAL	2155	6466	5674	5070	128%
+凤凰网	OK	2636	10056	10195	8669	116%
+中国政府网	OK	432	1200	1204	1209	99%
+淘宝	PARTIAL	1059	1051	1050	1831	57%
+京东	PARTIAL	3410	4859	3224	91	5340%
+天猫	PARTIAL	1228	1630	1634	1896	86%
+拼多多	OK	578	1984	2012	534	372%
+美团	OK	425	1220	1210	1171	104%
+大众点评	OK	19	96	299	309	31%
+携程	RESTRICTED	37	35	35	2817	1%
+高德地图	OK	342	379	379	724	52%
+中国铁路12306	OK	448	526	526	603	87%
+知乎	PARTIAL	16	16	16	446	4%
+微博	RESTRICTED	2	0	0	1137	0%
+豆瓣	PARTIAL	1608	3901	3633	3020	129%
+小红书	RESTRICTED	18	28	161	37	76%
+哔哩哔哩	PARTIAL	927	780	722	537	145%
+爱奇艺	TIMEOUT	0	0	0	1585	0%
+优酷	PARTIAL	1512	1612	1604	1721	94%
+快手	OK	164	398	398	63	632%
+今日头条	OK	527	1589	1915	1495	106%
+CSDN	PARTIAL	1757	6965	6935	6894	101%
+掘金	OK	198	200	200	2953	7%
+博客园	OK	1022	5733	5789	5447	105%
+Gitee	PARTIAL	2055	3552	3009	2901	122%
+阿里云	OK	4155	12807	14920	8805	145%
+AwAUI	OK	471	1583	1581	1300	122%
+
+===== 维度2：JS 错误签名（r2 全量）=====
+总错误: 32 预算: 8
+8x [新浪,网易,淘宝,天猫,哔哩哔哩,优酷,CSDN,Gitee] TimeoutException: Script execution time budget exceeded.
+8x [新浪,京东,优酷] HttpRequestException: Script request returned HTTP 403.
+4x [京东] HttpRequestException: Script response does not have an allowed media type.
+3x [html5test,搜狐] HttpRequestException: Invalid script URL.
+3x [知乎] JsException: TypeError: object.postMessage is not a function
+2x [微博] JsException: TypeError: undefined is not a function
+1x [搜狐] HttpRequestException: An error occurred while sending the request.
+1x [知乎] JsException: TypeError: Cannot read properties of null (reading 'nodeType')
+1x [豆瓣] HttpRequestException: Script request returned HTTP 404.
+1x [豆瓣] HttpRequestException: Script request returned HTTP 418.
+
+===== 维度3：多媒体动画（r2 新指标）=====
+站点	img解码/总数	deferred	SVG绘制/可见/动画/未解析use	CSS动画	WAAPI	Raf回调	Canvas帧变	Video/海报绘制
+UiArc	0/15	15	6/6/0/0	31	3	9	0	0/0
+Toolshu Fishbowl	118/121	0	0/0/0/0	3	0	0	0	0/0
+百度	18/18	0	4/4/0/0	0	0	1	0	1/0
+必应中国	3/4	0	10/10/0/0	1	0	9	0	0/0
+腾讯网	55/122	0	6/7/0/0	3	0	18	0	0/0
+网易	23/47	0	0/0/0/0	2	0	0	0	0/0
+搜狐	0/87	1	0/0/0/0	0	0	10	0	0/0
+淘宝	0/159	0	1/1/0/0	120	0	0	0	0/0
+京东	22/351	0	0/0/0/0	2	0	1	0	0/0
+天猫	2/165	0	3/3/0/0	120	0	0	0	0/0
+美团	10/16	6	8/8/0/0	0	0	4	0	0/0
+高德地图	94/94	0	3/5/0/0	1	0	98	0	0/0
+快手	31/31	0	0/0/0/0	1	0	0	0	0/0
+今日头条	8/16	8	1/1/0/0	0	0	0	0	1/0
+掘金	4/4	0	12/12/0/0	4	0	62	0	0/0
+Gitee	229/545	209	3/3/0/0	11	1	1	0	0/0
+阿里云	103/395	227	4/4/0/0	12	0	2	0	0/0
+AwAUI	3/4	1	17/17/0/0	6	0	2	0	0/0
+
+===== 遗留问题自动检测 =====
+[图片解码退化] r2<r1一半且r1>=20: 大众点评(23->1,deferred=0)
+[懒加载卡住] deferred>0且decode=0: UiArc(15)、搜狐(1)
+[SVG use未解析] SvgUnresolvedUses>0: 无
+[仍空壳/受限/超时]: 携程(RESTRICTED,items=37)、微博(RESTRICTED,items=2)、小红书(RESTRICTED,items=18)、爱奇艺(TIMEOUT,items=0)
+[文本覆盖<50%]: 大众点评、携程、知乎、微博、爱奇艺、掘金
+[Canvas动画生效] CanvasFramesChanged>0: 无
+[WAAPI动画>0]: UiArc(3)、Gitee(1)
+[CSS动画>0]: UiArc(31)、Toolshu Fishbowl(3)、必应中国(1)、腾讯网(3)、网易(2)、淘宝(120)、京东(2)、天猫(120)、高德地图(1)、快手(1)、掘金(4)、Gitee(11)、阿里云(12)、AwAUI(6)
+[SVG动画>0]: 无
+[Video海报绘制>0]: 无

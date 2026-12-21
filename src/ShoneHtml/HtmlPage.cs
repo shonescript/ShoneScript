@@ -85,6 +85,10 @@ public sealed record HtmlScriptError(string Source, Exception Exception)
 {
     public bool IsBudgetExceeded { get; init; }
     public HtmlScriptErrorKind Kind { get; init; }
+    /// <summary>Bounded, engine-reported script frames, when available.</summary>
+    public string? ScriptStack { get; init; }
+    /// <summary>Coarse receiver description for a failed postMessage property call; not a host object identity.</summary>
+    public string? PostMessageReceiverCategory { get; init; }
 }
 
 /// <summary>Distinguishes a microtask checkpoint from a message listener.</summary>

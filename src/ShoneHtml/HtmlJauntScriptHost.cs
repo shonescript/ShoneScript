@@ -29,7 +29,7 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
     public JsObject Window { get; } = new();
 
     private static readonly Jaunt.JsScript Bootstrap = Jaunt.JsCompiler.CompileScript("""
-        (factory => {
+        ((factory, codec) => {
             const send = globalThis.__bind;
             delete globalThis.__bind;
             const api = factory((id, op, receiver, args) => send(id, op, receiver, ...args));
@@ -63,10 +63,10 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
                 hasOwn: (obj, key) => Object.hasOwn(obj, key),
                 getPrototypeOf: obj => Object.getPrototypeOf(obj)
             };
-            const methods = {...api, ...helpers};
+            const methods = {...api, ...helpers, ...codec};
             return (name, ...args) => apply(methods[name], undefined, args);
         })(
-        """ + BrowserScriptBindings.Bootstrap + ")");
+        """ + BrowserScriptBindings.Bootstrap + "," + WorkerCodec + ")");
 
     private static readonly Jaunt.JsScript MicrotaskBootstrap = Jaunt.JsCompiler.CompileScript("""
         ((report, TypeError) => {
@@ -99,7 +99,12 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
             _bridge = Jaunt.JsFunction.FromValue(_engine, _engine.Evaluate(Bootstrap, lifetime));
             _engine.SetFunction("__reportMicrotaskError", (ref Jaunt.JsCallContext context) =>
             {
-                report?.Invoke(new HtmlScriptError("queueMicrotask", Jaunt.JsException.FromThrownValue(context[0])));
+                var error = Jaunt.JsException.FromThrownValue(context[0]);
+                report?.Invoke(new HtmlScriptError("queueMicrotask", error)
+                {
+                    ScriptStack = GetDiagnosticStack(error),
+                    PostMessageReceiverCategory = GetPostMessageReceiverCategory(error)
+                });
                 return default;
             });
             _engine.Evaluate(MicrotaskBootstrap, lifetime);
@@ -410,12 +415,35 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
             var thrown = Import(raw);
             // DOMException exposes name/message through Web IDL accessors. Read the
             // underlying host record, never arbitrary script-defined getters.
+            var diagnostic = Jaunt.JsException.FromThrownValue(raw);
             var message = thrown.Data is HtmlScriptHost.DomExceptionObject dom
-                ? $"{dom.Name}: {dom.Message}" : Jaunt.JsException.FromThrownValue(raw).Message;
-            throw new JsException(thrown, message);
+                ? $"{dom.Name}: {dom.Message}" : diagnostic.Message;
+            var error = new JsException(thrown, message);
+            if (GetDiagnosticStack(diagnostic) is { } stack) error.Data[ScriptStackKey] = stack;
+            if (GetPostMessageReceiverCategory(diagnostic) is { } category) error.Data[ReceiverCategoryKey] = category;
+            throw error;
         }
         return Import(raw);
     }
+
+    private static readonly object ScriptStackKey = new(), ReceiverCategoryKey = new();
+
+    internal static string? GetDiagnosticStack(Exception error) => error switch
+    {
+        Jaunt.JsException { JsStackTrace.Length: > 0 } jaunt => jaunt.JsStackTrace[..Math.Min(2048, jaunt.JsStackTrace.Length)],
+        JsException js => js.Data[ScriptStackKey] as string,
+        _ => null
+    };
+
+    internal static string? GetPostMessageReceiverCategory(Exception error) => error switch
+    {
+        // The VM does not expose the receiver itself. Its "object" class includes
+        // native JS objects, DOM wrappers, proxies and shadowed window methods.
+        Jaunt.JsException { Name: "TypeError", ErrorMessage: "object.postMessage is not a function" } => "unclassified-object",
+        Jaunt.JsException { Name: "TypeError", ErrorMessage: "string.postMessage is not a function" } => "string",
+        JsException js => js.Data[ReceiverCategoryKey] as string,
+        _ => null
+    };
 
     private sealed class ScriptRecord(HtmlJauntScriptHost runtime, Value source) : JsObject
     {

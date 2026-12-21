@@ -26,7 +26,8 @@ public sealed class HtmlCanvasTests
             clock.Tick(page, (i + 1) * 16);
             var expected = new byte[] { 0, 0, 0, 255 };
             expected[i] = 255;
-            Assert.Equal(expected, page.GetCanvasPixels(canvas)!.Rgba);
+            Assert.Null(page.GetCanvasSnapshot(canvas, maximumBytes: 3));
+            Assert.Equal(expected, page.GetCanvasSnapshot(canvas, maximumBytes: 4)!.Rgba);
         }
         Assert.Equal(0, page.PendingAnimationFrameCount);
         Assert.Equal(3, page.AnimationFrameCallbackCount);

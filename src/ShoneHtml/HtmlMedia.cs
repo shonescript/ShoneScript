@@ -47,6 +47,7 @@ internal sealed class HtmlMedia(HtmlPage page, IElement element)
     internal int VideoWidth { get; private set; }
     internal int VideoHeight { get; private set; }
     internal bool Connected { get; private set; }
+    internal bool PosterRequestAttempted { get; private set; }
     internal Bitmap? VideoFrame => _videoFrame is { IsDisposed: false } ? _videoFrame : null;
     internal int ReadyState => VideoFrame is not null ? 2 : _metadata ? 1 : 0;
 
@@ -136,12 +137,13 @@ internal sealed class HtmlMedia(HtmlPage page, IElement element)
             {
                 Cancel(ref _posterRequest);
                 _poster = poster;
+                PosterRequestAttempted = false;
                 var image = page.ImageState(Element);
                 image.Reset();
                 if (poster is not null)
                 {
                     _posterRequest = CancellationTokenSource.CreateLinkedTokenSource(page.Lifetime);
-                    page.RequestMedia(poster, poster: true, _posterRequest.Token, resource =>
+                    PosterRequestAttempted = page.RequestMedia(poster, poster: true, _posterRequest.Token, resource =>
                     {
                         if (resource is null || page.DecodePageImage(resource, page.Lifetime) is not { } pixels) return;
                         image.Load(resource.Bytes, pixels, poster);

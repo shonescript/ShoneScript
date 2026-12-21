@@ -44,6 +44,83 @@ public sealed class HtmlMediaTests
     });
 
     [Fact]
+    public void VideoProvenanceTracksParserMembershipAndActualPosterRequest()
+    {
+        using var page = HtmlPage.Parse($$"""
+            <video id='initial' poster='{{Poster}}'></video>
+            <script>
+              document.getElementById('initial').remove();
+              const transient = document.createElement('video');
+              transient.setAttribute('poster', '{{Poster}}');
+              document.body.appendChild(transient);
+              transient.remove();
+              const later = document.createElement('video');
+              later.setAttribute('poster', '{{Poster}}');
+              document.body.appendChild(later);
+            </script>
+            """, new() { ScriptEngine = JsEngineEnum.ShoneJs });
+
+        var diagnostics = page.GetVideoProvenanceDiagnostics();
+        Assert.Equal(new HtmlVideoProvenanceDiagnostics(0, 1, 1, 1, 0, 1, 1), diagnostics);
+        Assert.Equal(new HtmlVideoDiagnostics(1, 1, 0), page.GetVideoDiagnostics());
+    }
+
+    [Fact]
+    public async Task InlineAndAsyncScriptsCanRemoveAndInsertVideosInLocalFixture()
+    {
+        await using var server = new BrowserHttpFixture(request => request.Target switch
+        {
+            "/" => Response.Text($$"""
+                <video id='parser' poster='{{Poster}}'></video>
+                <script>
+                  document.getElementById('parser').remove();
+                  const transient = document.createElement('video');
+                  transient.setAttribute('poster', '{{Poster}}');
+                  document.body.appendChild(transient);
+                  transient.remove();
+                </script>
+                <button id='delay'>Add video</button><script async src='/late.js'></script>
+                """),
+            "/late.js" => Response.Text($$"""
+                const late = document.createElement('video');
+                late.setAttribute('poster', '{{Poster}}');
+                document.body.appendChild(late);
+                document.getElementById('delay').onclick = () => setTimeout(() => {
+                  const after = document.createElement('video');
+                  after.id = 'after-load';
+                  after.setAttribute('poster', 'data:image/gif;base64,AAAA');
+                  document.body.appendChild(after);
+                }, 1);
+                """),
+            _ => new Response("text/plain", [])
+        });
+        using var browser = new HtmlBrowser(new() { ScriptMode = HtmlBrowserScriptMode.TrustedInProcess });
+        await browser.NavigateAsync(server.Root);
+        HtmlVideoProvenanceDiagnostics diagnostics = default;
+        await browser.RunAsync(() =>
+        {
+            diagnostics = browser.Page!.GetVideoProvenanceDiagnostics();
+            return Task.CompletedTask;
+        });
+        Assert.Equal(new HtmlVideoProvenanceDiagnostics(0, 1, 1, 1, 0, 1, 1), diagnostics);
+
+        var page = browser.Page!;
+        var inserted = new TaskCompletionSource<HtmlVideoProvenanceDiagnostics>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await browser.RunAsync(() =>
+        {
+            page.Changed += () =>
+            {
+                if (page.Document.GetElementById("after-load") is not null)
+                    inserted.TrySetResult(page.GetVideoProvenanceDiagnostics());
+            };
+            page.ClickElement(page.Document.GetElementById("delay")!);
+            return Task.CompletedTask;
+        });
+        Assert.Equal(new HtmlVideoProvenanceDiagnostics(0, 2, 2, 1, 0, 1, 2),
+            await inserted.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
     public void DiagnosticCountsIgnoreAudioAndFailedOrRemovedPosters()
     {
         using var page = HtmlPage.Parse($"""
@@ -182,6 +259,7 @@ public sealed class HtmlMediaTests
         page.AttachMediaHost(host);
         Assert.Empty(host.Commands);
         Assert.Equal(1, page.ImageState(page.Document.QuerySelector("video")!).NaturalWidth);
+        Assert.Equal(1, page.GetVideoProvenanceDiagnostics().CurrentVideosWithPosterRequestAttempt);
         Assert.False(HtmlPage.IsMediaType("application/vnd.apple.mpegurl"));
         Assert.False(HtmlPage.IsMediaType("audio/x-mpegurl"));
         Assert.Null(page.MediaAddress("https://user:pass@example.org/sound"));

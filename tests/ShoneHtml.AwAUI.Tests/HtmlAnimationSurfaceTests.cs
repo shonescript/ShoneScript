@@ -31,6 +31,70 @@ public sealed class HtmlAnimationSurfaceTests
     }
 
     [Fact]
+    public void LazyGridImagesInsertedByGeometryCallbackLoadOnlyNearTheScrollport()
+    {
+        const string pixel = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+        var context = SynchronizationContext.Current;
+        HtmlPage page;
+        SynchronizationContext.SetSynchronizationContext(null);
+        try
+        {
+            page = HtmlPage.Parse($$"""
+                <!doctype html><style>
+                html, body { margin:0 }
+                #port { width:120px; height:60px; overflow:auto }
+                #grid { display:grid; grid-template-columns:1fr }
+                .stage { display:block; position:relative; height:24px; overflow:hidden }
+                .stage img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover }
+                </style>
+                <div id=port><div id=grid><a class=stage id=first></a>
+                  <div style='height:430px'></div><a class=stage id=second></a>
+                </div></div>
+                <script>
+                  const first = document.getElementById('first');
+                  new IntersectionObserver((entries, observer) => {
+                    if (!entries[0].isIntersecting) return;
+                    observer.disconnect();
+                    for (const stage of [first, document.getElementById('second')]) {
+                      const img = new Image(160, 100);
+                      img.alt = 'Preview';
+                      img.loading = 'lazy';
+                      img.src = '{{pixel}}';
+                      stage.appendChild(img);
+                    }
+                  }).observe(first);
+                </script>
+                """, new() { ScriptEngine = JsEngineEnum.ShoneJs });
+        }
+        finally { SynchronizationContext.SetSynchronizationContext(context); }
+
+        using (page)
+        {
+            var pipeline = new RenderPipeline(new TestTextEngine());
+            pipeline.SetViewport(new Size(140, 80), 1);
+            var root = new UIRoot { Pipeline = pipeline };
+            root.Mount(new HtmlAwAUILayoutSurface(page));
+            try
+            {
+                root.RunFrame();
+                page.PumpTasks();
+                var near = page.Document.QuerySelector("#first img")!;
+                var far = page.Document.QuerySelector("#second img")!;
+                Assert.InRange(page.GetBoundingClientRect(near).Top, 0, 59);
+                Assert.False(page.IsImageDeferred(near));
+                Assert.NotNull(page.GetImageSnapshot(near));
+                Assert.True(page.IsImageDeferred(far));
+                Assert.Null(page.GetImageSnapshot(far));
+                page.ScrollNested!(page.Document.GetElementById("port")!, 0, 440);
+                page.PumpTasks();
+                Assert.False(page.IsImageDeferred(far));
+                Assert.NotNull(page.GetImageSnapshot(far));
+            }
+            finally { root.Unmount(); }
+        }
+    }
+
+    [Fact]
     public void ClockRepaintsAnimatedBoxWithoutLayout()
     {
         using var view = new View("""

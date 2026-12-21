@@ -80,6 +80,159 @@ public sealed class HtmlWriteAndMessagingTests
         Assert.Equal("null:before|null:before", page.Title);
     });
 
+    [Fact]
+    public Task JauntPostMessagePropertyCallFailureRetainsTheThrowSite() => Task.Run(() =>
+    {
+        var errors = new List<HtmlScriptError>();
+        using var page = HtmlPage.Parse("""
+            <script>
+              function sendToUnknownObject() {
+                const receiver = { unrelated: 'sensitive-value' };
+                receiver.postMessage('payload');
+              }
+              setTimeout(sendToUnknownObject, 0);
+            </script>
+            """, new() { ScriptEngine = JsEngineEnum.Jaunt, OnScriptError = errors.Add });
+
+        Assert.True(SpinWait.SpinUntil(() => page.HasPendingTasks, TimeSpan.FromSeconds(3)));
+        page.PumpTasks();
+        var error = Assert.Single(errors);
+        Assert.Equal("setTimeout", error.Source);
+        Assert.Equal("unclassified-object", error.PostMessageReceiverCategory);
+        Assert.Contains("object.postMessage is not a function", error.Exception.Message);
+        Assert.Contains("sendToUnknownObject", error.ScriptStack);
+        Assert.Contains("script[1]", error.ScriptStack);
+        Assert.DoesNotContain("sensitive-value", error.ScriptStack);
+    });
+
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
+    public void WorkerFeatureDetectionDoesNotAdvertiseANonfunctionalMessageTarget(JsEngineEnum engine)
+    {
+        using var page = HtmlPage.Parse("""
+            <script>
+              document.title = [typeof Worker, typeof SharedWorker, typeof MessageChannel].join(':');
+            </script>
+            """, new() { ScriptEngine = engine });
+        Assert.Equal("undefined:undefined:function", page.Title);
+    }
+
+    [Fact]
+    public Task JauntWorkerRejectsUnknownObjectUrlsAndNonCloneableMessages() => Task.Run(() =>
+    {
+        List<HtmlScriptError> errors = [];
+        using var page = HtmlPage.Parse("""
+            <script>
+              const url = URL.createObjectURL(new Blob([`onmessage = e => postMessage('unexpected')`], { type: 'text/javascript' }));
+              const worker = new Worker(url);
+              URL.revokeObjectURL(url);
+              worker.onmessage = () => document.title += 'delivered';
+              const failures = [];
+              for (const call of [() => new Worker(url), () => new Worker('https://outside.invalid/worker.js'),
+                                  () => worker.postMessage(() => {}), () => worker.postMessage(document)]) {
+                try { call(); } catch (error) { failures.push(error.name); }
+              }
+              document.title = failures.join('|');
+              worker.terminate();
+            </script>
+            """, new() { ScriptEngine = JsEngineEnum.Jaunt, OnScriptError = errors.Add });
+        page.PumpTasks();
+        Assert.Empty(errors);
+        Assert.Equal("SecurityError|SecurityError|DataCloneError|DataCloneError", page.Title);
+    });
+
+    [Fact]
+    public Task JauntWorkerTimersRespectTerminationAndUseIndependentGlobals() => Task.Run(() =>
+    {
+        List<HtmlScriptError> errors = [];
+        using var page = HtmlPage.Parse("""
+            <script>
+              const script = `
+                const id = setTimeout(() => postMessage('wrong'),1);
+                clearTimeout(id);
+                setTimeout(() => postMessage([typeof document,navigator.userAgent]),5);`;
+              const worker = new Worker(URL.createObjectURL(new Blob([script], { type: 'application/javascript' })));
+              worker.onmessage = e => {
+                document.title += e.data[0] + ':' + (navigator.userAgent === e.data[1]);
+                worker.terminate();
+              };
+            </script>
+            """, new() { ScriptEngine = JsEngineEnum.Jaunt, OnScriptError = errors.Add });
+        page.PumpTasks();
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            page.PumpTasks();
+            return errors.Count != 0 || page.Title.Length != 0;
+        }, TimeSpan.FromSeconds(3)));
+        Assert.Empty(errors);
+        Assert.Equal("undefined:true", page.Title);
+    });
+
+    [Fact]
+    public Task JauntWorkerBudgetFailureDoesNotPoisonThePageRealm() => Task.Run(() =>
+    {
+        List<HtmlScriptError> errors = [];
+        using var page = HtmlPage.Parse("""
+            <script>
+              const url = URL.createObjectURL(new Blob(['onmessage = () => { while (true) {} };'], { type: 'text/javascript' }));
+              const worker = new Worker(url);
+              worker.postMessage(1);
+              worker.postMessage(2);
+              window.onmessage = () => document.title = 'page alive';
+              window.postMessage('ok','*');
+            </script>
+            """, new() { ScriptEngine = JsEngineEnum.Jaunt, MaximumExecutionSteps = 100_000, OnScriptError = errors.Add });
+        page.PumpTasks();
+        var error = Assert.Single(errors);
+        Assert.True(error.IsBudgetExceeded);
+        Assert.Equal("Worker message", error.Source);
+        Assert.Equal("page alive", page.Title);
+    });
+
+    [Fact]
+    public Task JauntBlobWorkerSnapshotsMessagesTransfersBuffersAndTerminates() => Task.Run(() =>
+    {
+        List<HtmlScriptError> errors = [];
+        using var page = HtmlPage.Parse("""
+            <script>
+              const source = `
+                let count = 0;
+                self.onmessage = function(e) {
+                  const x = e.data;
+                  x.bytes[0]++;
+                  postMessage({ n: ++count, value: x.value, isolated: typeof document + ':' + typeof window,
+                    bytes: x.bytes, cycle: x.self === x, origin: e.origin }, [x.bytes.buffer]);
+                };`;
+              const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+              const worker = new Worker(url);
+              const cancelled = new Worker(url);
+              URL.revokeObjectURL(url);
+              cancelled.onmessage = () => document.title += 'cancelled';
+              cancelled.postMessage({ bytes: new Uint8Array([1]) });
+              cancelled.terminate();
+              worker.onmessage = e => {
+                const x = e.data;
+                document.title += [x.n, x.value, x.bytes[0], x.bytes instanceof Uint8Array,
+                  x.isolated, x.cycle, x.origin, e.source === null, e.target === worker].join('|');
+                worker.terminate();
+              };
+              const msg = { value: 'before', bytes: new Uint8Array([41]) };
+              msg.self = msg;
+              worker.postMessage(msg, [msg.bytes.buffer]);
+              msg.value = 'after';
+              document.title = String(msg.bytes.byteLength) + ':';
+              worker.postMessage({ bytes: new Uint8Array([2]) });
+            </script>
+            """, new() { ScriptEngine = JsEngineEnum.Jaunt, OnScriptError = errors.Add });
+        Assert.Empty(errors);
+        Assert.Equal("0:", page.Title);
+        page.PumpTasks();
+        Assert.Empty(errors);
+        Assert.Equal("0:1|before|42|true|undefined:undefined|true||true|true", page.Title);
+        Assert.False(page.HasPendingTasks);
+    });
+
     [Theory]
     [InlineData(JsEngineEnum.ShoneJs)]
     [InlineData(JsEngineEnum.ClearScriptV8)]

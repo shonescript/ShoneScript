@@ -351,6 +351,61 @@ public sealed class HtmlImageAnimationTests
     }
 
     [Fact]
+    public async Task JauntObserverInsertionPromotesOnlyConnectedNearImagesWithoutAnExtraPump()
+    {
+        var requested = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var pixel = Convert.FromBase64String(HtmlRasterTests.Webp);
+        await using var server = new BrowserHttpFixture(request =>
+        {
+            if (request.Target == "/") return Response.Text("""
+                <div id=grid></div>
+                <script>
+                  const grid = document.getElementById('grid');
+                  new IntersectionObserver((entries, observer) => {
+                    if (!entries[0].isIntersecting) return;
+                    observer.disconnect();
+                    for (const id of ['near', 'far']) {
+                      const img = new Image(160, 100);
+                      img.id = id;
+                      img.loading = 'lazy';
+                      img.src = '/stale';
+                      grid.appendChild(img);
+                      img.src = '/' + id;
+                    }
+                  }).observe(grid);
+                </script>
+                """);
+            requested.Enqueue(request.Target);
+            return new Response("image/webp", pixel);
+        });
+        using var browser = new HtmlBrowser(new()
+        {
+            ScriptMode = HtmlBrowserScriptMode.TrustedInProcess,
+            ScriptOptions = new() { ScriptEngine = JsEngineEnum.Jaunt },
+            MaximumPageResources = 1,
+            GetLayoutMetrics = () => new(1280, 900),
+            GetBoundingClientRect = e => new(0, e.Id == "far" ? 1323 : 40, 160, 100)
+        });
+        await browser.NavigateAsync(server.Root);
+        var page = browser.Page!;
+        var decoded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await browser.RunAsync(() =>
+        {
+            void Check()
+            {
+                if (page.Document.GetElementById("near") is { } near && page.HasDecodedImage(near)) decoded.TrySetResult();
+            }
+            page.Changed += Check;
+            Check();
+            return Task.CompletedTask;
+        });
+        await decoded.Task.WaitAsync(Timeout);
+        Assert.Equal("/near", Assert.Single(requested));
+        Assert.True(page.IsImageDeferred(page.Document.GetElementById("far")!));
+        Assert.Empty(page.ResourceFailures);
+    }
+
+    [Fact]
     public async Task LazyDataImageDecodesOnlyAfterLayoutProvidesItsBox()
     {
         using var browser = new HtmlBrowser(new()

@@ -189,6 +189,7 @@ internal sealed partial class HtmlScriptHost
         if (!CanContinueScriptLoading) return;
         FireLoad();
         _dedicatedJs?.FireLoad();
+        _page.CaptureInitialScriptLoadVideos();
         _page.PublishChanges();
         _loadCompletion?.TrySetResult();
     }

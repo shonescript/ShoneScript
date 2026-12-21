@@ -8,17 +8,26 @@ using ShoneHtml.AwAUI;
 
 namespace ShoneHtml.SiteCompare;
 
-// Runs on the document owner thread. The UI timeline is deterministic; timers, I/O and
-// the settle deadline deliberately keep running on wall time.
+// Runs on the document owner thread. Only the visual timeline can advance ahead
+// of wall time. Timers, I/O and the settle deadline continue on their own clocks.
 internal sealed class MeasurementFrames
 {
     private readonly ManualUIClock _clock = new();
     private readonly Queue<Action> _callbacks = new();
     private readonly Dictionary<IElement, HtmlRendererPixels> _previous = new();
+    private const double MinimumVirtualFrameTimeMs = 1024;
+    private const int CatchUpDeadlineMs = 1000;
+    private const double MaximumVirtualFrameTimeMs = 4000;
+    private const int CanvasBytesPerSample = 4 * 1024 * 1024;
+    private const int CanvasBytesPerRun = 32 * 1024 * 1024;
+    private int _canvasBytesRemaining = CanvasBytesPerRun;
     private int _frames;
     private int _changedFrames;
     private int _comparedFrames;
+    private int _comparableCanvasSamples;
+    private long _changedCanvasPixels;
     private int _quietFrames;
+    private double _wallSettleMs;
     private HtmlPage? _document;
 
     public UIRoot CreateRoot(int width, int height)
@@ -40,9 +49,10 @@ internal sealed class MeasurementFrames
     public async Task SettleAsync(UIRoot root, HtmlBrowserView view, int milliseconds)
     {
         // Publish viewport geometry and establish CSS/SMIL time zero before the first rAF.
-        root.RunFrame();
         var elapsed = Stopwatch.StartNew();
+        root.RunFrame();
         long version = -1;
+        var lastTickMs = 0d;
         do
         {
             var page = view.Page;
@@ -50,50 +60,74 @@ internal sealed class MeasurementFrames
             {
                 _document = page;
                 _previous.Clear();
-                _changedFrames = _comparedFrames = _quietFrames = 0;
+                _changedFrames = _comparedFrames = _comparableCanvasSamples = _quietFrames = 0;
+                _changedCanvasPixels = 0;
                 version = -1;
             }
-            var count = _callbacks.Count;
-            _clock.Advance(TimeSpan.FromMilliseconds(16));
-            for (var i = 0; i < count; i++) _callbacks.Dequeue()();
+            // Slow layouts can miss many ideal 16 ms ticks. Advance visual time
+            // without replaying every missed callback, and never change JS timer time.
+            var wallMs = elapsed.Elapsed.TotalMilliseconds;
+            var remaining = MaximumVirtualFrameTimeMs - _clock.Now.TotalMilliseconds;
+            if (remaining > 0)
+            {
+                var step = Math.Clamp(wallMs - lastTickMs, 16, MinimumVirtualFrameTimeMs);
+                var count = _callbacks.Count;
+                _clock.Advance(TimeSpan.FromMilliseconds(Math.Min(step, remaining)));
+                for (var i = 0; i < count; i++) _callbacks.Dequeue()();
+                _frames++;
+            }
+            lastTickMs = wallMs;
             page.PumpFrame();
             root.RunFrame();
-            _frames++;
-            SampleCanvas(page);
+            if (remaining > 0) SampleCanvas(page);
             _quietFrames = page.Version == version && !page.HasPendingTasks && view.Browser?.IsLoading != true
                 ? _quietFrames + 1 : 0;
             version = page.Version;
             // Give late CSR mutations another couple of turns, but never wait for an
             // infinite animation or a polling script to stop.
-            if (_frames >= 3 && elapsed.ElapsedMilliseconds >= milliseconds &&
-                (_quietFrames >= 2 || elapsed.ElapsedMilliseconds >= milliseconds + 250)) break;
-            await Task.Delay(16);
+            var virtualTarget = _clock.Now.TotalMilliseconds >= MinimumVirtualFrameTimeMs;
+            if (elapsed.ElapsedMilliseconds >= milliseconds &&
+                (_frames >= 3 && virtualTarget && (_quietFrames >= 2 || elapsed.ElapsedMilliseconds >= milliseconds + 250) ||
+                 elapsed.ElapsedMilliseconds >= milliseconds + CatchUpDeadlineMs)) break;
+            // After the requested wall settle, give the visual timeline a short,
+            // bounded catch-up without inserting another wall delay on every tick.
+            if (elapsed.ElapsedMilliseconds < milliseconds || virtualTarget) await Task.Delay(16);
+            else await Task.Yield();
         } while (true);
+        _wallSettleMs = elapsed.Elapsed.TotalMilliseconds;
     }
 
     // Compare actual RGBA, not canvas count, command count or the number of nontransparent
     // pixels. Sample adjacent pairs in bounded bursts to avoid cloning large bitmaps at 60 Hz.
     private void SampleCanvas(HtmlPage page)
     {
-        if (_frames > 4 && (_frames > 241 || _frames % 40 > 1)) return;
+        if ((_frames > 12 && _frames % 8 > 1) || _canvasBytesRemaining < 4) return;
         var current = new Dictionary<IElement, HtmlRendererPixels>();
-        var remaining = 16 * 1024 * 1024;
+        var remaining = Math.Min(CanvasBytesPerSample, _canvasBytesRemaining);
         var compared = false;
         var changed = false;
         foreach (var canvas in page.Document.QuerySelectorAll("canvas").Take(16))
         {
-            var pixels = page.GetCanvasSnapshot(canvas);
-            if (pixels is null || pixels.Rgba.Length > remaining) continue;
+            var pixels = page.GetCanvasSnapshot(canvas, remaining);
+            if (pixels is null) continue;
             remaining -= pixels.Rgba.Length;
+            _canvasBytesRemaining -= pixels.Rgba.Length;
             current.Add(canvas, pixels);
             if (!_previous.TryGetValue(canvas, out var old) || old.Width != pixels.Width || old.Height != pixels.Height) continue;
             compared = true;
-            changed |= !old.Rgba.AsSpan().SequenceEqual(pixels.Rgba);
+            _comparableCanvasSamples++;
+            var oldPixels = old.Rgba.AsSpan();
+            var newPixels = pixels.Rgba.AsSpan();
+            var changedPixels = 0;
+            for (var index = 0; index + 3 < oldPixels.Length; index += 4)
+                if (!oldPixels.Slice(index, 4).SequenceEqual(newPixels.Slice(index, 4))) changedPixels++;
+            _changedCanvasPixels += changedPixels;
+            changed |= changedPixels > 0;
         }
         if (compared) _comparedFrames++;
         if (changed) _changedFrames++;
         _previous.Clear();
-        if (_frames < 4 || _frames % 40 == 0)
+        if (_frames < 12 || _frames % 8 == 0)
             foreach (var entry in current) _previous.Add(entry.Key, entry.Value);
     }
 
@@ -101,8 +135,12 @@ internal sealed class MeasurementFrames
     {
         var page = view.Page;
         var surface = view.LayoutSurface;
+        result.MediaDomMeasured = true;
+        result.VisualMetricsMeasured = surface?.LastLayout is not null;
         result.FramesAdvanced = _frames;
         result.FrameTimeMs = Now().TotalMilliseconds;
+        result.MinimumVirtualFrameTimeReached = result.FrameTimeMs >= MinimumVirtualFrameTimeMs;
+        result.SettleMs = _wallSettleMs;
         result.QuietFrames = _quietFrames;
         result.RafCallbacks = page.AnimationFrameCallbackCount;
         result.PendingRaf = page.PendingAnimationFrameCount;
@@ -110,15 +148,26 @@ internal sealed class MeasurementFrames
         result.WaapiAnimations = page.RunningWaapiAnimationCount;
         result.CanvasFramesCompared = _comparedFrames;
         result.CanvasFramesChanged = _changedFrames;
+        result.CanvasCandidates = page.Document.QuerySelectorAll("canvas").Length;
+        result.CanvasComparableSamples = _comparableCanvasSamples;
+        result.CanvasChangedPixels = _changedCanvasPixels;
         result.SvgInlineVisible = surface?.LastInlineSvgVisible ?? 0;
         result.SvgInlinePainted = surface?.LastInlineSvgPainted ?? 0;
         result.SvgInlineAnimated = surface?.LastInlineSvgAnimated ?? 0;
         result.SvgUnresolvedUses = surface?.LastInlineSvgUnresolvedUses ?? 0;
-        var video = page.GetVideoDiagnostics();
-        result.VideoCount = video.DomVideos;
-        result.PostersDecoded = video.PostersDecoded;
+        var video = page.GetVideoProvenanceDiagnostics();
+        result.VideoCount = video.CurrentInitialParserVideos + video.CurrentNonInitialVideos;
+        result.InitialParserVideos = video.CurrentInitialParserVideos;
+        result.NonInitialVideos = video.CurrentNonInitialVideos;
+        result.VideosPresentAtInitialScriptLoad = video.CurrentInitialScriptLoadVideos;
+        result.PostersWithAttribute = video.CurrentVideosWithPosterAttribute;
+        result.PosterRequestAttempts = video.CurrentVideosWithPosterRequestAttempt;
+        result.PostersDecoded = video.CurrentVideosWithDecodedPoster;
         result.PostersPainted = surface?.LastVideoPostersPainted ?? 0;
-        result.VideoFramesReady = video.VideoFramesReady;
+        result.VideoFramesReady = video.CurrentVideosWithRealFrame;
         result.VideoFramesPainted = surface?.LastVideoFramesPainted ?? 0;
+        // CreateRoot mounts a paint-only UIRoot, without the native media host and
+        // dispatcher required for AwAUI snapshot capture from a decoded stream.
+        result.VideoPlaybackMeasurement = "not measured (no native decoder)";
     }
 }

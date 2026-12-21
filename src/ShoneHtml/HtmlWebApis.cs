@@ -235,7 +235,9 @@ internal sealed partial class HtmlScriptHost
         _engine.SetGlobal(name, JsValue.From(function));
     }
 
-    private JsValue ScheduleTimer(JsValue[] args, bool repeat)
+    private readonly Dictionary<int, BlobWorker> _workerTimerOwners = [];
+
+    private JsValue ScheduleTimer(JsValue[] args, bool repeat, BlobWorker? worker = null)
     {
         var callback = Arg(args, 0).Data as JsFunction;
         var source = callback is null && IsTrustedInProcess ? Arg(args, 0).Data as string : null;
@@ -248,12 +250,13 @@ internal sealed partial class HtmlScriptHost
             if (_timersDisposed || _page.Lifetime.IsCancellationRequested) return JsValue.From(0d);
             if (_timers.Count + _frameCallbacks.Count >= _options.MaximumTimers) throw BudgetError("Page timer limit exceeded");
             var id = ++_nextTimer;
+            var taskSource = worker is not null ? "Worker setTimeout" : repeat ? "setInterval" : "setTimeout";
             var timer = new Timer(_ =>
             {
-                if (!PostTask(repeat ? "setInterval" : "setTimeout", () =>
+                if (!PostTask(taskSource, () =>
                 {
                     lock (_timers) if (!_timers.ContainsKey(id)) return;
-                    if (!repeat) ClearTimer(id);
+                    if (!repeat) ClearTimer(id, worker);
                     try
                     {
                         if (callback is not null) _engine.Invoke(callback, JsValue.From(_window), arguments);
@@ -264,17 +267,23 @@ internal sealed partial class HtmlScriptHost
                         if (repeat) lock (_timers)
                             if (_timers.TryGetValue(id, out var active)) active.Change(milliseconds, Timeout.Infinite);
                     }
-                })) ClearTimer(id);
+                })) ClearTimer(id, worker);
             });
             _timers.Add(id, timer);
+            if (worker is not null) _workerTimerOwners.Add(id, worker);
             timer.Change(milliseconds, Timeout.Infinite);
             return JsValue.From((double)id);
         }
     }
 
-    private void ClearTimer(int id)
+    private void ClearTimer(int id, BlobWorker? worker = null)
     {
-        lock (_timers) if (_timers.Remove(id, out var active)) active.Dispose();
+        lock (_timers)
+        {
+            if (_workerTimerOwners.GetValueOrDefault(id) != worker) return;
+            _workerTimerOwners.Remove(id);
+            if (_timers.Remove(id, out var active)) active.Dispose();
+        }
     }
 
     private void DisposeTimers()
@@ -286,6 +295,7 @@ internal sealed partial class HtmlScriptHost
             _frameCallbacks.Clear();
             foreach (var timer in _timers.Values) timer.Dispose();
             _timers.Clear();
+            _workerTimerOwners.Clear();
         }
     }
 

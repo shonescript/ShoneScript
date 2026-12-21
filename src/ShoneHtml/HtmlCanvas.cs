@@ -342,7 +342,9 @@ public sealed partial class HtmlPage
     private readonly List<WeakReference<HtmlCanvas>> _canvasSurfaces = [];
 
     internal HtmlCanvas GetCanvas(IElement element) => _canvases.GetValue(element, e => new(this, e));
-    internal HtmlRendererPixels? GetCanvasPixels(IElement element) => _canvases.TryGetValue(element, out var canvas) ? canvas.GetPixels() : null;
+    internal HtmlRendererPixels? GetCanvasPixels(IElement element, int maximumBytes = int.MaxValue) =>
+        _canvases.TryGetValue(element, out var canvas) && (long)canvas.Width * canvas.Height * 4 <= maximumBytes
+            ? canvas.GetPixels() : null;
     internal bool DrawCanvasGpu(IElement element, DrawingContext target, Rect destination)
     {
         if (!_canvases.TryGetValue(element, out var canvas) || canvas.GetGpuDisplayList() is not { IsEmpty: false }) return false;

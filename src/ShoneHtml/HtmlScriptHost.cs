@@ -356,6 +356,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         _geometryObservers.Clear();
         _deferredImages.Clear();
         _loadingLazyImages.Clear();
+        foreach (var worker in _blobWorkers.ToArray()) CloseWorker(worker);
         DisposeTimers();
         DisposeWasmInstances();
         _engine.Dispose();
@@ -590,6 +591,8 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             _report?.Invoke(new HtmlScriptError(source, error)
             {
                 Kind = kind,
+                ScriptStack = HtmlJauntScriptHost.GetDiagnosticStack(error),
+                PostMessageReceiverCategory = HtmlJauntScriptHost.GetPostMessageReceiverCategory(error),
                 IsBudgetExceeded = error is TimeoutException or Jaunt.JsLimitExceededException or Jaunt.JsCompileException { Code: "CompileTimeout" } ||
                     error is JsException { IsBudgetExceeded: true } ||
                     error is InvalidOperationException failure && IsEngineBudgetError(failure)

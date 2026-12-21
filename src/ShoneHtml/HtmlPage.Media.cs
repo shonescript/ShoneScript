@@ -7,8 +7,24 @@ namespace ShoneHtml;
 /// A decoded poster and a backend-supplied video frame are independent, not mutually exclusive.</summary>
 public readonly record struct HtmlVideoDiagnostics(int DomVideos, int PostersDecoded, int VideoFramesReady);
 
+/// <summary>Current video elements classified by parser and initial-script-load snapshots.
+/// The script-load count is current membership from the post-load snapshot, or null if no such snapshot was taken.</summary>
+public readonly record struct HtmlVideoProvenanceDiagnostics(
+    int CurrentInitialParserVideos,
+    int CurrentNonInitialVideos,
+    int CurrentVideosWithPosterRequestAttempt,
+    int CurrentVideosWithDecodedPoster,
+    int CurrentVideosWithRealFrame,
+    int? CurrentInitialScriptLoadVideos,
+    int CurrentVideosWithPosterAttribute);
+
 public sealed partial class HtmlPage
 {
+    private readonly ConditionalWeakTable<IElement, object> _initialParserVideos = new();
+    private readonly ConditionalWeakTable<IElement, object> _initialScriptLoadVideos = new();
+    private static readonly object VideoSnapshotMember = new();
+    private bool _initialScriptLoadVideosCaptured;
+
     /// <summary>Reads video state without selecting sources, starting playback or allocating players.</summary>
     public HtmlVideoDiagnostics GetVideoDiagnostics()
     {
@@ -21,6 +37,43 @@ public sealed partial class HtmlPage
             if (_media.TryGetValue(element, out var media) && media.VideoFrame is not null) frames++;
         }
         return new(videos, posters, frames);
+    }
+
+    /// <summary>Reports current-DOM video provenance and observed poster/frame state.
+    /// Initial-parser and post-initial-script-load membership are captured weakly; all current counts
+    /// exclude removed elements.</summary>
+    public HtmlVideoProvenanceDiagnostics GetVideoProvenanceDiagnostics()
+    {
+        int initial = 0, nonInitial = 0, requests = 0, posters = 0, frames = 0, scriptLoad = 0, posterAttributes = 0;
+        foreach (var element in Document.QuerySelectorAll("video"))
+        {
+            if (element.NamespaceUri != "http://www.w3.org/1999/xhtml") continue;
+            if (_initialParserVideos.TryGetValue(element, out _)) initial++;
+            else nonInitial++;
+            if (_initialScriptLoadVideos.TryGetValue(element, out _)) scriptLoad++;
+            if (element.HasAttribute("poster")) posterAttributes++;
+            if (_media.TryGetValue(element, out var media))
+            {
+                if (media.PosterRequestAttempted) requests++;
+                if (media.VideoFrame is not null) frames++;
+            }
+            if (GetPixels(element) is { Width: > 0, Height: > 0 }) posters++;
+        }
+        return new(initial, nonInitial, requests, posters, frames,
+            _initialScriptLoadVideosCaptured ? scriptLoad : null, posterAttributes);
+    }
+
+    internal void CaptureInitialScriptLoadVideos()
+    {
+        if (_initialScriptLoadVideosCaptured) return;
+        _initialScriptLoadVideosCaptured = true;
+        CaptureVideoSnapshot(_initialScriptLoadVideos);
+    }
+
+    private void CaptureVideoSnapshot(ConditionalWeakTable<IElement, object> snapshot)
+    {
+        foreach (var element in Document.QuerySelectorAll("video"))
+            if (element.NamespaceUri == "http://www.w3.org/1999/xhtml") snapshot.Add(element, VideoSnapshotMember);
     }
 
     private readonly ConditionalWeakTable<IElement, HtmlMedia> _media = new();
@@ -58,6 +111,7 @@ public sealed partial class HtmlPage
 
     private void InitializeMedia(string? policy)
     {
+        CaptureVideoSnapshot(_initialParserVideos);
         if (policy is not null) AddMediaPolicy(policy);
         SyncMedia();
     }
@@ -142,17 +196,26 @@ public sealed partial class HtmlPage
         }
     }
 
-    internal void RequestMedia(string source, bool poster, CancellationToken token, Action<HtmlResource?> finish)
+    internal bool RequestMedia(string source, bool poster, CancellationToken token, Action<HtmlResource?> finish)
     {
         var options = Browser?.Options;
         var responseLimit = options?.MaximumResponseBytes ?? 4 * 1024 * 1024;
         var pageLimit = options?.MaximumPageResourceBytes ?? 16 * 1024 * 1024;
-        if (!ReserveImageRequest(options?.MaximumPageResources ?? 48)) finish(null);
-        else if (source.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+        if (!ReserveImageRequest(options?.MaximumPageResources ?? 48))
+        {
+            finish(null);
+            return false;
+        }
+        if (source.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
             Consume(DecodeEmbeddedImage(source, responseLimit, playback: !poster));
         else if (Browser is not null && Context is not null)
             _ = DownloadAsync(HtmlResources.WithoutFragment(new Uri(source)), _mediaPolicies.ToArray(), Address);
-        else finish(null);
+        else
+        {
+            finish(null);
+            return false;
+        }
+        return true;
 
         void Consume(HtmlResource? result)
         {

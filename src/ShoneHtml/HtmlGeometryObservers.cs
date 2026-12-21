@@ -140,12 +140,13 @@ internal sealed partial class HtmlScriptHost
         _dedicatedJs?.QueueGeometryObservation();
         if (_geometryQueued || (_geometryObservers.Count == 0 && !HasLazyImages) || _page.Lifetime.IsCancellationRequested) return;
         _geometryQueued = true;
-        PostTask("layout observers", () =>
+        if (!PostTask("layout observers", () =>
         {
+            GeometryObserver[] pending;
             try
             {
                 CheckDeferredImages();
-                var pending = _geometryObservers.ToArray();
+                pending = _geometryObservers.ToArray();
                 var metrics = _page.GetLayoutMetrics();
                 foreach (var observer in pending)
                 {
@@ -159,17 +160,19 @@ internal sealed partial class HtmlScriptHost
                         if (entry != null) observer.Records.Add(JsValue.From(entry));
                     }
                 }
-                // Snapshot all geometry before any callback can invalidate the layout.
-                foreach (var observer in pending)
-                {
-                    if (observer.Records.Count == 0) continue;
-                    var self = JsValue.From(observer);
-                    var entries = TakeGeometryRecords(observer);
-                    Run(observer.HostObjectTag, () => _engine.Invoke(observer.Callback, self, [entries, self]));
-                }
             }
             finally { _geometryQueued = false; }
-        });
+
+            // Coalesce layout publications during sampling, not DOM edits during delivery.
+            // An observer can insert a lazy image after the current promotion pass.
+            foreach (var observer in pending)
+            {
+                if (observer.Records.Count == 0) continue;
+                var self = JsValue.From(observer);
+                var entries = TakeGeometryRecords(observer);
+                Run(observer.HostObjectTag, () => _engine.Invoke(observer.Callback, self, [entries, self]));
+            }
+        })) _geometryQueued = false;
     }
 
     private sealed class IntersectionEntry(bool visible) : JsObject

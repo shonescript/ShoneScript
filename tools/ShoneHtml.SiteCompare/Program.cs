@@ -87,10 +87,12 @@ internal static class Program
             metrics.Budgets ??= siteOptions.Budgets;
             results.Add(metrics);
             Console.WriteLine($"{metrics.Verdict} | http={metrics.HttpStatus} | dom={metrics.DomNodes} | " +
-                              $"img={metrics.ImgDecoded}/{metrics.ImgCount} deferred={metrics.ImgDeferred} | frames={metrics.FramesAdvanced} raf={metrics.RafCallbacks} | " +
+                              $"img={metrics.ImgDecoded}/{metrics.ImgCount} deferred={metrics.ImgDeferred} | frames={metrics.FramesAdvanced} virtualMs={metrics.FrameTimeMs:F0} wallSettleMs={metrics.SettleMs.GetValueOrDefault():F0} raf={metrics.RafCallbacks}/{metrics.PendingRaf} | " +
                               $"items={metrics.LayoutItems} | text={metrics.TextChars} | canvas={metrics.CanvasPainted}/{metrics.CanvasCount} | " +
                               $"inlineSvg(dom={metrics.SvgInline},boxes={metrics.SvgInlineRects},painted={metrics.SvgInlinePainted}) | " +
-                              $"svgImg(decoded={metrics.SvgImageDecoded}/{metrics.SvgImageCount}) | jsErr={metrics.ScriptErrors} " +
+                              $"svgImg(decoded={metrics.SvgImageDecoded}/{metrics.SvgImageCount}) | " +
+                              $"canvas(candidates={metrics.CanvasCandidates},samples={metrics.CanvasComparableSamples},changedPixels={metrics.CanvasChangedPixels}) | " +
+                              $"video(dom={metrics.VideoCount},posterAttr={metrics.PostersWithAttribute},posterRequestAttempts={metrics.PosterRequestAttempts},posterDecoded={metrics.PostersDecoded},posterPainted={metrics.PostersPainted},frameReady={metrics.VideoFramesReady},framePainted={metrics.VideoFramesPainted}) | jsErr={metrics.ScriptErrors} " +
                               $"(nonBudget={metrics.ScriptNonBudgetErrors}, budget={metrics.ScriptBudgetExceeded}) | " +
                               $"attempts={metrics.BudgetAttempts} | resFail={metrics.ResourceFailures} " +
                               $"(budget={metrics.ResourceBudgetFailures}, imageBudget={metrics.ImageBudgetFailures}) | " +
@@ -197,7 +199,6 @@ internal static class Program
                 if (browser.Page is not null) frames.Record(view, metrics);
                 metrics.DomContentLoadedMs = domContentLoadedMs;
                 metrics.NavigationMs = navigationMs;
-                metrics.SettleMs = metrics.ElapsedMs - navigationMs;
                 completion.TrySetResult(metrics);
             }
             catch (Exception error)
@@ -277,6 +278,10 @@ internal static class Program
             RedirectStandardError = true,
             WorkingDirectory = Environment.CurrentDirectory
         };
+        // A framework-dependent DLL can be launched through dotnet instead of its
+        // apphost; the child still needs this assembly before the mode arguments.
+        if (Path.GetFileNameWithoutExtension(executable).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+            start.ArgumentList.Add(typeof(Program).Assembly.Location);
         foreach (var argument in new[]
                  {
                      "once", "--site", site.Key, "--engine", EngineSwitch(engine),
@@ -297,7 +302,7 @@ internal static class Program
 
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Failed to start the child process.");
         _ = process.StandardOutput.ReadToEndAsync();
-        _ = process.StandardError.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
         var watchdog = options.Timeout + TimeSpan.FromSeconds(options.SettleMilliseconds / 1000.0 + 15);
         using var budget = new CancellationTokenSource(watchdog);
         try { await process.WaitForExitAsync(budget.Token); }
@@ -325,7 +330,7 @@ internal static class Program
         return new SiteMetrics
         {
             Key = site.Key, Name = site.Name, Category = site.Category, Url = site.Url, Engine = engine.ToString(),
-            Verdict = "CRASH", Status = $"child exited with code {process.ExitCode}",
+            Verdict = "CRASH", Status = $"child exited with code {process.ExitCode}: {Truncate(OneLine(await stderr), 400)}",
             ElapsedMs = 0
         };
     }
@@ -349,6 +354,9 @@ internal static class Program
             ScriptNonBudgetErrors = errors.Count(error => !error.IsBudgetExceeded),
             ScriptErrorSamples = errors.OrderByDescending(error => error.IsBudgetExceeded).Take(24).Select(error =>
                 $"{error.Source}: {error.Exception.GetType().Name}: {OneLine(error.Exception.Message)}").ToArray(),
+            ScriptErrorLocations = errors.Where(error => error.ScriptStack is not null || error.PostMessageReceiverCategory is not null)
+                .Take(12).Select(error => new ScriptErrorLocation(Truncate(error.Source, 120), Truncate(ErrorSignature(error), 180),
+                    error.ScriptStack, error.PostMessageReceiverCategory)).ToArray(),
             ScriptErrorDistinct = errors.Select(ErrorSignature).Distinct(StringComparer.Ordinal).Count(),
             ScriptErrorGroups = errors
                 .GroupBy(error => Truncate(ErrorSignature(error), 180), StringComparer.Ordinal)
@@ -408,15 +416,20 @@ internal static class Program
             metrics.SvgInlineRects = layout.Items.Count(IsInlineSvgBox);
         }
 
-        // GetImageSnapshot only applies to <img>. Inline vectors never enter the image decoder.
+        // Only <img> is counted here. Inline vectors never enter the image decoder.
         foreach (var image in page.Document.QuerySelectorAll("img"))
         {
             metrics.ImgCount++;
-            var decoded = page.GetImageSnapshot(image) is not null;
+            var decoded = page.HasDecodedImage(image);
             if (decoded) metrics.ImgDecoded++;
             var src = (image.GetAttribute("src") ?? "").AsSpan().Trim();
             if (src.IsEmpty) metrics.ImgMissingSource++;
-            if (page.IsImageDeferred(image)) metrics.ImgDeferred++;
+            if (page.IsImageDeferred(image))
+            {
+                metrics.ImgDeferred++;
+                if (layout is not null && page.GetBoundingClientRect(image) is { Width: > 0, Height: > 0 } box)
+                    metrics.FirstDeferredImageBoxTop = Math.Min(metrics.FirstDeferredImageBoxTop ?? box.Top, box.Top);
+            }
             var suffix = src.IndexOfAny('?', '#');
             if (!src.StartsWith("data:image/svg+xml", StringComparison.OrdinalIgnoreCase) &&
                 !(suffix < 0 ? src : src[..suffix]).EndsWith(".svg", StringComparison.OrdinalIgnoreCase)) continue;
@@ -427,13 +440,18 @@ internal static class Program
         metrics.SvgInline = inline.Length;
         metrics.SvgInlineWithGeometry = inline
             .Count(svg => svg.QuerySelectorAll("path,rect,circle,polygon,polyline,line,ellipse,text,use").Length > 0);
+        metrics.SvgSmilElements = page.Document.All.Count(e => e.NamespaceUri == "http://www.w3.org/2000/svg" &&
+            e.LocalName is "animate" or "animateTransform" or "animateMotion" or "set");
 
         var canvases = page.Document.QuerySelectorAll("canvas").ToArray();
         metrics.CanvasCount = canvases.Length;
-        foreach (var canvas in canvases)
+        var remainingCanvasBytes = 16 * 1024 * 1024;
+        foreach (var canvas in canvases.Take(16))
         {
-            var snapshot = page.GetCanvasSnapshot(canvas);
+            var snapshot = page.GetCanvasSnapshot(canvas, remainingCanvasBytes);
             if (snapshot is null) continue;
+            remainingCanvasBytes -= snapshot.Rgba.Length;
+            metrics.CanvasFinalPixelSnapshots++;
             var lit = 0;
             for (var index = 3; index < snapshot.Rgba.Length; index += 4)
                 if (snapshot.Rgba[index] != 0) lit++;
@@ -628,10 +646,12 @@ internal static class Program
                     var summary = $"layoutItems={layout?.Items.Count ?? 0} textChars={layout?.Items.Sum(item => item.Text?.Length ?? 0) ?? 0} " +
                                   $"boxItems={layout?.Items.Count(item => item.Text is not { Length: > 0 }) ?? 0} inlineSvgBoxes={svgRects} " +
                                   $"inlineSvgPainted={metrics.SvgInlinePainted} height={layout?.Height ?? 0:F0} scriptErrors={errors.Count} " +
-                                  $"frames={metrics.FramesAdvanced} raf={metrics.RafCallbacks} canvasChanged={metrics.CanvasFramesChanged}/{metrics.CanvasFramesCompared} " +
+                                  $"frames={metrics.FramesAdvanced} virtualMs={metrics.FrameTimeMs:F0} wallSettleMs={metrics.SettleMs.GetValueOrDefault():F0} " +
+                                  $"raf={metrics.RafCallbacks}/{metrics.PendingRaf} canvasCandidates/samples/changedPixels={metrics.CanvasCandidates}/{metrics.CanvasComparableSamples}/{metrics.CanvasChangedPixels} " +
                                   $"css={metrics.CssAnimations} waapi={metrics.WaapiAnimations} svgVisible={metrics.SvgInlineVisible} " +
-                                  $"svgAnimated={metrics.SvgInlineAnimated} unresolvedUses={metrics.SvgUnresolvedUses} videos={metrics.VideoCount} " +
-                                  $"posterPainted/decoded={metrics.PostersPainted}/{metrics.PostersDecoded} videoPainted/ready={metrics.VideoFramesPainted}/{metrics.VideoFramesReady}";
+                                  $"svgAnimated={metrics.SvgInlineAnimated} unresolvedUses={metrics.SvgUnresolvedUses} videoDom={metrics.VideoCount} " +
+                                  $"posterAttr/requestAttempts/decoded/painted={metrics.PostersWithAttribute}/{metrics.PosterRequestAttempts}/{metrics.PostersDecoded}/{metrics.PostersPainted} " +
+                                  $"videoFramePainted/ready={metrics.VideoFramesPainted}/{metrics.VideoFramesReady} ({metrics.VideoPlaybackMeasurement})";
                     completion.TrySetResult((values, summary));
                 }
                 catch (Exception error)
@@ -886,6 +906,8 @@ internal sealed record RunBudgets(int MaximumPageResources, int MaximumPageResou
     int MaximumPageImagePixels, int MaximumTimers, int MaximumExecutionSteps, int MaximumLoopIterations,
     int ScriptTimeoutSeconds, int PageScriptTimeoutSeconds);
 
+internal sealed record ScriptErrorLocation(string Callback, string Signature, string? ScriptStack, string? PostMessageReceiverCategory);
+
 internal sealed class SiteMetrics
 {
     public string Key { get; set; } = "";
@@ -927,6 +949,7 @@ internal sealed class SiteMetrics
     public Dictionary<string, int> ScriptErrorGroups { get; set; } = [];
     public Dictionary<string, int> ScriptErrorSources { get; set; } = [];
     public string[] ScriptErrorSamples { get; set; } = [];
+    public ScriptErrorLocation[] ScriptErrorLocations { get; set; } = [];
 
     public int StyleElementCount { get; set; }
     public int StyleSheets { get; set; }
@@ -954,6 +977,7 @@ internal sealed class SiteMetrics
     public int ImgCount { get; set; }
     public int ImgMissingSource { get; set; }
     public int ImgDeferred { get; set; }
+    public double? FirstDeferredImageBoxTop { get; set; }
     public int ImgDecoded { get; set; }
     public int SvgInline { get; set; }
     public int SvgInlineWithGeometry { get; set; }
@@ -961,12 +985,16 @@ internal sealed class SiteMetrics
     public int SvgInlinePainted { get; set; }
     public int SvgInlineVisible { get; set; }
     public int SvgInlineAnimated { get; set; }
+    public int SvgSmilElements { get; set; }
     public int SvgUnresolvedUses { get; set; }
     public int SvgImageCount { get; set; }
     public int SvgImageDecoded { get; set; }
 
     public int FramesAdvanced { get; set; }
     public double FrameTimeMs { get; set; }
+    public bool MinimumVirtualFrameTimeReached { get; set; }
+    public bool VisualMetricsMeasured { get; set; }
+    public bool MediaDomMeasured { get; set; }
     public int QuietFrames { get; set; }
     public long RafCallbacks { get; set; }
     public int PendingRaf { get; set; }
@@ -976,12 +1004,22 @@ internal sealed class SiteMetrics
     public int CanvasFramesCompared { get; set; }
     public int CanvasCount { get; set; }
     public int CanvasPainted { get; set; }
+    public int CanvasFinalPixelSnapshots { get; set; }
     public long CanvasLitPixels { get; set; }
+    public int CanvasCandidates { get; set; }
+    public int CanvasComparableSamples { get; set; }
+    public long CanvasChangedPixels { get; set; }
 
     public int IframeCount { get; set; }
     public int VideoCount { get; set; }
+    public int PostersWithAttribute { get; set; }
+    public int PosterRequestAttempts { get; set; }
+    public int InitialParserVideos { get; set; }
+    public int NonInitialVideos { get; set; }
+    public int? VideosPresentAtInitialScriptLoad { get; set; }
     public int PostersDecoded { get; set; }
     public int PostersPainted { get; set; }
+    public string? VideoPlaybackMeasurement { get; set; }
     public int VideoFramesReady { get; set; }
     public int VideoFramesPainted { get; set; }
 
@@ -1108,10 +1146,23 @@ internal static class ProbePage
               <animate attributeName="opacity" from="0.2" to="1" dur="60s"/>
             </rect><use href="#missing"/></svg>
             <video width="16" height="16" poster="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="></video>
+            <video width="16" height="16" poster="data:image/gif;base64,aW52YWxpZA=="></video>
             <script>document.getElementById('fade').animate([{opacity:0},{opacity:1}],60000);</script>
             <script>(function(){var c=document.getElementById('cv').getContext('2d'), n=0;
               function draw(){ c.fillStyle = (++n % 2) ? '#ff0000' : '#0000ff'; c.fillRect(0,0,8,8); requestAnimationFrame(draw); }
               requestAnimationFrame(draw);
+              setTimeout(function() {
+                var late = document.createElement('canvas');
+                late.width = late.height = 4;
+                document.body.appendChild(late);
+                var ctx = late.getContext('2d'), k = 0;
+                function paint() {
+                  ctx.fillStyle = (++k % 2) ? '#00ff00' : '#0000ff';
+                  ctx.fillRect(0,0,4,4);
+                  requestAnimationFrame(paint);
+                }
+                requestAnimationFrame(paint);
+              }, 80);
             })();</script></body></html>
             """);
         return builder.ToString();

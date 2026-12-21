@@ -488,7 +488,9 @@ internal sealed partial class HtmlScriptHost
     {
         BindXmlHttpRequest();
         BindMessaging();
-        foreach (var name in new[] { "Worker", "SharedWorker", "EventSource", "WebSocket" })
+        // Do not advertise nonfunctional Worker/SharedWorker event-target stubs.
+        if (IsTrustedInProcess && _engine is HtmlJauntScriptHost parent) BindBlobWorker(parent);
+        foreach (var name in new[] { "EventSource", "WebSocket" })
         {
             var prototype = new JsObject { Prototype = _eventTargetPrototype };
             Constructor(name, 0, _ => JsValue.From(new StandaloneEventTarget { Prototype = prototype }), prototype);

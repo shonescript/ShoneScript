@@ -26,6 +26,13 @@ public sealed partial class HtmlPage
         return result;
     }
 
+    /// <summary>Whether an image has decoded pixels, without copying a snapshot.</summary>
+    public bool HasDecodedImage(IElement element)
+    {
+        ArgumentNullException.ThrowIfNull(element);
+        return element.LocalName == "img" && GetPixels(element) is not null;
+    }
+
     public HtmlRendererPixels? GetImageSnapshot(IElement element)
     {
         ArgumentNullException.ThrowIfNull(element);
@@ -33,10 +40,13 @@ public sealed partial class HtmlPage
         return pixels is null ? null : pixels with { Rgba = (byte[])pixels.Rgba.Clone() };
     }
 
-    public HtmlRendererPixels? GetCanvasSnapshot(IElement element)
+    public HtmlRendererPixels? GetCanvasSnapshot(IElement element) => GetCanvasSnapshot(element, int.MaxValue);
+
+    /// <summary>Copies canvas pixels only if the snapshot fits the caller's byte budget.</summary>
+    public HtmlRendererPixels? GetCanvasSnapshot(IElement element, int maximumBytes)
     {
         ArgumentNullException.ThrowIfNull(element);
-        var pixels = GetCanvasPixels(element);
+        var pixels = GetCanvasPixels(element, maximumBytes);
         return pixels is null ? null : pixels with { Rgba = (byte[])pixels.Rgba.Clone() };
     }
 
