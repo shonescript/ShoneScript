@@ -490,7 +490,8 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
             externalStyleSheet: _page.GetExternalStyle,
             imageSize: element => GetImageSize(element),
             focusedElement: _page.FocusedElement,
-            dark: true, viewportRange: _viewportRange, reducedMotion: reducedMotion, animationTime: DocumentAnimationTime());
+            dark: true, viewportRange: _viewportRange, reducedMotion: reducedMotion, animationTime: DocumentAnimationTime(),
+            scriptingEnabled: _page.ScriptHost is not null);
         if (_result.Timeline is { } timeline) _page.PublishCssTimeline(timeline);
         // Resizing can change media-query paint without changing LayoutVersion or icon dimensions.
         _svgLayoutVersion++;

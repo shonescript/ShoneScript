@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using AngleSharp.Dom;
+using ShoneHtml.Layout;
 
 namespace ShoneHtml.Tests;
 
@@ -20,6 +21,12 @@ public sealed class ComputedStyleTests
 
         fallback.ClassName = "force-visible";
         Assert.Equal("block", scripted.GetComputedStyle(fallback)["display"]);
+
+        const string layoutMarkup = "<noscript>JavaScript required</noscript><script>document.title='ready'</script>";
+        using var page = HtmlPage.Parse(layoutMarkup, new HtmlPageOptions { EnableScripts = true });
+        var layout = new HtmlLayout().Get(page.Document, page.Version, 320, static (_, _) => default,
+            scriptingEnabled: page.ScriptHost is not null);
+        Assert.DoesNotContain(layout.Items, item => item.Text == "JavaScript required");
     }
 
     [Fact]

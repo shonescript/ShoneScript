@@ -374,14 +374,15 @@ public sealed partial class HtmlLayout
     private Func<IElement, string?>? _externalStyleSheet;
     private Func<IElement, Size?>? _imageSize;
     private IElement? _focused, _hovered, _active;
-    private bool _dark, _reducedMotion;
+    private bool _dark, _reducedMotion, _scriptingEnabled;
     private HtmlAnimationTimeline _timeline = new();
     private HtmlLayoutResult? _result;
 
     public HtmlLayoutResult Get(IDocument document, long version, double width, Func<string, HtmlTextStyle, Size> measure,
         double viewportHeight = 0, Func<IElement, string?>? externalStyleSheet = null, Func<IElement, Size?>? imageSize = null,
         IElement? focusedElement = null, IElement? hoveredElement = null, IElement? activeElement = null, bool dark = true,
-        HtmlViewportRange viewportRange = default, bool reducedMotion = false, TimeSpan? animationTime = null)
+        HtmlViewportRange viewportRange = default, bool reducedMotion = false, TimeSpan? animationTime = null,
+        bool scriptingEnabled = false)
     {
         ArgumentNullException.ThrowIfNull(document);
         ArgumentNullException.ThrowIfNull(measure);
@@ -390,7 +391,7 @@ public sealed partial class HtmlLayout
         if (_result is not null && ReferenceEquals(_document, document) && _version == version && _width == width &&
             _height == viewportHeight && _viewportRange == viewportRange && _measure == measure && _externalStyleSheet == externalStyleSheet && _imageSize == imageSize &&
             ReferenceEquals(_focused, focusedElement) && ReferenceEquals(_hovered, hoveredElement) && ReferenceEquals(_active, activeElement) &&
-            _dark == dark && _reducedMotion == reducedMotion)
+            _dark == dark && _reducedMotion == reducedMotion && _scriptingEnabled == scriptingEnabled)
             return _result;
 
         if (_measure != measure || !ReferenceEquals(_document, document))
@@ -400,8 +401,10 @@ public sealed partial class HtmlLayout
         _measure = measure;
         _styles.BeginEntries(ReferenceEquals(_document, document) ? _result?.UsedLayout : null, animationTime);
         _result = null;
-        if (!ReferenceEquals(_document, document) || _version != version || _externalStyleSheet != externalStyleSheet)
-            _styles.Update(document, externalStyleSheet);
+        if (!ReferenceEquals(_document, document) || _version != version || _externalStyleSheet != externalStyleSheet ||
+            _scriptingEnabled != scriptingEnabled)
+            _styles.Update(document, externalStyleSheet, scriptingEnabled);
+        _scriptingEnabled = scriptingEnabled;
         _document = document;
         _version = version;
         _width = width;
