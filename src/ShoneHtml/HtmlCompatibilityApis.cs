@@ -222,7 +222,8 @@ internal sealed partial class HtmlScriptHost
                 var algorithm = Arg(args, 0).Data is JsObject descriptor ? descriptor.Get("name").ToJsString() : Arg(args, 0).ToJsString();
                 if (!algorithm.Equals("SHA-256", StringComparison.OrdinalIgnoreCase))
                     throw new JsException(Error("NotSupportedError", $"The digest algorithm '{algorithm}' is not supported"));
-                var bytes = ReadChunkBytes(Arg(args, 1));
+                var input = Arg(args, 1);
+                var bytes = _projected?.ReadBuffer(input, 64 * 1024 * 1024) ?? TypedArrayBuiltins.CopyBytes(input, 64 * 1024 * 1024);
                 resolve(CreateArrayBuffer(SHA256.HashData(bytes)));
             }
             catch (JsException error) { reject(error.Value); }

@@ -209,6 +209,7 @@ internal sealed partial class HtmlScriptHost
 
     private JsValue CreateArrayBuffer(byte[] bytes)
     {
+        if (_projected is HtmlJauntScriptHost jaunt) return jaunt.CreateArrayBuffer(bytes);
         var values = new JsArray();
         for (var i = 0; i < bytes.Length; i++) values.DefineOwnProperty(i.ToString(CultureInfo.InvariantCulture), PropertyDescriptor.Data(JsValue.From((double)bytes[i]), enumerable: true));
         var temp = "__shoneResponseBuffer" + Guid.NewGuid().ToString("N");

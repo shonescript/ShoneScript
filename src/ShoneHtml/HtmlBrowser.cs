@@ -31,8 +31,8 @@ public sealed class HtmlBrowserOptions
     /// requests and read responses without CORS approval, including from local services. Enable only
     /// when all navigated pages and their scripts are trusted. Has no effect on isolated renderers.</summary>
     public bool AllowTrustedCrossOriginRequests { get; init; }
-    /// <summary>Maximum bytes in one response. Defaults to 16 MiB; hard-limited to 32 MiB.</summary>
-    public int MaximumResponseBytes { get; init; } = 16 * 1024 * 1024;
+    /// <summary>Maximum bytes in one response. Defaults to 64 MiB; hard-limited to 64 MiB for large WebAssembly assets.</summary>
+    public int MaximumResponseBytes { get; init; } = 64 * 1024 * 1024;
     /// <summary>Maximum cumulative response bytes for a page. Defaults to 64 MiB; hard-limited to 256 MiB.</summary>
     public int MaximumPageResourceBytes { get; init; } = 64 * 1024 * 1024;
     /// <summary>Maximum subresources per page, excluding the initial navigation. Defaults to 1024; hard-limited to 4096.</summary>
@@ -151,7 +151,7 @@ public sealed class HtmlBrowser : IDisposable
         OperatingSystem.IsMacOS() ? "Macintosh; Intel Mac OS X 10_15_7" : OperatingSystem.IsLinux() ? "X11; Linux x86_64" : Platform;
     internal static string DefaultUserAgent { get; } = $"Mozilla/5.0 ({UserAgentPlatform}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36";
 
-    public const int HardResponseBytes = 32 * 1024 * 1024;
+    public const int HardResponseBytes = 64 * 1024 * 1024;
     public const int HardPageResourceBytes = 256 * 1024 * 1024;
     public const int HardPageResources = 4096;
     public const int HardPageImagePixels = 64_000_000;

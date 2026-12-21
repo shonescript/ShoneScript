@@ -156,7 +156,7 @@ public sealed class HtmlPublicNetworkTests
         Assert.True(options.MaximumPageResourceBytes >= 64 * 1024 * 1024);
         Assert.InRange(options.MaximumResponseBytes, 1, HtmlBrowser.HardResponseBytes);
         Assert.Equal(4096, HtmlBrowser.HardPageResources);
-        Assert.Equal(32 * 1024 * 1024, HtmlBrowser.HardResponseBytes);
+        Assert.Equal(64 * 1024 * 1024, HtmlBrowser.HardResponseBytes);
         Assert.Equal(256 * 1024 * 1024, HtmlBrowser.HardPageResourceBytes);
         Assert.Equal(24_000_000, options.MaximumPageImagePixels);
         Assert.Equal(64_000_000, HtmlBrowser.HardPageImagePixels);

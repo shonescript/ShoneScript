@@ -515,6 +515,12 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
         return Import(data);
     }
 
+    public JsValue CreateArrayBuffer(byte[] bytes)
+    {
+        var view = CreateUint8Array(bytes);
+        return view.Data is JsObject objectView ? objectView.Get("buffer") : JsValue.Undefined;
+    }
+
     public byte[]? ReadBuffer(JsValue source, int maximumLength)
     {
         if (source.Data is not ScriptRecord) return null;

@@ -12,7 +12,9 @@ namespace ShoneHtml;
 
 internal sealed partial class HtmlScriptHost
 {
-    private const int MaximumWasmBytes = 64 * 1024 * 1024;
+    // Browser bundles such as the AwA.Arc gallery reserve over 100 MiB of linear
+    // memory. Keep the ceiling bounded, but large enough for a real UI runtime.
+    private const int MaximumWasmBytes = 256 * 1024 * 1024;
     private const uint MaximumWasmPages = MaximumWasmBytes / WebAssembly.Memory.PageSize;
     private readonly List<IDisposable> _wasmInstances = [];
     private readonly List<UnmanagedMemory> _wasmMemories = [];
