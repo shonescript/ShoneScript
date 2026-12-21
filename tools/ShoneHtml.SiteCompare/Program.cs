@@ -175,7 +175,17 @@ internal static class Program
                         PageScriptTimeout = options.PageScriptTimeout,
                         MaximumExecutionSteps = options.MaximumExecutionSteps,
                         MaximumLoopIterations = options.MaximumLoopIterations,
-                        OnDomContentLoaded = () => domContentLoadedMs = stopwatch.Elapsed.TotalMilliseconds,
+                        OnDomContentLoaded = () =>
+                        {
+                            domContentLoadedMs = stopwatch.Elapsed.TotalMilliseconds;
+                            if (site.Key == "hainan-tax" && browser?.Page is { } diagnosticPage)
+                            {
+                                var host = typeof(HtmlPage).GetField("_scripts", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.GetValue(diagnosticPage);
+                                var diagnostic = diagnosticPage.Document.CreateElement("script");
+                                host?.GetType().GetMethod("RunInlineScript", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)
+                                    ?.Invoke(host, [diagnostic, "const setup=()=>{const e=document.querySelector('[data-v-560f18fa]'),v=e&&e.__vue__;if(!v)return false;const V=v.$options._base;V.config.errorHandler=(err,vm,info)=>document.body.setAttribute('data-vue-error',String(err)+' | '+info+' | vm='+String(vm&&vm.$options&&vm.$options.name)+' tag='+String(vm&&vm.$el&&vm.$el.tagName)+' outer='+String(vm&&vm.$el&&vm.$el.outerHTML)+' | '+String(err.stack));V.config.warnHandler=(msg,vm,trace)=>document.body.setAttribute('data-vue-warn',String(msg)+' | '+trace);document.body.setAttribute('data-vue-hook','ok');return true};if(!setup()){const h=setInterval(()=>{if(setup())clearInterval(h)},25);setTimeout(()=>clearInterval(h),5000)}", 998, false]);
+                            }
+                        },
                         OnConsoleOutput = (level, message) => consoleMessages.Enqueue($"{level}: {message}"),
                         OnScriptError = error => { lock (errors) errors.Add(error); }
                     },
