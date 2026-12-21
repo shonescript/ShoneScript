@@ -31,11 +31,14 @@ public sealed class HtmlBrowserOptions
     /// requests and read responses without CORS approval, including from local services. Enable only
     /// when all navigated pages and their scripts are trusted. Has no effect on isolated renderers.</summary>
     public bool AllowTrustedCrossOriginRequests { get; init; }
-    // Modern sites such as Bing commonly split the page across many image, CSS and script resources.
-    public int MaximumResponseBytes { get; init; } = 8 * 1024 * 1024;
-    public int MaximumPageResourceBytes { get; init; } = 32 * 1024 * 1024;
-    /// <summary>Maximum subresources per page, excluding the initial navigation.</summary>
-    public int MaximumPageResources { get; init; } = 512;
+    /// <summary>Maximum bytes in one response. Defaults to 16 MiB; hard-limited to 32 MiB.</summary>
+    public int MaximumResponseBytes { get; init; } = 16 * 1024 * 1024;
+    /// <summary>Maximum cumulative response bytes for a page. Defaults to 64 MiB; hard-limited to 256 MiB.</summary>
+    public int MaximumPageResourceBytes { get; init; } = 64 * 1024 * 1024;
+    /// <summary>Maximum subresources per page, excluding the initial navigation. Defaults to 1024; hard-limited to 4096.</summary>
+    public int MaximumPageResources { get; init; } = 1024;
+    /// <summary>Maximum decoded image pixels per page. Defaults to 24 million; hard-limited to 64 million.</summary>
+    public int MaximumPageImagePixels { get; init; } = 24_000_000;
     /// <summary>HTTP User-Agent for both transports and navigator.userAgent for trusted pages.</summary>
     public string UserAgent { get; init; } = HtmlBrowser.DefaultUserAgent;
     public int MaximumDocumentNodes { get; init; } = 20_000;
@@ -57,6 +60,8 @@ public sealed class HtmlBrowserOptions
     public Action<string>? ShowInputPicker { get; init; }
     /// <summary>Optional host frame scheduler used by <c>requestAnimationFrame</c>.</summary>
     public Action<Action>? ScheduleFrame { get; init; }
+    /// <summary>Monotonic document time shared by script and layout, relative to the page origin.</summary>
+    public Func<TimeSpan>? FrameClock { get; init; }
 }
 
 /// <summary>A single browsing context. Use its synchronization context when accessing a live page.</summary>
@@ -85,9 +90,14 @@ public sealed class HtmlBrowser : IDisposable
     {
         Options = options ?? new HtmlBrowserOptions();
         if (!Enum.IsDefined(Options.ScriptMode)) throw new ArgumentOutOfRangeException(nameof(options));
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(Options.MaximumResponseBytes);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(Options.MaximumPageResourceBytes);
-        ArgumentOutOfRangeException.ThrowIfNegative(Options.MaximumPageResources);
+        if (Options.MaximumResponseBytes is < 1 or > HardResponseBytes)
+            throw new ArgumentOutOfRangeException(nameof(options), $"MaximumResponseBytes must be between 1 and {HardResponseBytes}.");
+        if (Options.MaximumPageResourceBytes is < 1 or > HardPageResourceBytes)
+            throw new ArgumentOutOfRangeException(nameof(options), $"MaximumPageResourceBytes must be between 1 and {HardPageResourceBytes}.");
+        if (Options.MaximumPageResources is < 0 or > HardPageResources)
+            throw new ArgumentOutOfRangeException(nameof(options), $"MaximumPageResources must be between 0 and {HardPageResources}.");
+        if (Options.MaximumPageImagePixels is < 1 or > HardPageImagePixels)
+            throw new ArgumentOutOfRangeException(nameof(options), $"MaximumPageImagePixels must be between 1 and {HardPageImagePixels}.");
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(Options.MaximumDocumentNodes);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(Options.MaximumDocumentDepth);
         ArgumentOutOfRangeException.ThrowIfNegative(Options.MaximumRedirects);
@@ -140,6 +150,11 @@ public sealed class HtmlBrowser : IDisposable
     private static string UserAgentPlatform => OperatingSystem.IsWindows() ? "Windows NT 10.0; Win64; x64" :
         OperatingSystem.IsMacOS() ? "Macintosh; Intel Mac OS X 10_15_7" : OperatingSystem.IsLinux() ? "X11; Linux x86_64" : Platform;
     internal static string DefaultUserAgent { get; } = $"Mozilla/5.0 ({UserAgentPlatform}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36";
+
+    public const int HardResponseBytes = 32 * 1024 * 1024;
+    public const int HardPageResourceBytes = 256 * 1024 * 1024;
+    public const int HardPageResources = 4096;
+    public const int HardPageImagePixels = 64_000_000;
 
     internal HtmlBrowserOptions Options { get; }
     internal HtmlResources Resources { get; }

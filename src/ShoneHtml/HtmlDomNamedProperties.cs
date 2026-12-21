@@ -149,10 +149,17 @@ internal sealed partial class HtmlScriptHost
 
     // Only model the inert initial blank document. Never substitute the parent document,
     // fetch a remote frame, or grant DOM access to sandboxed or navigated content.
-    private readonly ConditionalWeakTable<IElement, JsObject> _frameWindows = new();
+    private readonly ConditionalWeakTable<IElement, FrameWindowObject> _frameWindows = new();
+    private readonly List<WeakReference<FrameWindowObject>> _frameWindowStates = [];
     private readonly ConditionalWeakTable<IElement, IDocument> _frameDocuments = new();
     private readonly ConditionalWeakTable<IDocument, FrameStream> _frameViews = new();
     private readonly JsObject _frameDocumentPrototype = new();
+
+    private sealed class FrameWindowObject(IElement frame) : StandaloneEventTarget
+    {
+        public IElement Frame { get; } = frame;
+        public bool Active = true;
+    }
 
     private sealed class FrameStream(JsObject view)
     {
@@ -209,22 +216,62 @@ internal sealed partial class HtmlScriptHost
         if (TreeRoot(frame, false) != _page.Document) return JsValue.Null;
         return JsValue.From(_frameWindows.GetValue(frame, element =>
         {
-            var view = new JsObject { Prototype = _engine.Prototype("Object") };
+            var view = new FrameWindowObject(element)
+            {
+                Prototype = _eventTargetPrototype,
+                Active = IsLocalBlankFrame(element)
+            };
+            if (view.Active) _frameWindowStates.Add(new(view));
             foreach (var key in new[] { "window", "self", "frames" }) Accessor(view, key, _ => JsValue.From(view));
             foreach (var key in new[] { "top", "parent" }) Accessor(view, key, _ => JsValue.From(_window));
             Accessor(view, "name", _ => JsValue.From(element.GetAttribute("name") ?? ""));
             Accessor(view, "frameElement", _ => Wrap(element));
             Accessor(view, "document", _ => FrameDocument(element));
+            view.DefineOwnProperty("onmessage", PropertyDescriptor.Data(JsValue.Null, writable: true, configurable: true));
+            Method(view, "postMessage", 2, (receiver, args) =>
+            {
+                var child = receiver.Data as FrameWindowObject ?? throw TypeError("Expected a frame window");
+                PostFrameWindowMessage(child, args);
+                return JsValue.Undefined;
+            });
             return view;
         }));
     }
 
+    private static bool IsLocalBlankFrame(IElement frame)
+    {
+        if (frame.HasAttribute("sandbox") || frame.HasAttribute("srcdoc")) return false;
+        var source = frame.GetAttribute("src")?.Trim();
+        return string.IsNullOrEmpty(source) || source.Equals("about:blank", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private bool IsFrameWindowActive(FrameWindowObject view) =>
+        view.Active && TreeRoot(view.Frame, false) == _page.Document && IsLocalBlankFrame(view.Frame);
+
+    private void InvalidateFrameWindows(INode? node, string? attribute)
+    {
+        if (attribute is not null)
+        {
+            if (node is IElement { LocalName: "iframe" } frame &&
+                attribute.ToLowerInvariant() is "src" or "srcdoc" or "sandbox" &&
+                _frameWindows.TryGetValue(frame, out var existing)) existing.Active = false;
+            return;
+        }
+        // Detaching a frame or its ancestor invalidates its initial browsing context, even
+        // if the same element is reinserted before the posted task gets its turn.
+        _frameWindowStates.RemoveAll(reference =>
+        {
+            if (!reference.TryGetTarget(out var view) || !view.Active) return true;
+            if (TreeRoot(view.Frame, false) == _page.Document) return false;
+            view.Active = false;
+            return true;
+        });
+    }
+
     private JsValue FrameDocument(IElement frame)
     {
-        var src = frame.GetAttribute("src")?.Trim();
-        if (frame.HasAttribute("sandbox") || frame.HasAttribute("srcdoc") ||
-            !string.IsNullOrEmpty(src) && !src.Equals("about:blank", StringComparison.OrdinalIgnoreCase) ||
-            FrameWindow(frame).Data is not JsObject view) return JsValue.Null;
+        if (!IsLocalBlankFrame(frame) || FrameWindow(frame).Data is not FrameWindowObject view ||
+            !IsFrameWindowActive(view)) return JsValue.Null;
         return Wrap(_frameDocuments.GetValue(frame, element =>
         {
             var document = AccountNode(element.Owner!.Implementation.CreateHtmlDocument(""));

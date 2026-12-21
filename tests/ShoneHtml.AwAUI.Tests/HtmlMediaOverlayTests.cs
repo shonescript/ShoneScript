@@ -1,4 +1,5 @@
 using AwAUI;
+using AwAUI.Graphics;
 using AwAUI.Media;
 using AwAUI.Text.Testing;
 using AwAUI.UI;
@@ -57,6 +58,12 @@ public sealed class HtmlMediaOverlayTests
             root.RunFrame();
             Assert.Equal(1920, videoMedia.VideoWidth);
             Assert.Equal(1080, videoMedia.VideoHeight);
+            videoMedia.ReportPlaying();
+            videoMedia.ReportTime(2);
+            root.RunFrame();
+            Assert.Equal(new HtmlVideoDiagnostics(1, 1, 0), page.GetVideoDiagnostics());
+            Assert.Equal(1, surface.LastVideoPostersPainted);
+            Assert.Equal(0, surface.LastVideoFramesPainted);
 
             var media = page.MediaState(audio);
             media.Play();
@@ -85,17 +92,67 @@ public sealed class HtmlMediaOverlayTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BackendPixelHandoffPaintsWithOrWithoutPosterAndResetsOnError(bool hasPoster)
+    {
+        var previous = MediaRegistry.DefaultBackend;
+        MediaRegistry.RegisterDefault(new HeadlessMediaBackend());
+        var poster = hasPoster ? "poster='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='" : "";
+        using var page = HtmlPage.Parse($"""
+            <video style='width:140px;height:70px' {poster} src='data:video/mp4;base64,AAAACGZ0eXAAAAAIbW9vdg=='></video>
+            """);
+        var surface = new HtmlAwAUILayoutSurface(page);
+        var root = Mount(surface);
+        try
+        {
+            var video = page.MediaState(page.Document.QuerySelector("video")!);
+            video.ReportMetadata(10, 4, 2);
+            root.RunFrame();
+            var layout = surface.LayoutVersion;
+            Assert.Equal(hasPoster ? 1 : 0, surface.LastVideoPostersPainted);
+            Assert.Equal(0, surface.LastVideoFramesPainted);
+            var frame = new Bitmap(new PixelSize(4, 2), PixelFormat.Rgba8888);
+            Assert.True(video.ReportVideoFrame(frame, 1)); // explicit test host handoff, not headless playback
+            Assert.Equal(1, page.GetVideoDiagnostics().VideoFramesReady);
+            Assert.Equal(0, surface.LastVideoFramesPainted);
+            root.RunFrame();
+            Assert.Equal(layout, surface.LayoutVersion);
+            Assert.Equal(1, surface.LastVideoFramesPainted);
+            Assert.Equal(0, surface.LastVideoPostersPainted);
+            video.ReportError();
+            root.RunFrame();
+            Assert.True(frame.IsDisposed);
+            Assert.Equal(0, surface.LastVideoFramesPainted);
+            Assert.Equal(hasPoster ? 1 : 0, surface.LastVideoPostersPainted);
+        }
+        finally
+        {
+            root.Unmount();
+            MediaRegistry.Reset();
+            if (previous is not null) MediaRegistry.RegisterDefault(previous);
+        }
+    }
+
     [Fact]
     public void MissingBackendDoesNotCreateMediaSessions()
     {
         var previousBackend = MediaRegistry.DefaultBackend;
         MediaRegistry.Reset();
-        using var page = HtmlPage.Parse($"<audio controls src='{Wav}'></audio>");
+        using var page = HtmlPage.Parse($"""
+            <audio controls src='{Wav}'></audio>
+            <video style='width:140px;height:70px' poster='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='></video>
+            <video style='display:none' poster='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='></video>
+            """);
         var surface = new HtmlAwAUILayoutSurface(page);
         var root = Mount(surface);
         try
         {
             Assert.Null(page.MediaHost);
+            Assert.Equal(new HtmlVideoDiagnostics(2, 2, 0), page.GetVideoDiagnostics());
+            Assert.Equal(1, surface.LastVideoPostersPainted);
+            Assert.Equal(0, surface.LastVideoFramesPainted);
             Assert.False(surface.TryGetMediaOverlayBounds(page.Document.QuerySelector("audio")!, out _));
         }
         finally

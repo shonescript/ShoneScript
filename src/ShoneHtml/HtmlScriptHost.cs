@@ -298,6 +298,8 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     // Stable host hook: one explicit pump is one task-queue turn.
     public void PumpFrame() => PumpTasks();
 
+    public bool HasPendingTasks => _tasks.HasPendingTasks || (_dedicatedJs?.HasPendingTasks ?? false);
+
     private bool PostTask(string source, Action action, HtmlScriptErrorKind kind = HtmlScriptErrorKind.Other) =>
         PostLoadingTask(source, () => Run(source, action, kind: kind));
 
@@ -352,6 +354,8 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         _tasks.Dispose();
         DisposeMutationObservers();
         _geometryObservers.Clear();
+        _deferredImages.Clear();
+        _loadingLazyImages.Clear();
         DisposeTimers();
         DisposeWasmInstances();
         _engine.Dispose();
@@ -434,8 +438,11 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             }
             element.SetAttribute(name, value);
             ResetCanvasDimension(element, name);
-            if (element is IHtmlImageElement image && name.Equals("src", StringComparison.OrdinalIgnoreCase))
-                UpdateImageSource(image);
+            if (element is IHtmlImageElement image)
+            {
+                if (name.Equals("src", StringComparison.OrdinalIgnoreCase)) UpdateImageSource(image);
+                else if (name.Equals("loading", StringComparison.OrdinalIgnoreCase)) OnImageLoadingChanged(image);
+            }
             MarkDomDirty(element, name);
             return JsValue.Undefined;
         });
@@ -449,8 +456,11 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             {
                 if (name.Equals("style", StringComparison.OrdinalIgnoreCase)) OnAuthorStyleSet(element, "");
                 ResetCanvasDimension(element, name);
-                if (element is IHtmlImageElement image && name.Equals("src", StringComparison.OrdinalIgnoreCase))
-                    UpdateImageSource(image);
+                if (element is IHtmlImageElement image)
+                {
+                    if (name.Equals("src", StringComparison.OrdinalIgnoreCase)) UpdateImageSource(image);
+                    else if (name.Equals("loading", StringComparison.OrdinalIgnoreCase)) OnImageLoadingChanged(image);
+                }
             }
             MarkDomDirty(element, name);
             return JsValue.Undefined;

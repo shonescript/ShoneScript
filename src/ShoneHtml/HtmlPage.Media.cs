@@ -3,8 +3,26 @@ using AngleSharp.Dom;
 
 namespace ShoneHtml;
 
+/// <summary>Current HTML video elements in this document, including elements outside the viewport.
+/// A decoded poster and a backend-supplied video frame are independent, not mutually exclusive.</summary>
+public readonly record struct HtmlVideoDiagnostics(int DomVideos, int PostersDecoded, int VideoFramesReady);
+
 public sealed partial class HtmlPage
 {
+    /// <summary>Reads video state without selecting sources, starting playback or allocating players.</summary>
+    public HtmlVideoDiagnostics GetVideoDiagnostics()
+    {
+        int videos = 0, posters = 0, frames = 0;
+        foreach (var element in Document.QuerySelectorAll("video"))
+        {
+            if (element.NamespaceUri != "http://www.w3.org/1999/xhtml") continue;
+            videos++;
+            if (GetPixels(element) is { Width: > 0, Height: > 0 }) posters++;
+            if (_media.TryGetValue(element, out var media) && media.VideoFrame is not null) frames++;
+        }
+        return new(videos, posters, frames);
+    }
+
     private readonly ConditionalWeakTable<IElement, HtmlMedia> _media = new();
     private readonly HashSet<string> _mediaPolicies = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _mediaDownloads = new(2);

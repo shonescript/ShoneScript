@@ -106,6 +106,7 @@ internal sealed partial class HtmlScriptHost
         _ = completion.Task.ContinueWith(_ => registration.Dispose(), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         if (completion.Task.IsCompleted) return completion.Task;
         ConfigureImports();
+        InitializeDeferredImages();
         Script[] scripts = Renderer is { } renderer && (renderer.HasCsp || _page.Document.QuerySelectorAll("meta[http-equiv]").Any(meta =>
             string.Equals(meta.GetAttribute("http-equiv")?.Trim(), "content-security-policy", StringComparison.OrdinalIgnoreCase)))
             ? [] : ReserveScripts(DiscoverScripts(_page.Document, false, IsTrustedInProcess, Renderer is not null));

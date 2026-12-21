@@ -16,12 +16,11 @@ const jaMap = new Map(ja.map(r => [r.Key, { ...r }]));
 for (const r of rc) {
   const prev = jaMap.get(r.Key);
   if (!prev) continue;
-  if (prev.Verdict === 'TIMEOUT' && r.Verdict !== 'TIMEOUT') {
+  if (prev.Verdict === 'TIMEOUT' && r.Layout && r.Verdict !== 'TIMEOUT') {
     jaMap.set(r.Key, { ...r, RecheckedFromTimeout: true, FirstVerdict: 'TIMEOUT' });
   }
 }
 const jaMerged = [...jaMap.values()];
-const wvMap = new Map(wv.map(r => [r.Key, r]));
 
 const byKey = (arr) => new Map(arr.map(r => [r.Key, r]));
 const jm = byKey(jaMerged);
@@ -42,7 +41,28 @@ for (const key of order) {
     jaTextChars: j.TextChars || 0,
     jaImgDecoded: j.ImgDecoded || 0,
     jaImgCount: j.ImgCount || 0,
-    jaSvgPainted: j.SvgInlinePainted || 0,
+    jaImgDeferred: j.ImgDeferred ?? null,
+    jaImgMissingSource: j.ImgMissingSource ?? null,
+    jaHttpStatus: j.HttpStatus ?? null,
+    jaAttempts: j.BudgetAttempts ?? null,
+    jaFrames: j.FramesAdvanced ?? null,
+    jaFrameMs: j.FrameTimeMs ?? null,
+    jaRaf: j.RafCallbacks ?? null,
+    jaCss: j.CssAnimations ?? null,
+    jaWaapi: j.WaapiAnimations ?? null,
+    jaSvgDom: j.SvgInline ?? null,
+    jaSvgVisible: j.SvgInlineVisible ?? null,
+    jaSvgAnimated: j.SvgInlineAnimated ?? null,
+    jaSvgUnresolved: j.SvgUnresolvedUses ?? null,
+    jaSvgPainted: j.SvgInlinePainted ?? null,
+    jaCanvasChanged: j.CanvasFramesChanged ?? null,
+    jaCanvasCompared: j.CanvasFramesCompared ?? null,
+    jaPostersDecoded: j.PostersDecoded ?? null,
+    jaPostersPainted: j.PostersPainted ?? null,
+    jaVideoReady: j.VideoFramesReady ?? null,
+    jaVideoPainted: j.VideoFramesPainted ?? null,
+    jaBudgets: j.Budgets ?? null,
+    jaResourceBudgetFailures: j.ResourceBudgetFailures ?? null,
     jaCanvasPainted: j.CanvasPainted || 0,
     jaVideo: j.VideoCount || 0,
     jaScriptErr: j.ScriptErrors || 0,
@@ -64,7 +84,7 @@ for (const key of order) {
   });
 }
 
-const pad = (v, n) => String(v).padStart(n);
+const group = (...values) => values.map(v => v ?? '-').join('/');
 const pct = (v) => `${(v * 100).toFixed(0)}%`;
 
 // ---------- 表1：文字/布局排版 ----------
@@ -74,7 +94,7 @@ for (const r of rows) {
   const j = jm.get(r.key) || {};
   const w = wm.get(r.key) || {};
   console.log([r.name, r.jaVerdict, r.jaLayout, r.jaTextChars, r.wvText, pct(r.textRatio),
-    (j.LayoutHeight||0).toFixed(0), w.scrollHeight||0, w.domNodes||0, j.DomNodes||0].join('\t'));
+    (j.LayoutHeight||0).toFixed(0), w.scrollHeight||0, j.DomNodes||0, w.domNodes||0].join('\t'));
 }
 
 // ---------- 表2：JavaScript 解析运行 ----------
@@ -89,11 +109,13 @@ for (const r of rows) {
 
 // ---------- 表3：多媒体动画 ----------
 console.log('\n===== 维度3：多媒体动画（Jaunt vs WebView）=====');
-console.log('站点\tJa-img解码\tWV-img解码\tJa-SVG绘制\tWV-SVG(几何)\tJa-canvas绘制\tWV-canvas绘制\tJa-video\tWV-video\tWV动画数');
+console.log('站点\tJa-img解码\tWV-img解码\tJa-SVG(绘制/可见/DOM)\tJa-SVG(动态根/未解析use)\tWV-SVG(几何)\tJa-canvas绘制\tJa像素变化/比较帧\tWV-canvas绘制\tJa-videoDOM\tJa封面绘制/解码\tJa视频绘制/就绪\tWV-videoDOM\tJa帧/rAF回调\tJa运行中CSS/WAAPI\tWV动画数');
 for (const r of rows) {
   console.log([r.name, `${r.jaImgDecoded}/${r.jaImgCount}`, `${r.wvImgDecoded}/${r.wvImgCount}`,
-    r.jaSvgPainted, `${r.wvSvg}(${r.wvSvgGeom})`, r.jaCanvasPainted, r.wvCanvasPainted,
-    r.jaVideo, r.wvVideo, r.wvAnim].join('\t'));
+    group(r.jaSvgPainted, r.jaSvgVisible, r.jaSvgDom), group(r.jaSvgAnimated, r.jaSvgUnresolved),
+    `${r.wvSvg}(${r.wvSvgGeom})`, r.jaCanvasPainted, group(r.jaCanvasChanged, r.jaCanvasCompared), r.wvCanvasPainted,
+    r.jaVideo, group(r.jaPostersPainted, r.jaPostersDecoded), group(r.jaVideoPainted, r.jaVideoReady),
+    r.wvVideo, group(r.jaFrames, r.jaRaf), group(r.jaCss, r.jaWaapi), r.wvAnim].join('\t'));
 }
 
 // ---------- 汇总统计 ----------
@@ -104,7 +126,9 @@ console.log('Jaunt 拿到布局的站:', rows.filter(r=>r.jaLayout>0).length, '/
 console.log('文本覆盖 <50% 的站:', rows.filter(r=>r.textRatio<0.5 && r.wvText>0).map(r=>`${r.name}(${pct(r.textRatio)})`).join('、'));
 console.log('图片解码明显落后(WV>=10且Ja/WV<0.5):', rows.filter(r=>r.wvImgDecoded>=10 && r.imgRatio<0.5).map(r=>`${r.name}(${r.jaImgDecoded}/${r.wvImgDecoded})`).join('、'));
 console.log('Jaunt canvas有绘制的站:', rows.filter(r=>r.jaCanvasPainted>0).map(r=>r.name).join('、') || '无');
-console.log('WV有内联SVG几何但Jaunt无绘制:', rows.filter(r=>r.wvSvgGeom>0 && r.jaSvgPainted===0).map(r=>`${r.name}(${r.wvSvgGeom})`).join('、'));
+console.log('Jaunt视口存在SVG但无绘制:', rows.filter(r=>r.jaSvgVisible>0 && r.jaSvgPainted===0).map(r=>r.name).join('、') || '无');
+console.log('Jaunt采样到Canvas像素变化:', rows.filter(r=>r.jaCanvasChanged>0).map(r=>r.name).join('、') || '无');
+console.log('Jaunt验证页:', rows.filter(r=>r.jaVerdict==='RESTRICTED').map(r=>r.name).join('、') || '无');
 console.log('WV有动画(anim>0)的站:', rows.filter(r=>r.wvAnim>0).length);
 console.log('Jaunt脚本错误合计:', rows.reduce((a,r)=>a+r.jaScriptErr,0), '其中预算:', rows.reduce((a,r)=>a+r.jaBudgetErr,0));
 

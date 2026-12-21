@@ -13,9 +13,11 @@ internal sealed partial class HtmlScriptHost
 {
     private readonly Dictionary<IElement, WaapiElementState> _waapiElements = new(ReferenceEqualityComparer.Instance);
     private readonly List<WaapiAnimation> _waapiAnimations = [];
-    private bool _waapiTickScheduled;
+    internal int RunningWaapiAnimationCount => _waapiAnimations.Count(static a => a.State == "running");
     private bool _waapiStyleWriting;
     private JsObject _animationPrototype = null!;
+    private JsObject _cssAnimationPrototype = null!;
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<HtmlAnimationTimeline.Slot, WaapiAnimation> _cssAnimations = new();
     private JsObject _keyframeEffectPrototype = null!;
     private JsObject _documentTimelineObject = null!;
     private JsObject _documentTimelinePrototype = null!;
@@ -64,6 +66,7 @@ internal sealed partial class HtmlScriptHost
     private sealed class WaapiEffect : JsObject
     {
         public required WaapiEffectData Data;
+        public HtmlAnimationTimeline.Slot? CssSlot;
     }
 
     private sealed class WaapiAnimation(HtmlScriptHost host) : StandaloneEventTarget
@@ -76,6 +79,7 @@ internal sealed partial class HtmlScriptHost
         private double _playbackRate = 1;
         private bool _finishEventFired;
         private bool _cancelEventFired;
+        private bool _cancelEventQueued;
         private JsValue _finishedPromise = JsValue.Undefined;
         private Action<JsValue>? _resolveFinished;
         private Action<JsValue>? _rejectFinished;
@@ -221,6 +225,7 @@ internal sealed partial class HtmlScriptHost
             {
                 _finishEventFired = false;
                 _cancelEventFired = false;
+                _cancelEventQueued = false;
                 _finishedPromise = JsValue.Undefined;
                 _finishedPromiseSettled = false;
                 _finishedPromiseRejected = false;
@@ -242,7 +247,6 @@ internal sealed partial class HtmlScriptHost
             var sampleTime = _playbackRate < 0 ? 0 : double.IsPositiveInfinity(timing.ActiveDuration) ? timing.Delay : timing.Delay + timing.ActiveDuration;
             _host.AttachWaapi(this);
             ApplyDeclarations(Sample(sampleTime, out _), null);
-            _host.ScheduleWaapiTickIfRunning();
             ResolveFinished();
             _host.QueueWaapiFinish(this);
         }
@@ -261,8 +265,11 @@ internal sealed partial class HtmlScriptHost
             _host.DetachWaapi(this);
             if (Data.Target is { } target) _host.RecomposeWaapiElement(target);
             RejectFinished();
-            if (wasActive && !_cancelEventFired)
+            if (wasActive && !_cancelEventFired && !_cancelEventQueued)
+            {
+                _cancelEventQueued = true;
                 _host.QueueWaapiCancel(this);
+            }
         }
 
         internal bool TickAt(double now, ICollection<IElement> dirty)
@@ -384,17 +391,12 @@ internal sealed partial class HtmlScriptHost
         internal void FireEvent(string type, string handlerName)
         {
             var evt = _host.NewEvent(type, false, false);
-            var handler = Get(handlerName);
-            _host.Run("Animation." + type, () =>
-            {
-                _host.DispatchHostEvent(this, evt);
-                if (handler.Data is JsFunction callback)
-                    _host._engine.Invoke(callback, JsValue.From(this), [JsValue.From(evt)]);
-            });
+            _host.Run("Animation." + type, () => _host.DispatchHostEvent(this, evt));
         }
 
         internal void MarkFinishFired() => _finishEventFired = true;
-        internal void MarkCancelFired() => _cancelEventFired = true;
+        internal void MarkCancelFired() => (_cancelEventFired, _cancelEventQueued) = (true, false);
+        internal void MarkCancelEventDispatched() => _cancelEventQueued = false;
     }
 
     private void BindAnimations()
@@ -418,7 +420,7 @@ internal sealed partial class HtmlScriptHost
             var effect = Effect(e);
             var timing = effect.Data.Timing;
             var animation = _waapiAnimations.FirstOrDefault(item => ReferenceEquals(item.Effect, effect));
-            var localTime = animation is null ? (double?)null : animation.CurrentTimeValue;
+            var localTime = effect.CssSlot is { } slot ? CssCurrentTime(slot) : animation?.CurrentTimeValue;
             var result = TimingObject(timing);
             result.DefineOwnProperty("endTime", PropertyDescriptor.Data(JsValue.From(timing.EndTime), enumerable: true));
             result.DefineOwnProperty("activeDuration", PropertyDescriptor.Data(JsValue.From(timing.ActiveDuration), enumerable: true));
@@ -532,14 +534,52 @@ internal sealed partial class HtmlScriptHost
                 anim.StartRunning(0);
             return JsValue.From(anim);
         });
-        Method(_elementPrototype, "getAnimations", 0, (receiver, _) =>
+        _cssAnimationPrototype = new JsObject { Prototype = _animationPrototype };
+        Constructor("CSSAnimation", 0, _ => throw TypeError("Illegal constructor"), _cssAnimationPrototype);
+        static HtmlAnimationTimeline.Slot Slot(JsValue receiver) => Anim(receiver).Effect?.CssSlot ?? throw TypeError("Invalid CSSAnimation receiver");
+        Accessor(_cssAnimationPrototype, "animationName", e => JsValue.From(Slot(e).Spec.Name));
+        Accessor(_cssAnimationPrototype, "playState", e => JsValue.From(Slot(e).State(_page.CssTime(_page.GetCssTimeline()))));
+        Accessor(_cssAnimationPrototype, "currentTime", e => JsValue.From(CssCurrentTime(Slot(e))));
+        Accessor(_cssAnimationPrototype, "startTime", e => JsValue.From(Slot(e).Start * 1000));
+        Method(_documentPrototype, "getAnimations", 0, (_, _) => GetAnimations(null));
+        Method(_elementPrototype, "getAnimations", 0, (receiver, _) => GetAnimations(Element(receiver)));
+    }
+
+    private double CssCurrentTime(HtmlAnimationTimeline.Slot slot) =>
+        Math.Min(slot.Elapsed(_page.CssTime(_page.GetCssTimeline())), Math.Max(0, slot.End)) * 1000;
+
+    private JsValue GetAnimations(IElement? target)
+    {
+        var result = NewArray();
+        var timeline = _page.GetCssTimeline();
+        var now = _page.CssTime(timeline);
+        foreach (var slot in timeline.Slots)
         {
-            var target = Element(receiver);
-            var result = NewArray();
-            foreach (var anim in _waapiAnimations)
-                if (ReferenceEquals(anim.Data.Target, target) && anim.State != "idle") result.Add(JsValue.From(anim));
-            return JsValue.From(result);
-        });
+            if (target is not null && !ReferenceEquals(slot.Element, target)) continue;
+            var spec = slot.Spec;
+            if (slot.State(now) == "finished" && spec.Fill is not (CssAnimationFill.Forwards or CssAnimationFill.Both)) continue;
+            var css = _cssAnimations.GetValue(slot, key =>
+            {
+                var data = new WaapiEffectData { Target = key.Element };
+                var effect = new WaapiEffect { Prototype = _keyframeEffectPrototype, Data = data, CssSlot = key };
+                return new WaapiAnimation(this) { Prototype = _cssAnimationPrototype, Effect = effect, Data = data };
+            });
+            var timing = css.Data.Timing;
+            timing.Duration = spec.Duration * 1000;
+            timing.Delay = spec.Delay * 1000;
+            timing.Iterations = spec.Iterations;
+            timing.Fill = spec.Fill.ToString().ToLowerInvariant();
+            timing.Direction = spec.Direction == CssAnimationDirection.AlternateReverse ? "alternate-reverse" : spec.Direction.ToString().ToLowerInvariant();
+            result.Add(JsValue.From(css));
+        }
+        foreach (var anim in _waapiAnimations)
+        {
+            if (anim.Data.Target is not { } element || anim.State == "idle") continue;
+            if (target is null ? element.Owner != _page.Document || !element.IsConnected() : !ReferenceEquals(element, target)) continue;
+            if (anim.State == "finished" && anim.Data.Timing.Fill is not ("forwards" or "both")) continue;
+            result.Add(JsValue.From(anim));
+        }
+        return JsValue.From(result);
     }
 
     private static double NonZeroRate(WaapiAnimation anim) => anim.PlaybackRateValue == 0 ? 1 : anim.PlaybackRateValue;
@@ -772,6 +812,7 @@ internal sealed partial class HtmlScriptHost
 
     private void AttachWaapi(WaapiAnimation anim)
     {
+        if (anim.State == "running") EnsureFrame();
         if (anim.InHost) return;
         anim.InHost = true;
         _waapiAnimations.Add(anim);
@@ -781,7 +822,6 @@ internal sealed partial class HtmlScriptHost
                 _waapiElements.Add(target, state = new(target));
             if (!state.Animations.Contains(anim)) state.Animations.Add(anim);
         }
-        ScheduleWaapiTick();
     }
 
     private void DetachWaapi(WaapiAnimation anim)
@@ -829,27 +869,14 @@ internal sealed partial class HtmlScriptHost
 
     private void FireWaapiCancel(WaapiAnimation anim)
     {
+        anim.MarkCancelEventDispatched();
         if (anim.CancelEventFired) return;
         anim.MarkCancelFired();
         anim.FireEvent("cancel", "oncancel");
     }
 
-    private void ScheduleWaapiTickIfRunning()
-    {
-        if (_waapiAnimations.Any(a => a.State == "running")) ScheduleWaapiTick();
-    }
-
-    private void ScheduleWaapiTick()
-    {
-        if (_waapiTickScheduled || _page.Lifetime.IsCancellationRequested) return;
-        _waapiTickScheduled = true;
-        var callback = new JsFunction((_, _) => JsValue.Undefined, 0);
-        ScheduleSpecial("AnimationFrame", callback, 16, (_, _) => TickWaapi());
-    }
-
     private void TickWaapi()
     {
-        _waapiTickScheduled = false;
         if (_waapiAnimations.Count == 0 || _page.Lifetime.IsCancellationRequested) return;
         var dirty = new HashSet<IElement>(ReferenceEqualityComparer.Instance);
         var finishing = new List<WaapiAnimation>();
@@ -867,8 +894,6 @@ internal sealed partial class HtmlScriptHost
             anim.MarkFinishFired();
             anim.FireEvent("finish", "onfinish");
         }
-        if (_waapiAnimations.Any(a => a.State == "running") && !_page.Lifetime.IsCancellationRequested)
-            ScheduleWaapiTick();
     }
 
     private void RecomposeWaapiElement(IElement element)

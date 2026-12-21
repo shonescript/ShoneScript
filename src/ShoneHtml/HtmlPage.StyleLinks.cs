@@ -9,7 +9,6 @@ public sealed partial class HtmlPage
     private static readonly char[] RelSeparators = [' ', '\t', '\r', '\n', '\f'];
     private readonly Dictionary<string, Task<StylesheetResult>> _styleDownloads = new(StringComparer.Ordinal);
     private readonly ConditionalWeakTable<IElement, StyleLink> _styleLinks = new();
-    private readonly SemaphoreSlim _styleTransfers = new(4, 4);
     private List<HtmlResourceFailure>? _liveResourceFailures;
 
     internal static bool IsHtmlLink(IElement element) =>
@@ -59,7 +58,7 @@ public sealed partial class HtmlPage
 
     private async Task<(HtmlResource? Resource, Exception? Error)> DownloadStylesheetAsync(string reference, CancellationToken token)
     {
-        await _styleTransfers.WaitAsync(token).ConfigureAwait(false);
+        await ResourceTransfers.WaitAsync(token).ConfigureAwait(false);
         try
         {
             var address = new Uri(reference);
@@ -76,7 +75,7 @@ public sealed partial class HtmlPage
             token.ThrowIfCancellationRequested();
             return (null, error);
         }
-        finally { _styleTransfers.Release(); }
+        finally { ResourceTransfers.Release(); }
     }
 
     private StylesheetResult ReadStylesheet(string reference, HtmlResource? resource, Exception? error, HtmlBrowserOptions options)

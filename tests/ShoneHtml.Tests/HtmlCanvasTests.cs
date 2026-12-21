@@ -5,6 +5,34 @@ namespace ShoneHtml.Tests;
 public sealed class HtmlCanvasTests
 {
     [Fact]
+    public void SuccessiveFramesPublishDistinctCanvasPixelsAndStopWhenCancelled()
+    {
+        var clock = new TestFrameClock();
+        using var page = clock.Parse("""
+            <canvas id=c width=1 height=1></canvas><script>
+            const ctx = document.getElementById('c').getContext('2d');
+            function draw(t) {
+              ctx.fillStyle = t === 16 ? 'red' : t === 32 ? 'lime' : 'blue';
+              ctx.fillRect(0,0,1,1);
+              const id = requestAnimationFrame(draw);
+              if (t === 48) cancelAnimationFrame(id);
+            }
+            requestAnimationFrame(draw);
+            </script>
+            """);
+        var canvas = page.Document.GetElementById("c")!;
+        for (var i = 0; i < 3; i++)
+        {
+            clock.Tick(page, (i + 1) * 16);
+            var expected = new byte[] { 0, 0, 0, 255 };
+            expected[i] = 255;
+            Assert.Equal(expected, page.GetCanvasPixels(canvas)!.Rgba);
+        }
+        Assert.Equal(0, page.PendingAnimationFrameCount);
+        Assert.Equal(3, page.AnimationFrameCallbackCount);
+    }
+
+    [Fact]
     public void DrawsAndClearsClippedRectanglesWithSavedColorAndAlpha()
     {
         var errors = new List<HtmlScriptError>();

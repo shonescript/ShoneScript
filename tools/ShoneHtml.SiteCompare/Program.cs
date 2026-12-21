@@ -5,14 +5,10 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using AngleSharp.Dom;
-using AwAUI;
-using AwAUI.Platform;
-using AwAUI.Text.Testing;
 using AwAUI.UI;
 using ShoneHtml;
 using ShoneHtml.AwAUI;
 using ShoneHtml.Layout;
-using UiSize = AwAUI.Size;
 
 namespace ShoneHtml.SiteCompare;
 
@@ -27,7 +23,7 @@ internal static class Program
     {
         Options options;
         try { options = Options.Parse(args); }
-        catch (ArgumentException error)
+        catch (Exception error) when (error is ArgumentException or IOException or JsonException)
         {
             Console.Error.WriteLine(error.Message);
             Console.Error.WriteLine(Options.Usage);
@@ -53,7 +49,9 @@ internal static class Program
             var only = SiteCatalog.AllSites.FirstOrDefault(site => string.Equals(site.Key, options.Sites?[0], StringComparison.OrdinalIgnoreCase))
                        ?? throw new ArgumentException($"Unknown site key '{options.Sites?[0]}'.");
             var onlyEngine = EngineFromSwitch(options.Engine);
-            var single = await RunSiteAsync(only, onlyEngine, options);
+            var resolved = options.ForSite(only.Key);
+            var single = await RunSiteAsync(only, onlyEngine, resolved);
+            single.Budgets = resolved.Budgets;
             var singleJson = JsonSerializer.Serialize(new List<SiteMetrics> { single }, JsonContext.Default.ListSiteMetrics);
             if (options.Output is { Length: > 0 } singleOutput) File.WriteAllText(singleOutput, singleJson);
             else Console.WriteLine(singleJson);
@@ -86,8 +84,10 @@ internal static class Program
                     : await RunSiteAsync(site, engine, siteOptions);
             }
             catch (Exception error) { metrics = Failure(site, engine, error, Stopwatch.StartNew()); }
+            metrics.Budgets ??= siteOptions.Budgets;
             results.Add(metrics);
             Console.WriteLine($"{metrics.Verdict} | http={metrics.HttpStatus} | dom={metrics.DomNodes} | " +
+                              $"img={metrics.ImgDecoded}/{metrics.ImgCount} deferred={metrics.ImgDeferred} | frames={metrics.FramesAdvanced} raf={metrics.RafCallbacks} | " +
                               $"items={metrics.LayoutItems} | text={metrics.TextChars} | canvas={metrics.CanvasPainted}/{metrics.CanvasCount} | " +
                               $"inlineSvg(dom={metrics.SvgInline},boxes={metrics.SvgInlineRects},painted={metrics.SvgInlinePainted}) | " +
                               $"svgImg(decoded={metrics.SvgImageDecoded}/{metrics.SvgImageCount}) | jsErr={metrics.ScriptErrors} " +
@@ -150,21 +150,24 @@ internal static class Program
             HtmlBrowser? browser = null;
             try
             {
-                root = new UIRoot();
-                var pipeline = new RenderPipeline(new TestTextEngine());
-                pipeline.SetViewport(new UiSize(ViewportWidth, ViewportHeight), 1);
-                root.Pipeline = pipeline;
+                var frames = new MeasurementFrames();
+                root = frames.CreateRoot(ViewportWidth, ViewportHeight);
 
                 browser = new HtmlBrowser(new HtmlBrowserOptions
                 {
                     ScriptMode = HtmlBrowserScriptMode.TrustedInProcess,
                     AllowTrustedCrossOriginRequests = true,
                     RequestTimeout = options.Timeout,
+                    ScheduleFrame = frames.Schedule,
+                    FrameClock = frames.Now,
+                    MaximumResponseBytes = options.MaximumResponseBytes,
+                    MaximumPageImagePixels = options.MaximumPageImagePixels,
                     MaximumPageResources = options.MaximumPageResources,
                     MaximumPageResourceBytes = options.MaximumPageResourceBytes,
                     ScriptOptions = new HtmlPageOptions
                     {
                         ScriptEngine = engine,
+                        MaximumTimers = options.MaximumTimers,
                         ScriptTimeout = options.ScriptTimeout,
                         PageScriptTimeout = options.PageScriptTimeout,
                         MaximumExecutionSteps = options.MaximumExecutionSteps,
@@ -186,24 +189,12 @@ internal static class Program
                 await browser.NavigateAsync(site.Url);
                 var navigationMs = stopwatch.Elapsed.TotalMilliseconds;
 
-                var page = browser.Page;
-                for (var elapsed = 0; elapsed < options.SettleMilliseconds; elapsed += 16)
-                {
-                    page?.PumpTasks();
-                    root.RunFrame();
-                    await Task.Delay(16);
-                }
-                // Script continuations can mutate the DOM after the last frame; settle once more
-                // so the measured layout reflects the final document.
-                for (var index = 0; index < 3; index++)
-                {
-                    page?.PumpTasks();
-                    root.RunFrame();
-                }
+                await frames.SettleAsync(root, view, options.SettleMilliseconds);
 
                 HtmlScriptError[] snapshot;
                 lock (errors) snapshot = [.. errors];
                 var metrics = Measure(site, engine, browser, view, snapshot, stopwatch);
+                if (browser.Page is not null) frames.Record(view, metrics);
                 metrics.DomContentLoadedMs = domContentLoadedMs;
                 metrics.NavigationMs = navigationMs;
                 metrics.SettleMs = metrics.ElapsedMs - navigationMs;
@@ -239,16 +230,21 @@ internal static class Program
     {
         var first = await RunIsolatedAsync(site, engine, options);
         first.BudgetAttempts = 1;
-        if (!options.RetryOnBudget || engine == JsEngineEnum.ClearScriptV8 ||
+        if (!options.RetryOnBudget || engine == JsEngineEnum.ClearScriptV8 || first.HttpStatus >= 400 || first.Verdict == "RESTRICTED" ||
             first.ScriptBudgetExceeded == 0 && first.ResourceBudgetFailures == 0) return first;
 
-        var retry = await RunIsolatedAsync(site, engine, options.WithEscalatedBudgets(
-            scripts: first.ScriptBudgetExceeded > 0, resources: first.ResourceBudgetFailures > 0));
+        var escalated = options.WithEscalatedBudgets(
+            scripts: first.ScriptBudgetExceeded > 0, resources: first.ResourceBudgetFailures > 0);
+        if (escalated.Budgets == options.Budgets) return first;
+        var retry = await RunIsolatedAsync(site, engine, escalated);
+        retry.InitialBudgets = options.Budgets;
+        retry.Budgets ??= escalated.Budgets;
         retry.InitialTextChars = first.TextChars;
         retry.InitialLayoutItems = first.LayoutItems;
         retry.InitialVerdict = first.Verdict;
         if (RetryLostPage(first, retry))
         {
+            first.RetryBudgets = escalated.Budgets;
             first.BudgetAttempts = 2;
             first.InitialScriptBudgetExceeded = first.ScriptBudgetExceeded;
             first.InitialResourceBudgetFailures = first.ResourceBudgetFailures;
@@ -290,6 +286,9 @@ internal static class Program
                      "--page-script-timeout-seconds", ((int)options.PageScriptTimeout.TotalSeconds).ToString(CultureInfo.InvariantCulture),
                      "--max-execution-steps", options.MaximumExecutionSteps.ToString(CultureInfo.InvariantCulture),
                      "--max-loop-iterations", options.MaximumLoopIterations.ToString(CultureInfo.InvariantCulture),
+                     "--max-timers", options.MaximumTimers.ToString(CultureInfo.InvariantCulture),
+                     "--max-page-image-pixels", options.MaximumPageImagePixels.ToString(CultureInfo.InvariantCulture),
+                     "--max-response-bytes", options.MaximumResponseBytes.ToString(CultureInfo.InvariantCulture),
                      "--max-page-resources", options.MaximumPageResources.ToString(CultureInfo.InvariantCulture),
                      "--max-page-resource-bytes", options.MaximumPageResourceBytes.ToString(CultureInfo.InvariantCulture),
                      "--out", resultFile
@@ -367,7 +366,9 @@ internal static class Program
         }
 
         metrics.Title = page.Title;
-        metrics.HttpStatus = ParseHttpStatus(browser.Status);
+        metrics.ChallengeMarkup = page.Document.QuerySelector(
+            "#captcha, #challenge-form, #cf-challenge-running, iframe[src*='captcha'], form[action*='challenge']") is not null;
+        metrics.HttpStatus = page.DocumentResponseStatus is { } status ? (int)status : ParseHttpStatus(browser.Status);
         metrics.DomNodes = page.Document.All.Length;
         metrics.TopTags = page.Document.All
             .GroupBy(element => element.LocalName, StringComparer.Ordinal)
@@ -405,7 +406,6 @@ internal static class Program
             metrics.ImageItems = layout.Items.Count(item => item.Element.LocalName == "img" && item.ImageBounds is not null);
             metrics.ControlItems = layout.Items.Count(item => item.ControlBounds is not null);
             metrics.SvgInlineRects = layout.Items.Count(IsInlineSvgBox);
-            metrics.SvgInlinePainted = view.LayoutSurface!.LastInlineSvgPainted;
         }
 
         // GetImageSnapshot only applies to <img>. Inline vectors never enter the image decoder.
@@ -415,6 +415,8 @@ internal static class Program
             var decoded = page.GetImageSnapshot(image) is not null;
             if (decoded) metrics.ImgDecoded++;
             var src = (image.GetAttribute("src") ?? "").AsSpan().Trim();
+            if (src.IsEmpty) metrics.ImgMissingSource++;
+            if (page.IsImageDeferred(image)) metrics.ImgDeferred++;
             var suffix = src.IndexOfAny('?', '#');
             if (!src.StartsWith("data:image/svg+xml", StringComparison.OrdinalIgnoreCase) &&
                 !(suffix < 0 ? src : src[..suffix]).EndsWith(".svg", StringComparison.OrdinalIgnoreCase)) continue;
@@ -443,7 +445,6 @@ internal static class Program
         }
 
         metrics.IframeCount = page.Document.QuerySelectorAll("iframe").Length;
-        metrics.VideoCount = page.Document.QuerySelectorAll("video").Length;
 
         var failures = page.ResourceFailures;
         metrics.ResourceFailures = failures.Count;
@@ -466,13 +467,16 @@ internal static class Program
     private static string Verdict(SiteMetrics metrics)
     {
         if (metrics.HttpStatus is >= 400) return "HTTP" + metrics.HttpStatus;
-        // A successful HTTP navigation to a verification page is not a successful render
-        // of the requested site. Require both redirect evidence and a matching title.
+        // Require independent evidence: a captcha widget in a normal login form isn't an interstitial.
+        var title = metrics.Title.Trim();
+        if (metrics.ChallengeMarkup && title is "安全验证" or "人机验证" or "访问验证" or "Just a moment..." or "Security Verification")
+            return "RESTRICTED";
         if (Uri.TryCreate(metrics.FinalAddress, UriKind.Absolute, out var final) &&
             Uri.TryCreate(metrics.Url, UriKind.Absolute, out var requested) &&
             (final.Host != requested.Host || final.AbsolutePath != requested.AbsolutePath) &&
-            (metrics.Title == "安全限制" && final.AbsolutePath.EndsWith("/error", StringComparison.OrdinalIgnoreCase) ||
-             metrics.Title.EndsWith("验证", StringComparison.Ordinal) && final.Host.StartsWith("verify.", StringComparison.OrdinalIgnoreCase)))
+            (title == "安全限制" && final.AbsolutePath.EndsWith("/error", StringComparison.OrdinalIgnoreCase) ||
+             title.EndsWith("验证", StringComparison.Ordinal) && final.Host.StartsWith("verify.", StringComparison.OrdinalIgnoreCase) ||
+             title == "Sina Visitor System" && final.AbsolutePath.StartsWith("/visitor/", StringComparison.OrdinalIgnoreCase)))
             return "RESTRICTED";
         if (metrics.DomNodes < 20) return "EMPTY";
         if (metrics.ScriptErrors > 0 && metrics.LayoutItems == 0) return "BROKEN";
@@ -508,7 +512,34 @@ internal static class Program
             throw new InvalidOperationException("A redirected restriction page must not replace an existing page or count as OK.");
         restricted.FinalAddress = "https://example.org/home";
         if (Verdict(restricted) != "OK") throw new InvalidOperationException("Ordinary redirects should retain the layout verdict.");
+        restricted.FinalAddress = "https://verify.example.org/check";
+        restricted.Title = " 旅行验证 ";
+        if (Verdict(restricted) != "RESTRICTED") throw new InvalidOperationException("Verification redirects require review.");
+        restricted.Title = "普通文章";
+        if (Verdict(restricted) != "OK") throw new InvalidOperationException("A host name alone is not a challenge.");
+        restricted.FinalAddress = "https://passport.example.org/visitor/visitor";
+        restricted.Title = "Sina Visitor System";
+        restricted.DomNodes = 7;
+        if (Verdict(restricted) != "RESTRICTED") throw new InvalidOperationException("Visitor interstitials are not empty pages.");
+        restricted.FinalAddress = restricted.Url;
+        restricted.Title = "安全验证";
+        restricted.ChallengeMarkup = true;
+        if (Verdict(restricted) != "RESTRICTED") throw new InvalidOperationException("In-place challenges need not redirect.");
+        restricted.HttpStatus = 403;
+        if (Verdict(restricted) != "HTTP403") throw new InvalidOperationException("HTTP failures take precedence over challenge heuristics.");
+        restricted.HttpStatus = 200;
+        restricted.DomNodes = 500;
+        restricted.Title = "验证码教程";
+        if (Verdict(restricted) != "OK") throw new InvalidOperationException("An embedded widget is not a challenge page.");
+        var limits = Options.Parse(["--max-page-resources", HtmlBrowser.HardPageResources.ToString(),
+            "--max-page-image-pixels", HtmlBrowser.HardPageImagePixels.ToString()]);
+        var capped = limits.WithEscalatedBudgets(false, true);
+        if (capped.MaximumPageImagePixels != HtmlBrowser.HardPageImagePixels || capped.MaximumPageResources != HtmlBrowser.HardPageResources)
+            throw new InvalidOperationException("Retries must not exceed transport caps.");
         var original = new Options();
+        if (original.MaximumPageResources != new HtmlBrowserOptions().MaximumPageResources || original.MaximumPageResources < 1024 ||
+            original.MaximumPageResourceBytes != new HtmlBrowserOptions().MaximumPageResourceBytes || original.MaximumPageResourceBytes < 64 * 1024 * 1024)
+            throw new InvalidOperationException("SiteCompare must use browser resource defaults.");
         var script = original.WithEscalatedBudgets(scripts: true, resources: false);
         var resources = original.WithEscalatedBudgets(scripts: false, resources: true);
         if (script.ScriptTimeout <= original.ScriptTimeout || script.MaximumPageResources != original.MaximumPageResources ||
@@ -572,23 +603,20 @@ internal static class Program
                 UIRoot? root = null;
                 try
                 {
-                    root = new UIRoot();
-                    var pipeline = new RenderPipeline(new TestTextEngine());
-                    pipeline.SetViewport(new UiSize(ViewportWidth, ViewportHeight), 1);
-                    root.Pipeline = pipeline;
-
-                    var view = new HtmlBrowserView(ProbePage.Build(), engine,
-                        error => { lock (errors) errors.Add(error); })
+                    var frames = new MeasurementFrames();
+                    root = frames.CreateRoot(ViewportWidth, ViewportHeight);
+                    using var page = HtmlPage.Parse(ProbePage.Build(), new HtmlPageOptions
                     {
-                        UseLayoutSurface = true
-                    };
+                        ScriptEngine = engine,
+                        FrameClock = frames.Now,
+                        ScheduleFrame = frames.Schedule,
+                        OnScriptError = error => { lock (errors) errors.Add(error); }
+                    });
+                    var view = new HtmlBrowserView(page) { UseLayoutSurface = true };
                     root.Mount(view);
-                    for (var elapsed = 0; elapsed < options.SettleMilliseconds; elapsed += 16)
-                    {
-                        view.Page.PumpTasks();
-                        root.RunFrame();
-                        await Task.Delay(16);
-                    }
+                    await frames.SettleAsync(root, view, options.SettleMilliseconds);
+                    var metrics = new SiteMetrics();
+                    frames.Record(view, metrics);
 
                     var report = view.Page.Document.GetElementById("report");
                     var values = new string[expected.Length];
@@ -599,7 +627,11 @@ internal static class Program
                     var svgRects = layout?.Items.Count(IsInlineSvgBox) ?? 0;
                     var summary = $"layoutItems={layout?.Items.Count ?? 0} textChars={layout?.Items.Sum(item => item.Text?.Length ?? 0) ?? 0} " +
                                   $"boxItems={layout?.Items.Count(item => item.Text is not { Length: > 0 }) ?? 0} inlineSvgBoxes={svgRects} " +
-                                  $"inlineSvgPainted={view.LayoutSurface?.LastInlineSvgPainted ?? 0} height={layout?.Height ?? 0:F0} scriptErrors={errors.Count}";
+                                  $"inlineSvgPainted={metrics.SvgInlinePainted} height={layout?.Height ?? 0:F0} scriptErrors={errors.Count} " +
+                                  $"frames={metrics.FramesAdvanced} raf={metrics.RafCallbacks} canvasChanged={metrics.CanvasFramesChanged}/{metrics.CanvasFramesCompared} " +
+                                  $"css={metrics.CssAnimations} waapi={metrics.WaapiAnimations} svgVisible={metrics.SvgInlineVisible} " +
+                                  $"svgAnimated={metrics.SvgInlineAnimated} unresolvedUses={metrics.SvgUnresolvedUses} videos={metrics.VideoCount} " +
+                                  $"posterPainted/decoded={metrics.PostersPainted}/{metrics.PostersDecoded} videoPainted/ready={metrics.VideoFramesPainted}/{metrics.VideoFramesReady}";
                     completion.TrySetResult((values, summary));
                 }
                 catch (Exception error)
@@ -629,7 +661,7 @@ internal static class Program
 internal sealed class Options
 {
     public const string Usage =
-        "Usage: ShoneHtml.SiteCompare [sites|probe|verify-verdict|once] [--engine v8|shone|jaunt|both|all] [--isolate] [--site key]... [--timeout-seconds N] [--settle-ms N] [--script-timeout-seconds N] [--page-script-timeout-seconds N] [--max-execution-steps N] [--max-loop-iterations N] [--max-page-resources N] [--max-page-resource-bytes N] [--retry-on-budget] [--profile file.json] [--out file.json]";
+        "Usage: ShoneHtml.SiteCompare [sites|probe|verify-verdict|once] [--engine v8|shone|jaunt|both|all] [--isolate] [--site key]... [--timeout-seconds N] [--settle-ms N] [--script-timeout-seconds N] [--page-script-timeout-seconds N] [--max-execution-steps N] [--max-loop-iterations N] [--max-timers N] [--max-page-image-pixels N] [--max-response-bytes N] [--max-page-resources N] [--max-page-resource-bytes N] [--retry-on-budget] [--profile file.json] [--out file.json]";
 
     public string Mode { get; private set; } = "sites";
     public string Engine { get; private set; } = "all";
@@ -641,8 +673,14 @@ internal sealed class Options
     public TimeSpan PageScriptTimeout { get; private set; } = TimeSpan.FromSeconds(60);
     public int MaximumExecutionSteps { get; private set; } = 30_000_000;
     public int MaximumLoopIterations { get; private set; } = 5_000_000;
-    public int MaximumPageResources { get; private set; } = 512;
-    public int MaximumPageResourceBytes { get; private set; } = 32 * 1024 * 1024;
+    private static readonly HtmlBrowserOptions Defaults = new();
+    public int MaximumTimers { get; private set; } = Defaults.ScriptOptions.MaximumTimers;
+    public int MaximumPageImagePixels { get; private set; } = Defaults.MaximumPageImagePixels;
+    public int MaximumResponseBytes { get; private set; } = Defaults.MaximumResponseBytes;
+    public int MaximumPageResources { get; private set; } = Defaults.MaximumPageResources;
+    public int MaximumPageResourceBytes { get; private set; } = Defaults.MaximumPageResourceBytes;
+    public RunBudgets Budgets => new(MaximumPageResources, MaximumPageResourceBytes, MaximumResponseBytes, MaximumPageImagePixels, MaximumTimers,
+        MaximumExecutionSteps, MaximumLoopIterations, (int)ScriptTimeout.TotalSeconds, (int)PageScriptTimeout.TotalSeconds);
     public bool RetryOnBudget { get; private set; }
     public string? ProfilePath { get; private set; }
     public string? Output { get; private set; }
@@ -667,8 +705,11 @@ internal sealed class Options
         PageScriptTimeout = scripts ? TimeSpan.FromSeconds(Math.Min(300, PageScriptTimeout.TotalSeconds * 2)) : PageScriptTimeout,
         MaximumExecutionSteps = scripts ? (int)Math.Min(100_000_000L, (long)MaximumExecutionSteps * 2) : MaximumExecutionSteps,
         MaximumLoopIterations = scripts ? (int)Math.Min(50_000_000L, (long)MaximumLoopIterations * 2) : MaximumLoopIterations,
-        MaximumPageResources = resources ? (int)Math.Min(20_000, (long)MaximumPageResources * 2) : MaximumPageResources,
-        MaximumPageResourceBytes = resources ? (int)Math.Min(512L * 1024 * 1024, (long)MaximumPageResourceBytes * 2) : MaximumPageResourceBytes,
+        MaximumTimers = scripts ? Math.Min(65_536, MaximumTimers * 2) : MaximumTimers,
+        MaximumPageImagePixels = resources ? Math.Min(HtmlBrowser.HardPageImagePixels, MaximumPageImagePixels * 2) : MaximumPageImagePixels,
+        MaximumResponseBytes = resources ? Math.Min(HtmlBrowser.HardResponseBytes, MaximumResponseBytes * 2) : MaximumResponseBytes,
+        MaximumPageResources = resources ? Math.Min(HtmlBrowser.HardPageResources, MaximumPageResources * 2) : MaximumPageResources,
+        MaximumPageResourceBytes = resources ? Math.Min(HtmlBrowser.HardPageResourceBytes, MaximumPageResourceBytes * 2) : MaximumPageResourceBytes,
         RetryOnBudget = false
     };
 
@@ -678,7 +719,8 @@ internal sealed class Options
         Timeout = Timeout, SettleMilliseconds = SettleMilliseconds,
         ScriptTimeout = ScriptTimeout, PageScriptTimeout = PageScriptTimeout,
         MaximumExecutionSteps = MaximumExecutionSteps, MaximumLoopIterations = MaximumLoopIterations,
-        MaximumPageResources = MaximumPageResources, MaximumPageResourceBytes = MaximumPageResourceBytes,
+        MaximumTimers = MaximumTimers, MaximumPageImagePixels = MaximumPageImagePixels,
+        MaximumResponseBytes = MaximumResponseBytes, MaximumPageResources = MaximumPageResources, MaximumPageResourceBytes = MaximumPageResourceBytes,
         RetryOnBudget = RetryOnBudget, ProfilePath = ProfilePath, Output = Output, _siteProfiles = _siteProfiles
     };
 
@@ -686,17 +728,28 @@ internal sealed class Options
     {
         foreach (var property in profile.EnumerateObject())
         {
-            var name = property.Name.Replace("-", "", StringComparison.Ordinal).Replace("_", "", StringComparison.Ordinal);
-            if (!property.Value.TryGetInt32(out var value)) continue;
-            switch (name.ToLowerInvariant())
-            {
-                case "scripttimeoutseconds": ScriptTimeout = TimeSpan.FromSeconds(ParseBounded(value.ToString(CultureInfo.InvariantCulture), 1, 120, name)); break;
-                case "pagescripttimeoutseconds": PageScriptTimeout = TimeSpan.FromSeconds(ParseBounded(value.ToString(CultureInfo.InvariantCulture), 1, 300, name)); break;
-                case "maximumexecutionsteps": MaximumExecutionSteps = ParseBounded(value.ToString(CultureInfo.InvariantCulture), 1, 100_000_000, name); break;
-                case "maximumloopiterations": MaximumLoopIterations = ParseBounded(value.ToString(CultureInfo.InvariantCulture), 1, 50_000_000, name); break;
-                case "maximumpageresources": MaximumPageResources = ParseBounded(value.ToString(CultureInfo.InvariantCulture), 1, 20_000, name); break;
-                case "maximumpageresourcebytes": MaximumPageResourceBytes = ParseBounded(value.ToString(CultureInfo.InvariantCulture), 1, 512 * 1024 * 1024, name); break;
-            }
+            if (property.Value.ValueKind != JsonValueKind.Number)
+                throw new ArgumentException($"{property.Name} must be an integer.");
+            ApplyBudget(property.Name, property.Value.GetRawText());
+        }
+    }
+
+    private void ApplyBudget(string option, string value)
+    {
+        var name = option.Replace("-", "").Replace("_", "").ToLowerInvariant().Replace("maximum", "max");
+        int Read(int maximum) => ParseBounded(value, 1, maximum, option);
+        switch (name)
+        {
+            case "scripttimeoutseconds": ScriptTimeout = TimeSpan.FromSeconds(Read(120)); break;
+            case "pagescripttimeoutseconds": PageScriptTimeout = TimeSpan.FromSeconds(Read(300)); break;
+            case "maxexecutionsteps": MaximumExecutionSteps = Read(100_000_000); break;
+            case "maxloopiterations": MaximumLoopIterations = Read(50_000_000); break;
+            case "maxtimers": MaximumTimers = Read(65_536); break;
+            case "maxpageimagepixels": MaximumPageImagePixels = Read(HtmlBrowser.HardPageImagePixels); break;
+            case "maxresponsebytes": MaximumResponseBytes = Read(HtmlBrowser.HardResponseBytes); break;
+            case "maxpageresources": MaximumPageResources = Read(HtmlBrowser.HardPageResources); break;
+            case "maxpageresourcebytes": MaximumPageResourceBytes = Read(HtmlBrowser.HardPageResourceBytes); break;
+            default: throw new ArgumentException($"Unknown budget option: {option}");
         }
     }
 
@@ -725,6 +778,12 @@ internal sealed class Options
                 options._siteProfiles = profileSites.Clone();
             else
                 options._siteProfiles = profileRoot.Clone();
+            foreach (var site in options._siteProfiles.Value.EnumerateObject())
+            {
+                if (site.Value.ValueKind != JsonValueKind.Object)
+                    throw new ArgumentException($"Profile '{site.Name}' must be an object.");
+                options.Copy().ApplyBudgetProfile(site.Value);
+            }
             break;
         }
         for (var index = 0; index < args.Length; index++)
@@ -764,23 +823,11 @@ internal sealed class Options
                         throw new ArgumentException("--settle-ms must be 0..30000.");
                     options.SettleMilliseconds = settle;
                     break;
-                case "--script-timeout-seconds" when index + 1 < args.Length:
-                    options.ScriptTimeout = TimeSpan.FromSeconds(ParseBounded(args[++index], 1, 120, "--script-timeout-seconds"));
-                    break;
-                case "--page-script-timeout-seconds" when index + 1 < args.Length:
-                    options.PageScriptTimeout = TimeSpan.FromSeconds(ParseBounded(args[++index], 1, 300, "--page-script-timeout-seconds"));
-                    break;
-                case "--max-execution-steps" when index + 1 < args.Length:
-                    options.MaximumExecutionSteps = ParseBounded(args[++index], 1, 100_000_000, "--max-execution-steps");
-                    break;
-                case "--max-loop-iterations" when index + 1 < args.Length:
-                    options.MaximumLoopIterations = ParseBounded(args[++index], 1, 50_000_000, "--max-loop-iterations");
-                    break;
-                case "--max-page-resources" when index + 1 < args.Length:
-                    options.MaximumPageResources = ParseBounded(args[++index], 1, 20_000, "--max-page-resources");
-                    break;
-                case "--max-page-resource-bytes" when index + 1 < args.Length:
-                    options.MaximumPageResourceBytes = ParseBounded(args[++index], 1, 512 * 1024 * 1024, "--max-page-resource-bytes");
+                case "--script-timeout-seconds" or "--page-script-timeout-seconds" or "--max-execution-steps" or
+                    "--max-loop-iterations" or "--max-timers" or "--max-page-image-pixels" or "--max-response-bytes" or
+                    "--max-page-resources" or "--max-page-resource-bytes" when index + 1 < args.Length:
+                    options.ApplyBudget(args[index], args[index + 1]);
+                    index++;
                     break;
                 case "--retry-on-budget":
                     options.RetryOnBudget = true;
@@ -835,6 +882,10 @@ internal sealed class PumpContext : SynchronizationContext, IDisposable
     }
 }
 
+internal sealed record RunBudgets(int MaximumPageResources, int MaximumPageResourceBytes, int MaximumResponseBytes,
+    int MaximumPageImagePixels, int MaximumTimers, int MaximumExecutionSteps, int MaximumLoopIterations,
+    int ScriptTimeoutSeconds, int PageScriptTimeoutSeconds);
+
 internal sealed class SiteMetrics
 {
     public string Key { get; set; } = "";
@@ -846,12 +897,16 @@ internal sealed class SiteMetrics
     public string Status { get; set; } = "";
     public string? FinalAddress { get; set; }
     public string Title { get; set; } = "";
+    public bool ChallengeMarkup { get; set; }
     public double ElapsedMs { get; set; }
     public double? DomContentLoadedMs { get; set; }
     public double? NavigationMs { get; set; }
     public double? SettleMs { get; set; }
     public int ScriptBudgetExceeded { get; set; }
     public int ScriptNonBudgetErrors { get; set; }
+    public RunBudgets? Budgets { get; set; }
+    public RunBudgets? InitialBudgets { get; set; }
+    public RunBudgets? RetryBudgets { get; set; }
     public int BudgetAttempts { get; set; } = 1;
     public string? InitialVerdict { get; set; }
     public int? InitialTextChars { get; set; }
@@ -897,20 +952,38 @@ internal sealed class SiteMetrics
     public int ControlItems { get; set; }
 
     public int ImgCount { get; set; }
+    public int ImgMissingSource { get; set; }
+    public int ImgDeferred { get; set; }
     public int ImgDecoded { get; set; }
     public int SvgInline { get; set; }
     public int SvgInlineWithGeometry { get; set; }
     public int SvgInlineRects { get; set; }
     public int SvgInlinePainted { get; set; }
+    public int SvgInlineVisible { get; set; }
+    public int SvgInlineAnimated { get; set; }
+    public int SvgUnresolvedUses { get; set; }
     public int SvgImageCount { get; set; }
     public int SvgImageDecoded { get; set; }
 
+    public int FramesAdvanced { get; set; }
+    public double FrameTimeMs { get; set; }
+    public int QuietFrames { get; set; }
+    public long RafCallbacks { get; set; }
+    public int PendingRaf { get; set; }
+    public int CssAnimations { get; set; }
+    public int WaapiAnimations { get; set; }
+    public int CanvasFramesChanged { get; set; }
+    public int CanvasFramesCompared { get; set; }
     public int CanvasCount { get; set; }
     public int CanvasPainted { get; set; }
     public long CanvasLitPixels { get; set; }
 
     public int IframeCount { get; set; }
     public int VideoCount { get; set; }
+    public int PostersDecoded { get; set; }
+    public int PostersPainted { get; set; }
+    public int VideoFramesReady { get; set; }
+    public int VideoFramesPainted { get; set; }
 
     public int ResourceFailures { get; set; }
     public int ResourceBudgetFailures { get; set; }
@@ -1027,7 +1100,20 @@ internal static class ProbePage
                 .Append("})()?'PASS':'FAIL';}catch(e){v='THROW:'+((e&&e.name)||'Error');}")
                 .Append("document.getElementById('report').setAttribute('data-p").Append(index).Append("',v);})();</script>");
         }
-        builder.Append("</body></html>");
+        builder.Append("""
+            <style>@keyframes pulse { from { opacity: .2 } to { opacity: 1 } }
+            #pulse { width: 8px; height: 8px; background: green; animation: pulse 2s linear infinite }</style>
+            <div id="pulse"></div><div id="fade" style="width:8px;height:8px;background:blue"></div>
+            <svg width="32" height="16"><rect width="8" height="8" fill="red">
+              <animate attributeName="opacity" from="0.2" to="1" dur="60s"/>
+            </rect><use href="#missing"/></svg>
+            <video width="16" height="16" poster="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="></video>
+            <script>document.getElementById('fade').animate([{opacity:0},{opacity:1}],60000);</script>
+            <script>(function(){var c=document.getElementById('cv').getContext('2d'), n=0;
+              function draw(){ c.fillStyle = (++n % 2) ? '#ff0000' : '#0000ff'; c.fillRect(0,0,8,8); requestAnimationFrame(draw); }
+              requestAnimationFrame(draw);
+            })();</script></body></html>
+            """);
         return builder.ToString();
     }
 }

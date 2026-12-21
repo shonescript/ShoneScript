@@ -143,6 +143,7 @@ internal sealed partial class HtmlScriptHost
 
     private void MarkDomDirty(INode? node, string? attribute = null)
     {
+        InvalidateFrameWindows(node, attribute);
         var document = node as IDocument ?? node?.Owner;
         if (document is not null && (attribute is null || attribute.Equals("id", StringComparison.OrdinalIgnoreCase) ||
             attribute.Equals("name", StringComparison.OrdinalIgnoreCase) || attribute.Equals("form", StringComparison.OrdinalIgnoreCase)))
@@ -151,6 +152,8 @@ internal sealed partial class HtmlScriptHost
         {
             _page.MarkDirty();
             _page.MediaDomChanged(node, attribute);
+            if (attribute is null && node is IParentNode imageTree) TrackInsertedImages(imageTree);
+            else if (HasLazyImages) QueueGeometryObservation();
         }
         if (node is IElement element)
         {

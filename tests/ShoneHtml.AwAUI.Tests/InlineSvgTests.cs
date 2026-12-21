@@ -158,12 +158,122 @@ public sealed class InlineSvgTests
         Assert.InRange(Convert.ToInt32(shadow[..2], 16), 110, 200);
     }
 
+    [Fact]
+    public void SmilOpacityAndPositionSampleWithoutRelayoutOrReplacingStaticArtwork()
+    {
+        using var view = new View("""
+            <svg width='80' height='20' style='display:block'>
+              <rect id='moving' width='16' height='16' x='60' fill='red' opacity='.8'>
+                <animate attributeName='x' from='0' to='40' dur='1s' fill='freeze'/>
+                <animate attributeName='opacity' from='0' to='1' dur='1000ms' fill='freeze'/>
+              </rect>
+            </svg>
+            <svg width='20' height='20'><path d='M0 0H20V20H0Z' fill='blue'/></svg>
+            """);
+        var layout = view.Surface.LastLayout;
+        var artwork = view.PathList(20);
+        Assert.Equal(1, view.Surface.LastInlineSvgAnimated);
+        Assert.Equal("FFFFFFFF", view.Pixel(8, 8));
+        Assert.Equal("FFFFFFFF", view.Pixel(68, 8));
+        Assert.True(view.Clock.PendingCount > 0);
+        view.Render(500);
+        Assert.Equal("FFFFFFFF", view.Pixel(8, 8));
+        var middle = view.Pixel(28, 8);
+        Assert.StartsWith("FF", middle);
+        Assert.InRange(Convert.ToInt32(middle[2..4], 16), 126, 129);
+        Assert.Equal(middle[2..4], middle[4..6]);
+        Assert.Same(artwork, view.PathList(20));
+        view.Render(500);
+        Assert.Equal("FFFFFFFF", view.Pixel(28, 8));
+        Assert.Equal("FF0000FF", view.Pixel(48, 8));
+        Assert.Equal(0, view.Clock.PendingCount);
+        Assert.Same(layout, view.Surface.LastLayout);
+        Assert.Same(artwork, view.PathList(20));
+        Assert.Equal("60", view.Page.Document.GetElementById("moving")!.GetAttribute("x"));
+    }
+
+    [Fact]
+    public void SmilInLocalSpriteSamplesTransformsAndRestoresBaseAfterRepeats()
+    {
+        using var view = new View("""
+            <svg style='display:none'><symbol id='badge' viewBox='0 0 80 20'>
+              <g transform='translate(60 0)'><rect width='12' height='12' fill='blue'/>
+                <animateTransform attributeName='transform' type='translate' values='0 0;20 0;40 0'
+                  begin='100ms' dur='1s' repeatCount='2'/>
+              </g>
+            </symbol></svg>
+            <svg width='80' height='20'><use xlink:href='#badge'/></svg>
+            """);
+        Assert.Equal("0000FFFF", view.Pixel(66, 6));
+        view.Render(100);
+        Assert.Equal("0000FFFF", view.Pixel(6, 6));
+        view.Render(500);
+        Assert.Equal("0000FFFF", view.Pixel(26, 6));
+        Assert.Equal("FFFFFFFF", view.Pixel(66, 6));
+        view.Render(500);
+        Assert.Equal("0000FFFF", view.Pixel(6, 6));
+        view.Render(1000);
+        Assert.Equal("0000FFFF", view.Pixel(66, 6));
+        Assert.Equal(0, view.Clock.PendingCount);
+    }
+
+    [Fact]
+    public void SmilRotationAroundPointFreezesAndReusesTheFinalRecording()
+    {
+        using var view = new View("""
+            <svg width='40' height='40'><rect x='28' y='16' width='8' height='8' fill='red'>
+              <animateTransform attributeName='transform' type='rotate' from='0 20 20' to='180 20 20' dur='1s' fill='freeze'/>
+            </rect></svg>
+            """);
+        Assert.Equal("FF0000FF", view.Pixel(32, 20));
+        view.Render(500);
+        Assert.Equal("FF0000FF", view.Pixel(20, 32));
+        view.Render(500);
+        Assert.Equal("FF0000FF", view.Pixel(8, 20));
+        Assert.Equal(0, view.Clock.PendingCount);
+        var frozen = view.PathList();
+        view.Surface.SetScrollOffset(0, 1);
+        view.Render(500);
+        Assert.Same(frozen, view.PathList());
+    }
+
+    [Fact]
+    public void UnsupportedAnimationAndOffscreenSpriteDoNotKeepClockRunning()
+    {
+        using var view = new View("""
+            <svg width='20' height='20'><rect width='20' height='20' fill='red'>
+              <animate attributeName='href' from='0' to='1' dur='1s'/>
+              <animate attributeName='opacity' from='NaN' to='1' dur='1s'/>
+              <animate attributeName='x' from='0' to='20' begin='click' dur='1s'/>
+              <animate attributeName='y' from='0' to='20' begin='-1e307ms' dur='.001ms' repeatCount='indefinite' fill='freeze'/>
+              <animateTransform type='translate' from='0 0' to='5 5' dur='0s'/>
+            </rect><defs><circle r='5'><animate attributeName='r' from='0' to='10' dur='1s'/></circle></defs></svg>
+            <div style='height:400px'></div>
+            <svg width='60' height='20' style='display:block'><rect width='16' height='16' fill='red'>
+              <animate attributeName='x' from='0' to='40' dur='1s' repeatCount='indefinite'/>
+            </rect></svg>
+            <div style='height:250px'></div>
+            """);
+        Assert.Equal("FF0000FF", view.Pixel(10, 10));
+        Assert.Equal(0, view.Clock.PendingCount);
+        Assert.Equal(0, view.Surface.LastInlineSvgAnimated);
+        view.Surface.SetScrollOffset(0, 400);
+        view.Render(500);
+        Assert.Equal("FF0000FF", view.Pixel(28, 30));
+        Assert.Equal(1, view.Surface.LastInlineSvgAnimated);
+        Assert.True(view.Clock.PendingCount > 0);
+        view.Surface.SetScrollOffset(0, 0);
+        view.Render();
+        Assert.Equal(0, view.Clock.PendingCount);
+    }
+
     internal sealed class View : IDisposable
     {
         private const int Width = 240, Height = 180;
         private readonly RenderPipeline _pipeline;
         private readonly UIRoot _root;
         private byte[] _pixels = [];
+        internal ManualUIClock Clock { get; } = new();
         internal HtmlPage Page { get; }
         internal HtmlAwAUILayoutSurface Surface { get; }
 
@@ -173,13 +283,14 @@ public sealed class InlineSvgTests
             Page = HtmlPage.Parse("<style>html,body{margin:0;background:#fff}</style>" + html);
             Surface = new HtmlAwAUILayoutSurface(Page);
             _pipeline.SetViewport(new Size(Width, Height), 1);
-            _root = new UIRoot { Pipeline = _pipeline };
+            _root = new UIRoot { Pipeline = _pipeline, Clock = Clock };
             _root.Mount(Surface);
             Render();
         }
 
-        internal void Render()
+        internal void Render(int advanceMilliseconds = 0)
         {
+            Clock.Advance(TimeSpan.FromMilliseconds(advanceMilliseconds));
             _root.RunFrame();
             using var backend = new SoftwareRenderBackend { RasterThreads = 1 };
             using var target = (BitmapRenderTarget)backend.CreateOffscreenTarget(new PixelSize(Width, Height), scale: 1);
@@ -188,7 +299,8 @@ public sealed class InlineSvgTests
         }
 
         internal string Pixel(int x, int y) => Convert.ToHexString(_pixels, (y * Width + x) * 4, 4);
-        internal DisplayList PathList() => Assert.Single(Lists(_pipeline.Frame), list => list.Resources.OfType<VectorPath>().Any());
+        internal DisplayList PathList(int? width = null) => Assert.Single(Lists(_pipeline.Frame), list =>
+            (width is null || list.Bounds.Width == width) && list.Resources.OfType<VectorPath>().Any());
 
         private static IEnumerable<DisplayList> Lists(DisplayList list)
         {

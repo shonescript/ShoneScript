@@ -13,7 +13,7 @@ namespace ShoneHtml.AwAUI;
 
 public sealed partial class HtmlAwAUILayoutSurface
 {
-    // Static vector content only. In particular, never install an image resolver or follow external hrefs.
+    // Never install an image resolver or follow external hrefs.
     private TextEngine? _svgTextEngine;
     private SvgParseOptions? _svgOptions;
     private SvgParseOptions SvgOptions => _svgOptions ??= new()
@@ -27,15 +27,29 @@ public sealed partial class HtmlAwAUILayoutSurface
 
     private static SvgRenderOptions SvgPaintOptions(HtmlColor color) => new() { CurrentColor = ToUiColor(color) };
 
-    private sealed record SvgCache(int Version, float Width, float Height, HtmlColor Color, string? Source, DisplayList? List)
+    private sealed record SvgCache(int Version, float Width, float Height, HtmlColor Color, string? Source, int UnresolvedUses)
     {
-        // Diagnostics must not gate rendering, including new drawing operations in future backends.
-        internal bool HasDrawing { get; } = List is not null && HasSvgDrawing(List);
+        internal SvgTimeline? Animation;
+        internal DisplayList? List;
+        internal bool HasDrawing;
     }
 
     private int _svgLayoutVersion;
     private readonly Dictionary<IElement, SvgCache> _inlineSvg = new(ReferenceEqualityComparer.Instance);
     private int _svgSourceChars;
+
+    /// <summary>Nonempty, visible inline SVG viewports considered in the last surface paint, even if empty or invalid.</summary>
+    public int LastInlineSvgVisible { get; private set; }
+
+    /// <summary>Missing, external or unsupported use targets in those snapshots, including imported sprite definitions.
+    /// Counts references rather than unique IDs or roots. This is not a document-wide DOM count.</summary>
+    public int LastInlineSvgUnresolvedUses { get; private set; }
+
+    /// <summary>Visible inline SVG roots with supported animation tracks, including completed tracks.</summary>
+    public int LastInlineSvgAnimated { get; private set; }
+
+    private void ResetSvgMetrics() =>
+        LastInlineSvgVisible = LastInlineSvgUnresolvedUses = LastInlineSvgAnimated = LastInlineSvgPainted = 0;
 
     /// <summary>Inline SVG display lists with drawing commands submitted in the last surface paint,
     /// including cache hits. This is not a count of decoded images or nontransparent pixels.</summary>
@@ -46,9 +60,11 @@ public sealed partial class HtmlAwAUILayoutSurface
         if (_inlineSvg.Remove(element, out var cached)) _svgSourceChars -= cached.Source?.Length ?? 0;
     }
 
-    private void PaintInlineSvg(DrawingContext drawing, in HtmlDrawItem item, UiRect bounds)
+    private void PaintInlineSvg(DrawingContext drawing, HtmlScrollFrame frame, in HtmlDrawItem item, UiRect bounds)
     {
-        if (item.Opacity <= 0 || bounds.IsEmpty || !bounds.IsFinite || bounds.Width > HtmlRaster.MaximumImageDimension ||
+        if (item.Opacity <= 0 || bounds.IsEmpty || !bounds.IsFinite) return;
+        LastInlineSvgVisible++;
+        if (bounds.Width > HtmlRaster.MaximumImageDimension ||
             bounds.Height > HtmlRaster.MaximumImageDimension || bounds.Width * bounds.Height > HtmlRaster.MaximumImagePixels) return;
 
         if (!ReferenceEquals(_svgTextEngine, _textEngine))
@@ -60,37 +76,59 @@ public sealed partial class HtmlAwAUILayoutSurface
         }
         var element = item.Element;
         var color = item.TextStyle.Color;
+        string? recording = null;
         if (!_inlineSvg.TryGetValue(element, out var cached) || cached.Version != _svgLayoutVersion ||
             cached.Width != bounds.Width || cached.Height != bounds.Height || cached.Color != color)
         {
             string? source = null;
-            DisplayList? list = null;
+            var unresolved = 0;
             try
             {
-                source = SvgSource(element, bounds, item.TextStyle);
-                // The page can change for unrelated reasons. Compare the complete bounded snapshot,
-                // including referenced sprite symbols, before paying for another parse/recording.
-                if (cached is not null && cached.Source == source && cached.Color == color)
-                    list = cached.List;
-                else if (source is not null)
-                    list = RecordSvg(source, new UiRect(0, 0, bounds.Width, bounds.Height), color);
+                source = SvgSource(element, bounds, item.TextStyle, out unresolved);
             }
-            catch (Exception error) when (error is SvgParseException or XmlException or ArgumentException or
-                InvalidOperationException or OverflowException or FormatException or NotSupportedException)
-            {
-                // Invalid input is a transparent replacement, not a failed page frame.
-            }
+            catch (Exception error) when (IsSvgError(error)) { }
             RemoveSvg(element);
             _svgSourceChars += source?.Length ?? 0;
             while (_inlineSvg.Count >= 256 || _svgSourceChars > 4 * 1024 * 1024)
                 RemoveSvg(_inlineSvg.Keys.First());
-            _inlineSvg[element] = cached = new(_svgLayoutVersion, bounds.Width, bounds.Height, color, source, list);
+            // Unrelated relayouts must not discard a recording or restart the timeline.
+            if (cached is not null && cached.Source == source && cached.Color == color)
+                cached = cached with { Version = _svgLayoutVersion, UnresolvedUses = unresolved };
+            else
+            {
+                cached = new(_svgLayoutVersion, bounds.Width, bounds.Height, color, source, unresolved);
+                recording = source;
+            }
+            _inlineSvg[element] = cached;
+        }
+        LastInlineSvgUnresolvedUses += cached.UnresolvedUses;
+        try
+        {
+            if (recording is not null) cached.Animation = SvgTimeline.Parse(ref recording);
+            if (cached.Animation is { } timeline)
+            {
+                LastInlineSvgAnimated++;
+                recording = timeline.Sample(frame) ?? recording;
+            }
+            if (recording is not null)
+            {
+                cached.List = RecordSvg(recording, new UiRect(0, 0, bounds.Width, bounds.Height), color);
+                cached.HasDrawing = cached.List is not null && HasSvgDrawing(cached.List);
+            }
+        }
+        catch (Exception error) when (IsSvgError(error))
+        {
+            // Invalid input is a transparent replacement, not a failed page frame.
+            cached.List = null;
         }
         if (cached.List is not { } content) return;
         drawing.Translate(bounds.X, bounds.Y);
         drawing.DrawDisplayList(content);
         if (cached.HasDrawing) LastInlineSvgPainted++;
     }
+
+    private static bool IsSvgError(Exception error) => error is SvgParseException or XmlException or ArgumentException or
+        InvalidOperationException or OverflowException or FormatException or NotSupportedException;
 
     // Empty definitions and unresolved uses can still record viewport clips and transforms.
     private static bool HasSvgDrawing(DisplayList list)
@@ -104,15 +142,16 @@ public sealed partial class HtmlAwAUILayoutSurface
         return false;
     }
 
-    private string? SvgSource(IElement root, UiRect bounds, HtmlTextStyle inherited)
+    private string? SvgSource(IElement root, UiRect bounds, HtmlTextStyle inherited, out int unresolved)
     {
         var styles = _layout.BeginStyles();
-        try { return SvgSource(root, bounds, inherited, styles); }
+        try { return SvgSource(root, bounds, inherited, styles, out unresolved); }
         finally { styles.EndLayout(); }
     }
 
-    private string? SvgSource(IElement root, UiRect bounds, HtmlTextStyle inherited, HtmlStyles styles)
+    private string? SvgSource(IElement root, UiRect bounds, HtmlTextStyle inherited, HtmlStyles styles, out int unresolved)
     {
+        unresolved = 0;
         // HTML serialization can omit the xlink namespace, contain non-XML text and include unrelated
         // HTML subtrees. Copy just the supported SVG vocabulary with XML escaping and pre-parse limits.
         var buffer = new StringBuilder();
@@ -121,6 +160,8 @@ public sealed partial class HtmlAwAUILayoutSurface
         var chars = SvgOptions.MaxInputLength;
         var ids = new HashSet<string>(StringComparer.Ordinal);
         var references = new List<string>();
+        List<string?>? uses = null;
+        var useTargets = new HashSet<string>(StringComparer.Ordinal);
         var declarations = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var rootFont = HtmlTextStyle.Default.FontSize;
         var rootStyle = default(HtmlStyle);
@@ -141,6 +182,8 @@ public sealed partial class HtmlAwAUILayoutSurface
         }
         xml.WriteEndElement();
         xml.Flush();
+        // Wait for forward references and transitive symbol imports before classifying use targets.
+        if (uses is not null) unresolved = uses.Count(id => id is null || !useTargets.Contains(id));
         return buffer.Length <= SvgOptions.MaxInputLength ? buffer.ToString() : null;
 
         void AddPaintReference(string value)
@@ -156,6 +199,13 @@ public sealed partial class HtmlAwAUILayoutSurface
         {
             if (--remaining < 0 || depth > SvgOptions.MaxDepth || element.Attributes.Length > SvgOptions.MaxAttributesPerElement) return false;
             var name = element.LocalName;
+            if (name is "animate" or "animateTransform")
+            {
+                foreach (var attribute in element.Attributes)
+                    if ((chars -= attribute.Name.Length + attribute.Value.Length + 4) < 0) return false;
+                WriteSvgAnimation(xml, element);
+                return true;
+            }
             if (name is not ("svg" or "g" or "defs" or "symbol" or "use" or "path" or "line" or "text" or "tspan" or "circle" or
                 "ellipse" or "rect" or "polyline" or "polygon" or "clipPath" or "linearGradient" or "radialGradient" or
                 "stop" or "marker" or "style" or "filter" or "feGaussianBlur" or "feDropShadow" or "fedropshadow")) return true;
@@ -174,7 +224,12 @@ public sealed partial class HtmlAwAUILayoutSurface
                 if (!element.HasAttribute("font-size") && inherited.FontSize > 0)
                     xml.WriteAttributeString("font-size", inherited.FontSize.ToString(CultureInfo.InvariantCulture));
             }
-            if (element.Id is { Length: > 0 } id) ids.Add(id);
+            if (element.Id is { Length: > 0 } id)
+            {
+                ids.Add(id);
+                if (name is "svg" or "g" or "symbol" or "use" or "path" or "line" or "text" or "circle" or
+                    "ellipse" or "rect" or "polyline" or "polygon") useTargets.Add(id);
+            }
             foreach (var attribute in element.Attributes)
             {
                 var key = attribute.Name;
@@ -209,10 +264,12 @@ public sealed partial class HtmlAwAUILayoutSurface
             if (name is "use" or "linearGradient" or "radialGradient")
             {
                 var href = (element.GetAttribute("href") ?? element.GetAttribute("xlink:href"))?.Trim();
-                if (href is { Length: > 1 } && href[0] == '#')
+                var target = href is { Length: > 1 } && href[0] == '#' ? href[1..] : null;
+                if (name == "use") (uses ??= []).Add(target);
+                if (target is not null)
                 {
                     xml.WriteAttributeString("href", href);
-                    references.Add(href[1..]);
+                    references.Add(target);
                 }
             }
             for (var child = element.FirstChild; child is not null; child = child.NextSibling)

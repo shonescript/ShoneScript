@@ -162,11 +162,12 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         NativeControlHost?.Clear();
         foreach (var bitmap in _images.Values) bitmap.Dispose();
         _images.Clear();
+        ResetVideoMetrics();
         foreach (var background in _backgrounds.Values) background.Dispose();
         _backgrounds.Clear();
         _inlineSvg.Clear();
         _svgSourceChars = 0;
-        LastInlineSvgPainted = 0;
+        ResetSvgMetrics();
         ClearTextCaches();
         _paintedFrame = null;
         _animationDocument = null;
@@ -218,9 +219,10 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
 
     private void PaintDocument(DrawingSurfacePaintContext context, float width, float height)
     {
-        LastInlineSvgPainted = 0;
+        ResetSvgMetrics();
+        ResetVideoMetrics();
         if (ReadViewportScroll()) ReportViewport();
-        var viewportSize = ViewportController?.Invoke()?.ViewportSize ?? default;
+        var viewportSize = ViewportController?.Invoke()?.ViewportSize ?? Root?.ViewportSize ?? default;
         if (viewportSize.Width > 0) width = Math.Min(width, viewportSize.Width);
         // The surface's content box is document-sized, but fixed/sticky positioning,
         // clipping and the animation scheduler must only see the scrollport.
@@ -279,6 +281,7 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
             _animationStart = null;
             _paintedFrame = null;
         }
+        if (_page.FrameClock is { } frameClock) return frameClock();
         // Layout can run speculatively during navigation (including synchronous CSSOM
         // queries), well before the document gets its first frame. Do not spend the
         // entrance animation's duration while nothing can be presented.
@@ -322,7 +325,14 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
             if (item.Element.LocalName == "iframe" && item.ImageBounds is not null)
                 PaintChild(context, item.Element, imageRect);
             else if (item.Element.LocalName == "svg" && item.ImageBounds is not null)
-                PaintInlineSvg(context.DrawingContext, item, imageRect);
+                PaintInlineSvg(context.DrawingContext, frame, item, imageRect);
+            else if (item.Element.LocalName == "video" && item.ControlBounds is { } videoBounds)
+            {
+                // A video without a poster has control bounds but no image bounds.
+                var videoRect = item.Geometry is { Control: { } control, Box: var layout }
+                    ? ToUiRect(control.Offset(-layout.X, -layout.Y)) : ToUiRect(frame.Place(item, videoBounds).Bounds);
+                PaintVideo(context.DrawingContext, item.Element, videoRect, item.ObjectFit);
+            }
             else if (item.ImageBounds is not null)
                 PaintReplacedImage(context.DrawingContext, item.Element, imageRect, item.ObjectFit);
             else if (item.Element.LocalName == "canvas")
@@ -467,6 +477,7 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
             imageSize: element => GetImageSize(element),
             focusedElement: _page.FocusedElement,
             dark: true, viewportRange: _viewportRange, reducedMotion: reducedMotion, animationTime: DocumentAnimationTime());
+        if (_result.Timeline is { } timeline) _page.PublishCssTimeline(timeline);
         // Resizing can change media-query paint without changing LayoutVersion or icon dimensions.
         _svgLayoutVersion++;
         _frame = null;

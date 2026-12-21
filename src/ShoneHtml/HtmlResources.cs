@@ -146,7 +146,7 @@ internal sealed partial class HtmlResources : IDisposable
     {
         var limit = _options.MaximumResponseBytes;
         if (content.Headers.ContentLength > limit)
-            throw new HttpRequestException("Response body exceeds the configured limit.");
+            throw new HttpRequestException(HttpRequestError.ConfigurationLimitExceeded, "Response body exceeds the configured limit.");
         using var stream = await content.ReadAsStreamAsync(token).ConfigureAwait(false);
         using var buffer = new MemoryStream();
         var chunk = new byte[Math.Min(limit, 81920)];
@@ -156,7 +156,7 @@ internal sealed partial class HtmlResources : IDisposable
             if (count == 0)
                 return buffer.ToArray();
             if (buffer.Length + count > limit)
-                throw new HttpRequestException("Response body exceeds the configured limit.");
+                throw new HttpRequestException(HttpRequestError.ConfigurationLimitExceeded, "Response body exceeds the configured limit.");
             buffer.Write(chunk, 0, count);
         }
     }

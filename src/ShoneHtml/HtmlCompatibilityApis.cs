@@ -392,6 +392,7 @@ internal sealed partial class HtmlScriptHost
         });
         Method(media, "canPlayType", 1, (self, args) => JsValue.From(State(self).CanPlayType(Arg(args, 0).ToJsString()) ? "maybe" : ""));
         Accessor(media, "currentSrc", self => JsValue.From(State(self).CurrentSrc));
+        Accessor(media, "readyState", self => JsValue.From((double)State(self).ReadyState));
         Accessor(media, "paused", self => JsValue.From(State(self).Paused));
         Accessor(media, "ended", self => JsValue.From(State(self).Ended));
         Accessor(media, "currentTime", self => JsValue.From(State(self).CurrentTime), (self, value) =>
@@ -425,7 +426,7 @@ internal sealed partial class HtmlScriptHost
                 });
         Accessor(_htmlPrototypes["video"], "videoWidth", self => JsValue.From((double)State(self).VideoWidth));
         Accessor(_htmlPrototypes["video"], "videoHeight", self => JsValue.From((double)State(self).VideoHeight));
-        foreach (var name in new[] { "play", "playing", "pause", "ended", "volumechange", "timeupdate", "durationchange", "loadedmetadata", "loadstart", "seeking", "seeked" })
+        foreach (var name in new[] { "play", "playing", "pause", "ended", "volumechange", "timeupdate", "durationchange", "loadedmetadata", "loadeddata", "loadstart", "seeking", "seeked" })
             media.DefineOwnProperty("on" + name, PropertyDescriptor.Data(JsValue.Null, writable: true, configurable: true));
         Constructor("HTMLMediaElement", 0, _ => throw TypeError("Illegal constructor"), media);
         _htmlPrototypes["video"].Prototype = _htmlPrototypes["audio"].Prototype = media;
@@ -435,7 +436,30 @@ internal sealed partial class HtmlScriptHost
                 Method(prototype, "captureStream", 0, (_, _) => throw new JsException(Error("NotSupportedError", "Media capture is not available")));
         if (_window.Get("HTMLVideoElement").Data is JsObject videoCtor && videoCtor.Get("prototype").Data is JsObject videoPrototype)
         {
-            Method(videoPrototype, "requestVideoFrameCallback", 1, (_, _) => throw new JsException(Error("NotSupportedError", "Video frames are not available")));
+            HtmlMedia VideoState(JsValue self) => State(self) is { Element.LocalName: "video" } video
+                ? video : throw TypeError("Expected an HTMLVideoElement");
+            Method(videoPrototype, "requestVideoFrameCallback", 1, (self, args) =>
+            {
+                if (Arg(args, 0).Data is not JsFunction callback) throw TypeError("Expected a video frame callback");
+                var id = VideoState(self).RequestVideoFrameCallback((width, height, time, count) =>
+                {
+                    var metadata = NewObject();
+                    void Field(string key, double value) => metadata.DefineOwnProperty(key,
+                        PropertyDescriptor.Data(JsValue.From(value), writable: true, enumerable: true, configurable: true));
+                    Field("width", width);
+                    Field("height", height);
+                    Field("mediaTime", time);
+                    Field("presentedFrames", count);
+                    _engine.Invoke(callback, JsValue.From(_window), [JsValue.From(SchedulingTime), JsValue.From(metadata)]);
+                });
+                if (id == 0) throw BudgetError("Too many pending video frame callbacks");
+                return JsValue.From((double)id);
+            });
+            Method(videoPrototype, "cancelVideoFrameCallback", 1, (self, args) =>
+            {
+                VideoState(self).CancelVideoFrameCallback(ToId(Arg(args, 0)));
+                return JsValue.Undefined;
+            });
             Method(videoPrototype, "requestPictureInPicture", 0, (_, _) => throw new JsException(Error("NotAllowedError", "Picture-in-picture is not available")));
         }
         _elementPrototype.DefineOwnProperty("createSVGRect", PropertyDescriptor.Data(JsValue.From(new JsFunction(_ => JsValue.From(NewObject()))), configurable: true));

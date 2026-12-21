@@ -1,4 +1,5 @@
 using AngleSharp.Dom;
+using AwAUI.Graphics;
 
 namespace ShoneHtml;
 
@@ -26,6 +27,12 @@ internal sealed class HtmlMedia(HtmlPage page, IElement element)
     private bool _seeking;
     private int _generation;
     private readonly List<Action<string?>> _pendingPlay = [];
+    private Bitmap? _videoFrame;
+    private double _frameTime;
+    private bool _framePresented;
+    private long _presentedFrames;
+    private int _nextFrameCallback;
+    private readonly Dictionary<int, Action<int, int, double, long>> _frameCallbacks = [];
 
     internal IElement Element { get; } = element;
     internal string CurrentSrc { get; private set; } = "";
@@ -40,6 +47,64 @@ internal sealed class HtmlMedia(HtmlPage page, IElement element)
     internal int VideoWidth { get; private set; }
     internal int VideoHeight { get; private set; }
     internal bool Connected { get; private set; }
+    internal Bitmap? VideoFrame => _videoFrame is { IsDisposed: false } ? _videoFrame : null;
+    internal int ReadyState => VideoFrame is not null ? 2 : _metadata ? 1 : 0;
+
+    // Ownership transfers only on success. The player must supply decoded pixels, never a
+    // poster, playback position, native handle or size notification in lieu of the frame.
+    internal bool ReportVideoFrame(Bitmap frame, double mediaTime)
+    {
+        if (_failed || Bytes is null || Element.LocalName != "video" || page.Lifetime.IsCancellationRequested ||
+            frame.IsDisposed || frame.Width <= 0 || frame.Height <= 0 || (long)frame.Width * frame.Height > HtmlRaster.MaximumImagePixels ||
+            !double.IsFinite(mediaTime) || mediaTime < 0) return false;
+        if (ReferenceEquals(frame, _videoFrame)) return true;
+        var first = VideoFrame is null;
+        _videoFrame?.Dispose();
+        _videoFrame = frame;
+        _frameTime = mediaTime;
+        _framePresented = false;
+        if (first)
+        {
+            if (VideoWidth == 0) ReportMetadata(Duration, frame.Width, frame.Height);
+            Notify("loadeddata");
+        }
+        page.MarkCanvasDirty(); // Pixel-only update; no relayout on each subsequent frame.
+        page.PublishChanges();
+        return true;
+    }
+
+    internal int RequestVideoFrameCallback(Action<int, int, double, long> callback)
+    {
+        if (_frameCallbacks.Count >= 64) return 0;
+        _frameCallbacks.Add(++_nextFrameCallback, callback);
+        return _nextFrameCallback;
+    }
+
+    internal void CancelVideoFrameCallback(int id) => _frameCallbacks.Remove(id);
+
+    internal void VideoFramePainted()
+    {
+        if (_framePresented || VideoFrame is not { } frame) return;
+        _framePresented = true;
+        var count = ++_presentedFrames;
+        if (_frameCallbacks.Count == 0 || page.ScriptHost is not { } host) return;
+        var (width, height, time, generation) = (frame.Width, frame.Height, _frameTime, _generation);
+        foreach (var id in _frameCallbacks.Keys.ToArray())
+            host.QueueMediaTask(() =>
+            {
+                if (_generation == generation && _frameCallbacks.Remove(id, out var callback))
+                    callback(width, height, time, count);
+            });
+    }
+
+    private void ClearVideoFrame()
+    {
+        if (_videoFrame is null) return;
+        _videoFrame.Dispose();
+        _videoFrame = null;
+        _presentedFrames = 0;
+        page.MarkCanvasDirty();
+    }
 
     internal bool CanPlayType(string type) => page.MediaHost is { } host &&
         HtmlPage.IsMediaType(type) && host.CanPlayType(type.Trim());
@@ -212,6 +277,7 @@ internal sealed class HtmlMedia(HtmlPage page, IElement element)
     {
         if (_failed) return;
         Send(HtmlMediaCommand.Close);
+        ClearVideoFrame();
         Bytes = null;
         ContentType = "";
         if (!_metadata && _sourceIndex < _sources.Length)
@@ -223,6 +289,7 @@ internal sealed class HtmlMedia(HtmlPage page, IElement element)
         _playing = false;
         FinishPlay("NotSupportedError");
         Notify("error");
+        page.PublishChanges();
     }
 
     internal void ReportMetadata(double duration, int width = 0, int height = 0)
@@ -299,6 +366,7 @@ internal sealed class HtmlMedia(HtmlPage page, IElement element)
         Cancel(ref _request);
         Send(HtmlMediaCommand.Close);
         _generation++;
+        ClearVideoFrame();
         FinishPlay("AbortError");
         Bytes = null;
         ContentType = CurrentSrc = "";
@@ -315,7 +383,9 @@ internal sealed class HtmlMedia(HtmlPage page, IElement element)
     internal void Disconnect()
     {
         Connected = false;
+        _frameCallbacks.Clear();
         Cancel(ref _posterRequest);
+        if (_poster is not null) page.ImageState(Element).Reset();
         _poster = null;
         ResetPlayback();
     }

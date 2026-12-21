@@ -8,6 +8,29 @@ namespace ShoneHtml.AwAUI.Tests;
 public sealed class HtmlAnimationSurfaceTests
 {
     [Fact]
+    public void InjectedDocumentTimeDrivesPixelsHitsAndRunningCounts()
+    {
+        var now = TimeSpan.Zero;
+        using var view = new View("""
+            <style>
+              #box { width:20px; height:20px; background:red; animation:shift 1s linear forwards }
+              @keyframes shift { to { transform:translateX(100px) } }
+            </style><div id=box></div>
+            """, new() { FrameClock = () => now });
+        view.Render();
+        Assert.Equal(1, view.Page.RunningCssAnimationCount);
+        now = TimeSpan.FromMilliseconds(500);
+        view.Render(16);
+        Assert.Equal("box", view.Surface.HitTest(55, 5)?.Id);
+        Assert.Equal("FF0000FF", view.Pixel(55, 5));
+        now = TimeSpan.FromMilliseconds(1000);
+        view.Render(16);
+        Assert.Equal("FF0000FF", view.Pixel(105, 5));
+        Assert.Equal(0, view.Page.RunningCssAnimationCount);
+        Assert.Equal(0, view.Clock.PendingCount);
+    }
+
+    [Fact]
     public void ClockRepaintsAnimatedBoxWithoutLayout()
     {
         using var view = new View("""

@@ -13,6 +13,11 @@ internal sealed class HtmlTaskQueue(SynchronizationContext? context, Cancellatio
     private bool _pumping;
     private Action? _recovery;
 
+    public bool HasPendingTasks
+    {
+        get { lock (_ready) return !_disposed && !lifetime.IsCancellationRequested && (_ready.Count > 0 || _overflow || _recovery is not null); }
+    }
+
     public bool Post(string source, Action work)
     {
         bool notify;

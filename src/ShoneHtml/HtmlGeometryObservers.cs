@@ -138,12 +138,13 @@ internal sealed partial class HtmlScriptHost
     internal void QueueGeometryObservation()
     {
         _dedicatedJs?.QueueGeometryObservation();
-        if (_geometryQueued || _geometryObservers.Count == 0 || _page.Lifetime.IsCancellationRequested) return;
+        if (_geometryQueued || (_geometryObservers.Count == 0 && !HasLazyImages) || _page.Lifetime.IsCancellationRequested) return;
         _geometryQueued = true;
         PostTask("layout observers", () =>
         {
             try
             {
+                CheckDeferredImages();
                 var pending = _geometryObservers.ToArray();
                 var metrics = _page.GetLayoutMetrics();
                 foreach (var observer in pending)

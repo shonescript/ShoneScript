@@ -1,0 +1,13 @@
+{
+  "defaults": {
+    "MaximumPageResources": 1024,
+    "MaximumPageResourceBytes": 67108864
+  },
+  "sites": {
+    "taobao": { "MaximumPageResources": 2048, "MaximumPageResourceBytes": 134217728 },
+    "tmall": { "MaximumPageResources": 2048, "MaximumPageResourceBytes": 134217728 },
+    "jd": { "MaximumPageResources": 2048, "MaximumPageResourceBytes": 134217728 },
+    "youku": { "MaximumPageResourceBytes": 134217728 },
+    "iqiyi": { "MaximumPageResourceBytes": 134217728 }
+  }
+}

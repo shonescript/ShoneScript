@@ -57,23 +57,125 @@ public sealed class HtmlWriteAndMessagingTests
     [Theory]
     [InlineData(JsEngineEnum.ShoneJs)]
     [InlineData(JsEngineEnum.ClearScriptV8)]
+    [InlineData(JsEngineEnum.Jaunt)]
     public Task WindowMessagesCheckTargetOriginAndSnapshotData(JsEngineEnum engine) => Task.Run(() =>
     {
         var errors = new List<HtmlScriptError>();
         using var page = HtmlPage.Parse("""
             <script>
             var data = { value: 'before' };
-            self.onmessage = function(e) { if (e.source === window) document.title += e.origin + ':' + e.data.value; };
+            self.onmessage = function(e) { if (e.source === window) document.title += (document.title ? '|' : '') + e.origin + ':' + e.data.value; };
             window.postMessage(data, 'https://other.invalid');
-            globalThis.postMessage(data, '*');
+            self.postMessage(data, '*');
+            globalThis.postMessage(data, '/');
             data.value = 'after';
             </script>
             """, new() { ScriptEngine = engine, OnScriptError = errors.Add });
         Assert.Empty(errors);
         Assert.Equal("", page.Title);
+        Assert.True(page.HasPendingTasks);
         page.PumpTasks();
         Assert.Empty(errors);
-        Assert.Equal("null:before", page.Title);
+        Assert.False(page.HasPendingTasks);
+        Assert.Equal("null:before|null:before", page.Title);
+    });
+
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
+    [InlineData(JsEngineEnum.Jaunt)]
+    public Task BlankIframeWindowMessagesUseAnIsolatedListenerAndSnapshot(JsEngineEnum engine) => Task.Run(() =>
+    {
+        var errors = new List<HtmlScriptError>();
+        using var page = HtmlPage.Parse("""
+            <iframe id="frame"></iframe><script>
+              const view = document.getElementById('frame').contentWindow;
+              const data = { value: 'before' };
+              window.onmessage = () => { document.title += '|parent'; };
+              view.addEventListener('message', function (event) {
+                document.title = [this === view, event.target === view, event.source === window,
+                  event.origin, event.data.value].join('|');
+              });
+              view.onmessage = () => { document.title += '|handler'; };
+              document.title = 'queued';
+              view.postMessage('blocked', 'https://outside.invalid');
+              view.postMessage(data, '*');
+              data.value = 'after';
+            </script>
+            """, new() { ScriptEngine = engine, OnScriptError = errors.Add });
+
+        Assert.Empty(errors);
+        Assert.True(page.HasPendingTasks);
+        page.PumpTasks();
+        Assert.Empty(errors);
+        Assert.Equal("true|true|true|null|before|handler", page.Title);
+    });
+
+    [Fact]
+    public async Task BlankIframeUsesTheHttpParentOriginForTargetMatchingAndEventOrigin()
+    {
+        var errors = new List<HtmlScriptError>();
+        await using var server = new BrowserHttpFixture(_ => Response.Text("""
+            <iframe src="about:blank"></iframe><script>
+              const view = document.querySelector('iframe').contentWindow;
+              view.onmessage = event => { document.title += event.origin + ':' + event.data + ';'; };
+              view.postMessage('blocked', 'https://outside.invalid');
+              view.postMessage('allowed', { targetOrigin: location.origin });
+              view.postMessage('default');
+            </script>
+            """));
+        using var browser = new HtmlBrowser(new()
+        {
+            ScriptMode = HtmlBrowserScriptMode.TrustedInProcess,
+            ScriptOptions = new() { ScriptEngine = JsEngineEnum.Jaunt, OnScriptError = errors.Add }
+        });
+
+        await browser.NavigateAsync(server.Root).WaitAsync(TimeSpan.FromSeconds(10));
+        await browser.RunAsync(() =>
+        {
+            browser.Page!.PumpTasks();
+            var origin = server.Root.GetLeftPart(UriPartial.Authority);
+            Assert.Equal($"{origin}:allowed;{origin}:default;", browser.Page.Title);
+            Assert.Empty(errors);
+            return Task.CompletedTask;
+        });
+    }
+
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
+    [InlineData(JsEngineEnum.Jaunt)]
+    public Task IneligibleOrInvalidatedFrameWindowsNeverReceiveMessages(JsEngineEnum engine) => Task.Run(() =>
+    {
+        var errors = new List<HtmlScriptError>();
+        using var page = HtmlPage.Parse("""
+            <iframe id="remote" src="https://outside.invalid/"></iframe>
+            <iframe id="sandboxed" sandbox></iframe>
+            <iframe id="markup" srcdoc="<p>not loaded</p>"></iframe>
+            <iframe id="removed"></iframe><iframe id="navigated"></iframe>
+            <script>
+              for (const frame of document.querySelectorAll('iframe')) {
+                const view = frame.contentWindow;
+                view.onmessage = () => { document.title = 'delivered'; };
+                view.postMessage({ value: true }, '*');
+              }
+              const removed = document.getElementById('removed');
+              removed.contentWindow.postMessage('removed', '*');
+              removed.remove();
+              document.body.appendChild(removed);
+              const navigated = document.getElementById('navigated');
+              navigated.contentWindow.postMessage('navigated', '*');
+              navigated.setAttribute('src', '/later');
+              navigated.removeAttribute('src');
+              document.title = 'queued';
+            </script>
+            """, new() { ScriptEngine = engine, OnScriptError = errors.Add });
+
+        Assert.Empty(errors);
+        Assert.True(page.HasPendingTasks);
+        page.PumpTasks();
+        Assert.Empty(errors);
+        Assert.Equal("queued", page.Title);
     });
 
     [Theory]
@@ -179,6 +281,7 @@ public sealed class HtmlWriteAndMessagingTests
     [Theory]
     [InlineData(JsEngineEnum.ShoneJs)]
     [InlineData(JsEngineEnum.ClearScriptV8)]
+    [InlineData(JsEngineEnum.Jaunt)]
     public async Task WrittenExternalScriptBlocksFollowingScriptsAndPreservesDeferOrder(JsEngineEnum engine)
     {
         var errors = new List<HtmlScriptError>();
@@ -203,6 +306,40 @@ public sealed class HtmlWriteAndMessagingTests
         await browser.NavigateAsync(server.Root).WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Empty(errors);
         Assert.Equal("abcdefg", browser.Page!.Title);
+    }
+
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
+    [InlineData(JsEngineEnum.Jaunt)]
+    public async Task AsyncAndDeferredExternalWritesDoNotClearOrReorderParsedDocument(JsEngineEnum engine)
+    {
+        var errors = new List<HtmlScriptError>();
+        await using var server = new BrowserHttpFixture(request => request.Target switch
+        {
+            "/" => Response.Text("""
+                <title>base</title><main><b>kept</b></main>
+                <script async src="/async.js"></script>
+                <script defer src="/defer.js"></script>
+                <script>document.title += 'p';</script>
+                """),
+            "/async.js" => Response.Text("document.title += 'a'; document.write('<i>lost</i>');", "text/javascript"),
+            _ => Response.Text("document.title += 'd'; document.writeln('<u>lost</u>');", "text/javascript")
+        });
+        using var browser = new HtmlBrowser(new HtmlBrowserOptions
+        {
+            ScriptMode = HtmlBrowserScriptMode.TrustedInProcess,
+            ScriptOptions = new() { ScriptEngine = engine, OnScriptError = errors.Add }
+        });
+
+        await browser.NavigateAsync(server.Root).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Empty(errors);
+        Assert.Equal("kept", browser.Page!.Document.QuerySelector("main b")!.TextContent);
+        Assert.Null(browser.Page.Document.QuerySelector("i, u"));
+        Assert.Contains('p', browser.Page.Title);
+        Assert.Contains('a', browser.Page.Title);
+        Assert.Contains('d', browser.Page.Title);
     }
 
     [Theory]

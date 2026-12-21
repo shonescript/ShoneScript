@@ -6,6 +6,9 @@ public sealed class HtmlMediaTests
 {
     private const string Wav = "data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQIAAACAgA==";
 
+    private const string Poster = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+    private const string Video = "data:video/mp4;base64,AAAACGZ0eXAAAAAIbW9vdg==";
+
     private sealed class Host : IHtmlMediaHost
     {
         internal List<HtmlMediaCommand> Commands { get; } = [];
@@ -38,6 +41,66 @@ public sealed class HtmlMediaTests
         page.PumpTasks();
         Assert.Empty(errors);
         Assert.Equal("NotSupportedError||true|false|0.25|true|2|NaN|true|a.png", page.Title);
+    });
+
+    [Fact]
+    public void DiagnosticCountsIgnoreAudioAndFailedOrRemovedPosters()
+    {
+        using var page = HtmlPage.Parse($"""
+            <video poster='{Poster}'></video><video poster='data:image/gif;base64,AAAA'></video>
+            <video></video><audio poster='{Poster}'></audio>
+            """);
+        Assert.Equal(new HtmlVideoDiagnostics(3, 1, 0), page.GetVideoDiagnostics());
+        var video = page.Document.QuerySelector("video")!;
+        video.RemoveAttribute("poster");
+        page.MediaState(video).Sync();
+        Assert.Equal(new HtmlVideoDiagnostics(3, 0, 0), page.GetVideoDiagnostics());
+    }
+
+    [Fact]
+    public Task VideoCallbacksRequireNewlyPresentedBackendPixelsAndRespectCancellation() => Task.Run(() =>
+    {
+        List<HtmlScriptError> errors = [];
+        using var page = HtmlPage.Parse($$"""
+            <video poster='{{Poster}}' src='{{Video}}'></video><script>
+              const v = document.querySelector('video');
+              const cancelled = v.requestVideoFrameCallback(() => document.title += 'cancelled');
+              v.cancelVideoFrameCallback(cancelled);
+              v.requestVideoFrameCallback((now, m) => {
+                document.title += [v.readyState, m.width, m.height, m.mediaTime, m.presentedFrames].join('|');
+                v.requestVideoFrameCallback(() => document.title += 'next');
+              });
+            </script>
+            """, new() { ScriptEngine = JsEngineEnum.ShoneJs, OnScriptError = errors.Add });
+        page.AttachMediaHost(new Host());
+        var media = page.MediaState(page.Document.QuerySelector("video")!);
+        Assert.Equal(0, media.ReadyState);
+        media.ReportMetadata(10, 640, 360);
+        media.ReportPlaying();
+        media.ReportTime(1);
+        media.VideoFramePainted();
+        page.PumpTasks();
+        Assert.Empty(errors);
+        Assert.Equal("", page.Title);
+        Assert.Equal(1, media.ReadyState);
+        Assert.Equal(new HtmlVideoDiagnostics(1, 1, 0), page.GetVideoDiagnostics());
+
+        // Test the host handoff, not a decoder: the fixture explicitly supplies a pixel buffer.
+        var frame = new global::AwAUI.Graphics.Bitmap(new global::AwAUI.PixelSize(4, 2), global::AwAUI.Graphics.PixelFormat.Rgba8888);
+        Assert.True(media.ReportVideoFrame(frame, 1));
+        Assert.Equal(new HtmlVideoDiagnostics(1, 1, 1), page.GetVideoDiagnostics());
+        page.PumpTasks();
+        Assert.Equal("", page.Title);
+        media.VideoFramePainted();
+        page.PumpTasks();
+        media.VideoFramePainted();
+        page.PumpTasks();
+        Assert.Empty(errors);
+        Assert.Equal("2|4|2|1|1", page.Title);
+        media.Sync(reload: true);
+        Assert.True(frame.IsDisposed);
+        Assert.Equal(new HtmlVideoDiagnostics(1, 1, 0), page.GetVideoDiagnostics());
+        Assert.False(media.ReportVideoFrame(frame, 0));
     });
 
     [Fact]

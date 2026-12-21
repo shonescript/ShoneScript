@@ -246,7 +246,7 @@ internal sealed partial class HtmlScriptHost
         lock (_timers)
         {
             if (_timersDisposed || _page.Lifetime.IsCancellationRequested) return JsValue.From(0d);
-            if (_timers.Count >= 128) throw BudgetError("Page timer limit exceeded");
+            if (_timers.Count + _frameCallbacks.Count >= _options.MaximumTimers) throw BudgetError("Page timer limit exceeded");
             var id = ++_nextTimer;
             var timer = new Timer(_ =>
             {
@@ -282,6 +282,8 @@ internal sealed partial class HtmlScriptHost
         lock (_timers)
         {
             _timersDisposed = true;
+            _frameTimer?.Dispose();
+            _frameCallbacks.Clear();
             foreach (var timer in _timers.Values) timer.Dispose();
             _timers.Clear();
         }

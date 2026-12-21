@@ -149,6 +149,29 @@ public sealed class HtmlPublicNetworkTests
     }
 
     [Fact]
+    public void BrowserResourceBudgetsHaveGenerousDefaultsAndFixedHardLimits()
+    {
+        var options = new HtmlBrowserOptions();
+        Assert.True(options.MaximumPageResources >= 1024);
+        Assert.True(options.MaximumPageResourceBytes >= 64 * 1024 * 1024);
+        Assert.InRange(options.MaximumResponseBytes, 1, HtmlBrowser.HardResponseBytes);
+        Assert.Equal(4096, HtmlBrowser.HardPageResources);
+        Assert.Equal(32 * 1024 * 1024, HtmlBrowser.HardResponseBytes);
+        Assert.Equal(256 * 1024 * 1024, HtmlBrowser.HardPageResourceBytes);
+        Assert.Equal(24_000_000, options.MaximumPageImagePixels);
+        Assert.Equal(64_000_000, HtmlBrowser.HardPageImagePixels);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => new HtmlBrowser(new()
+            { MaximumResponseBytes = HtmlBrowser.HardResponseBytes + 1 }));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new HtmlBrowser(new()
+            { MaximumPageResourceBytes = HtmlBrowser.HardPageResourceBytes + 1 }));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new HtmlBrowser(new()
+            { MaximumPageResources = HtmlBrowser.HardPageResources + 1 }));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new HtmlBrowser(new()
+            { MaximumPageImagePixels = HtmlBrowser.HardPageImagePixels + 1 }));
+    }
+
+    [Fact]
     public void MaximumResourceCountDoesNotOverflowTransportBudgets()
     {
         var budget = new HtmlPublicNetwork.Budget(int.MaxValue, 20, 1_000);

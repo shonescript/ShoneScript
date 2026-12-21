@@ -2,6 +2,7 @@ using AngleSharp.Dom;
 using AwAUI;
 using AwAUI.Graphics;
 using AwAUI.Media;
+using AwAUI.Platform;
 using AwAUI.UI;
 using ShoneHtml;
 using UiDrawingSurface = AwAUI.UI.DrawingSurface;
@@ -16,6 +17,24 @@ internal sealed class HtmlMediaHost : Component, IHtmlMediaHost
     private readonly HtmlPage _page;
 
     public HtmlMediaHost(HtmlPage page) => _page = page ?? throw new ArgumentNullException(nameof(page));
+    // The controller's SuspendToSnapshotAsync falls back to Poster and returns only a bool.
+    // Observe the controller-owned instance instead, without opening another player or URL.
+    private sealed class SnapshotBackend(MediaBackend backend) : MediaBackend
+    {
+        public override string Name => backend.Name;
+        public override MediaCapabilities Capabilities => backend.Capabilities;
+        public override MediaPresentationMode PresentationMode => backend.PresentationMode;
+        public MediaPlayerInstance? Player { get; private set; }
+
+        public override async Task<MediaPlayerInstance> CreatePlayerAsync(MediaKind kind, WindowImpl? hostWindow,
+            MediaCreationOptions options, IMediaPlayerEvents events, CancellationToken ct)
+        {
+            var player = await backend.CreatePlayerAsync(kind, hostWindow, options, events, ct).ConfigureAwait(false);
+            if (!ct.IsCancellationRequested) Player = player;
+            return player;
+        }
+    }
+
     private sealed class Session(HtmlMedia media, HtmlMediaHost owner) : IDisposable
     {
         public HtmlMedia Media { get; } = media;
@@ -23,7 +42,11 @@ internal sealed class HtmlMediaHost : Component, IHtmlMediaHost
         public MemoryStream? Stream { get; private set; }
         public Rect Bounds { get; set; }
         public bool Visible { get; set; }
-        public bool HasPlayed { get; set; }
+        public SnapshotBackend? Backend { get; private set; }
+        public bool ShowPoster => Media.VideoFrame is null && Poster is { IsDisposed: false };
+        private readonly CancellationTokenSource _lifetime = new();
+        private bool _capturing;
+        private double? _lastCaptureTime;
         public bool PlacedThisFrame { get; set; }
         public Rect Clip { get; set; }
         public VideoStretch Stretch { get; set; } = VideoStretch.Uniform;
@@ -39,7 +62,15 @@ internal sealed class HtmlMediaHost : Component, IHtmlMediaHost
             Stream = new MemoryStream(bytes, writable: false);
             Controller.Volume = Media.Volume;
             Controller.IsMuted = Media.Muted;
-            if (Media.Element.LocalName == "video") SetPoster();
+            if (Media.Element.LocalName == "video")
+            {
+                SetPoster();
+                // Headless supplies only simulated snapshots. Android's TextureView.Bitmap can
+                // return an empty view before decoding. Neither proves a decoded video frame.
+                if (MediaRegistry.DefaultBackend is { } backend and not HeadlessMediaBackend &&
+                    !OperatingSystem.IsAndroid() && backend.Capabilities.HasFlag(MediaCapabilities.SnapshotCapture))
+                    Backend = new SnapshotBackend(backend);
+            }
             Subscribe();
             Controller.Open(MediaSource.FromStream(Stream, Media.ContentType, $"shone-media-{Guid.NewGuid():N}"));
             if (Media.CurrentTime > 0 && double.IsFinite(Media.CurrentTime))
@@ -103,12 +134,13 @@ internal sealed class HtmlMediaHost : Component, IHtmlMediaHost
             if (!Current) return;
             if (e.CurrentState == MediaPlaybackState.Playing)
             {
-                HasPlayed = true;
                 Media.ReportPlaying();
             }
             else if (e.CurrentState == MediaPlaybackState.Paused) Media.ReportPaused();
             else if (e.CurrentState == MediaPlaybackState.Error) Media.ReportError();
             ReportVolume();
+            if (e.CurrentState is MediaPlaybackState.Ready or MediaPlaybackState.Playing or MediaPlaybackState.Paused)
+                TryCaptureFrame();
             owner.Invalidate();
         }
         private void PositionChanged(MediaPositionChangedEventArgs e)
@@ -117,6 +149,43 @@ internal sealed class HtmlMediaHost : Component, IHtmlMediaHost
             ReportVolume();
             Media.ReportMetadata(e.Duration.TotalSeconds, Controller.VideoSize.Width, Controller.VideoSize.Height);
             Media.ReportTime(e.Position.TotalSeconds);
+            TryCaptureFrame();
+        }
+
+        private void TryCaptureFrame()
+        {
+            if (!Current || _capturing || Backend?.Player is not { } player ||
+                Media.ContentType.StartsWith("audio/", StringComparison.Ordinal) ||
+                Controller.State is not (MediaPlaybackState.Ready or MediaPlaybackState.Playing or MediaPlaybackState.Paused) ||
+                owner.Root?.Host?.Dispatcher is not { } dispatcher) return;
+            var time = Controller.Position.TotalSeconds;
+            if (_lastCaptureTime == time) return;
+            _capturing = true;
+            _ = CaptureAsync(_lifetime.Token);
+
+            async Task CaptureAsync(CancellationToken token)
+            {
+                Bitmap? captured = null;
+                try { captured = await player.CaptureSnapshotAsync(token).ConfigureAwait(false); }
+                catch (Exception error) when (error is not OutOfMemoryException) { /* Optional backend capability. */ }
+                if (token.IsCancellationRequested) { captured?.Dispose(); return; }
+                if (dispatcher.CheckAccess()) Complete();
+                else dispatcher.Post(Complete);
+
+                void Complete()
+                {
+                    _capturing = false;
+                    if (captured is null || ReferenceEquals(captured, Poster)) return;
+                    var first = Media.VideoFrame is null;
+                    if (!Current || !ReferenceEquals(Backend?.Player, player) || !Media.ReportVideoFrame(captured, time))
+                    {
+                        captured.Dispose();
+                        return;
+                    }
+                    _lastCaptureTime = time;
+                    if (first) owner.Invalidate();
+                }
+            }
         }
         private void DurationChanged(TimeSpan duration)
         {
@@ -131,7 +200,9 @@ internal sealed class HtmlMediaHost : Component, IHtmlMediaHost
         }
         private void VideoSizeChanged(MediaVideoSizeChangedEventArgs e)
         {
-            if (Current) Media.ReportMetadata(Controller.Duration.TotalSeconds, e.Size.Width, e.Size.Height);
+            if (!Current) return;
+            Media.ReportMetadata(Controller.Duration.TotalSeconds, e.Size.Width, e.Size.Height);
+            TryCaptureFrame();
         }
         private void Completed()
         {
@@ -147,6 +218,8 @@ internal sealed class HtmlMediaHost : Component, IHtmlMediaHost
             if (_disposed) return;
             _disposed = true;
             Unsubscribe();
+            _lifetime.Cancel();
+            _lifetime.Dispose();
             Controller.Dispose();
             Stream?.Dispose();
             Stream = null;
@@ -326,12 +399,14 @@ internal sealed class HtmlMediaHost : Component, IHtmlMediaHost
                     Key = session.Media.Element,
                     Controller = session.Controller,
                     ShowControls = session.Media.Element.HasAttribute("controls"),
-                    SuppressNativeView = !session.HasPlayed || !session.Visible,
+                    Backend = session.Backend,
+                    SuppressNativeView = !session.Visible || session.ShowPoster ||
+                        session.Media.VideoFrame is null && session.Media.Paused,
                     Stretch = session.Stretch,
                     Poster = session.Poster,
                     Style = style,
                 });
-                if (session.Visible && !session.HasPlayed && session.Poster is not null)
+                if (session.Visible && session.ShowPoster)
                 {
                     var posterHeight = Math.Max(0, box.Height - (session.Media.Element.HasAttribute("controls") ? 42.4f : 0));
                     children.Add(new UiDrawingSurface
@@ -340,7 +415,7 @@ internal sealed class HtmlMediaHost : Component, IHtmlMediaHost
                         Style = FormattableString.Invariant($"position:absolute;left:{box.X}px;top:{box.Y}px;width:{box.Width}px;height:{posterHeight}px;pointer-events:none;z-index:2;clip-path:inset({Math.Max(0, session.Clip.Y - box.Y)}px {Math.Max(0, box.Right - session.Clip.Right)}px {Math.Max(0, box.Y + posterHeight - session.Clip.Bottom)}px {Math.Max(0, session.Clip.X - box.X)}px);"),
                         Draw = context =>
                         {
-                            if (session.Visible && !session.HasPlayed && session.Poster is { IsDisposed: false } current)
+                            if (session.Visible && session.ShowPoster && session.Poster is { } current)
                                 HtmlAwAUILayoutSurface.PaintImage(context.DrawingContext, current,
                                     new UiRect(0, 0, context.ContentBox.Width, context.ContentBox.Height), session.ObjectFit);
                         },

@@ -194,5 +194,72 @@ public sealed class HtmlAnimationsTests
         Assert.Equal("idle|true|true|running|0.5|true|0|paused|0.5|2|-1|running|near75", page.Title);
     }
 
+    [Theory]
+    [MemberData(nameof(EngineData))]
+    public void DocumentReportsCssAndWaapiAtTheSameFrameBoundary(JsEngineEnum engine)
+    {
+        var clock = new TestFrameClock();
+        using var page = clock.Parse("""
+            <style>@keyframes shift { to { transform:translateX(10px) } }
+            #box { animation:shift 100ms linear }</style><div id=box></div>
+            <script>
+              const box = document.getElementById('box');
+              const css = document.getAnimations()[0];
+              const anim = box.animate([{opacity:0},{opacity:1}], 100);
+              anim.onfinish = () => box.dataset.finished = 'yes';
+              anim.finished.then(() => box.dataset.resolved = 'yes');
+              requestAnimationFrame(t => {
+                const all = document.getAnimations();
+                document.title = [all.length, all.includes(css), all.includes(anim),
+                  css.animationName, css.playState, css.effect.target === box,
+                  css.currentTime, anim.currentTime, getComputedStyle(box).opacity].join('|');
+                requestAnimationFrame(() => document.title += ':' + document.getAnimations().length);
+              });
+            </script>
+            """, engine);
+        clock.Tick(page, 50);
+        Assert.Equal("2|true|true|shift|running|true|50|50|0.5", page.Title);
+        Assert.Equal(1, page.RunningWaapiAnimationCount);
+        Assert.Equal(1, page.RunningCssAnimationCount);
+        clock.Tick(page, 100);
+        Assert.EndsWith(":0", page.Title);
+        Assert.Equal(0, page.RunningCssAnimationCount);
+        Assert.Equal(0, page.RunningWaapiAnimationCount);
+        Assert.Empty(clock.Frames);
+        var box = page.Document.GetElementById("box")!;
+        Assert.Equal("yes", box.GetAttribute("data-finished"));
+        Assert.Equal("yes", box.GetAttribute("data-resolved"));
+    }
+
+    [Fact]
+    public void PausedWaapiResumesAfterSchedulerStopsThenCancels()
+    {
+        var clock = new TestFrameClock();
+        using var page = clock.Parse("""
+            <div id=box></div><script>
+            const box = document.getElementById('box');
+            const anim = box.animate([{opacity:0},{opacity:1}], 100);
+            anim.oncancel = () => document.title += 'cancel';
+            anim.pause();
+            box.onclick = () => anim.play();
+            box.ondblclick = () => { anim.cancel(); anim.cancel(); };
+            </script>
+            """);
+        clock.Tick(page, 20);
+        Assert.Empty(clock.Frames);
+        Assert.Equal(0, page.RunningWaapiAnimationCount);
+        var box = page.Document.GetElementById("box")!;
+        page.Click(box);
+        clock.Tick(page, 70);
+        Assert.Equal("opacity: 0.5;", box.GetAttribute("style"));
+        page.DispatchEvent(box, "dblclick");
+        // A second cancel before the queued cancel task is pumped must not enqueue another event.
+        page.DispatchEvent(box, "dblclick");
+        clock.Tick(page, 90);
+        Assert.Equal("cancel", page.Title);
+        Assert.Equal(0, page.RunningWaapiAnimationCount);
+        Assert.Empty(clock.Frames);
+    }
+
     public static TheoryData<JsEngineEnum> EngineData() => new(Engines);
 }

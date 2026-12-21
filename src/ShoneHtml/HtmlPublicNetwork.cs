@@ -64,9 +64,9 @@ internal sealed class HtmlPublicNetwork : IDisposable
         {
             _network = network;
             var options = network._options;
-            _responseLimit = Math.Min(options.MaximumResponseBytes, 8 * 1024 * 1024);
+            _responseLimit = options.MaximumResponseBytes;
             _budget = new Budget(options.MaximumPageResources, Math.Min(options.MaximumRedirects, 20),
-                Math.Min(options.MaximumPageResourceBytes, 32 * 1024 * 1024));
+                options.MaximumPageResourceBytes);
         }
 
         public bool IsExhausted => _budget.IsExhausted;

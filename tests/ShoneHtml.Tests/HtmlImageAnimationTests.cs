@@ -242,6 +242,150 @@ public sealed class HtmlImageAnimationTests
     }
 
     [Fact]
+    public async Task LazyImageWaitsForViewportWhileEagerImageLoadsImmediately()
+    {
+        var eagerRequests = 0;
+        var lazyRequests = 0;
+        var pixel = Convert.FromBase64String(HtmlRasterTests.Webp);
+        await using var server = new BrowserHttpFixture(request => request.Target switch
+        {
+            "/" => Response.Text("<img id='near' src='/eager' loading='eager'><img id='far' src='/lazy' loading='lazy'>"),
+            "/eager" => CountEager(),
+            "/lazy" => CountLazy(),
+            _ => new Response("text/plain", [])
+        });
+
+        Response CountEager() { Interlocked.Increment(ref eagerRequests); return new Response("image/webp", pixel); }
+        Response CountLazy() { Interlocked.Increment(ref lazyRequests); return new Response("image/webp", pixel); }
+        var scrollY = 0d;
+        using var browser = new HtmlBrowser(new()
+        {
+            ScriptMode = HtmlBrowserScriptMode.TrustedInProcess,
+            MaximumPageResources = 4,
+            GetLayoutMetrics = () => new(100, 100, ScrollY: scrollY),
+            GetBoundingClientRect = element => element.Id == "near" ? new(0, 10, 10, 10) : new(0, 500 - scrollY, 10, 10)
+        });
+        await browser.NavigateAsync(server.Root);
+        Assert.Equal(1, Volatile.Read(ref eagerRequests));
+        Assert.Equal(0, Volatile.Read(ref lazyRequests));
+        var page = browser.Page!;
+        await browser.RunAsync(() =>
+        {
+            scrollY = 450;
+            page.ReportSurfaceMetrics(new(100, 100, ScrollY: 450));
+            page.PumpTasks();
+            return Task.CompletedTask;
+        });
+        await WaitUntil(() => Volatile.Read(ref lazyRequests) == 1);
+        Assert.Equal(1, Volatile.Read(ref lazyRequests));
+    }
+
+    [Fact]
+    public async Task InnerHtmlLoadsDynamicEagerAndDefaultImagesExactlyOnce()
+    {
+        var eagerRequests = 0;
+        var defaultRequests = 0;
+        var pixel = Convert.FromBase64String(HtmlRasterTests.Webp);
+        await using var server = new BrowserHttpFixture(request => request.Target switch
+        {
+            "/" => Response.Text("<div id='target'></div><script>document.getElementById('target').innerHTML = \"<img src='/default'><img loading='eager' src='/eager'>\";</script>"),
+            "/default" => CountDefault(),
+            "/eager" => CountEager(),
+            _ => new Response("text/plain", [])
+        });
+        Response CountDefault() { Interlocked.Increment(ref defaultRequests); return new Response("image/webp", pixel); }
+        Response CountEager() { Interlocked.Increment(ref eagerRequests); return new Response("image/webp", pixel); }
+        using var browser = new HtmlBrowser(new() { EnableTrustedScripts = true, MaximumPageResources = 4 });
+        await browser.NavigateAsync(server.Root);
+        await WaitUntil(() => Volatile.Read(ref defaultRequests) == 1 && Volatile.Read(ref eagerRequests) == 1);
+        Assert.Equal(1, Volatile.Read(ref defaultRequests));
+        Assert.Equal(1, Volatile.Read(ref eagerRequests));
+    }
+
+    [Fact]
+    public async Task DynamicLazySourceSwapAndRemovalDoNotConsumeRequestSlots()
+    {
+        var requested = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var pixel = Convert.FromBase64String(HtmlRasterTests.Webp);
+        var html = """
+            <button id=promote>promote</button>
+            <script>
+              const image = new Image();
+              image.id = 'far';
+              image.loading = 'LaZy';
+              image.src = '/stale';
+              document.body.appendChild(image);
+              image.setAttribute('src', '/final');
+              const discarded = new Image();
+              discarded.loading = 'lazy';
+              discarded.src = '/discarded';
+              document.body.appendChild(discarded);
+              discarded.remove();
+              document.getElementById('promote').onclick = () => { image.loading = 'eager'; };
+              document.title = String(image.complete);
+            </script>
+            """;
+        await using var server = new BrowserHttpFixture(request =>
+        {
+            if (request.Target == "/") return Response.Text(html);
+            requested.Enqueue(request.Target);
+            return new Response("image/webp", pixel);
+        });
+        using var browser = new HtmlBrowser(new()
+        {
+            EnableTrustedScripts = true,
+            MaximumPageResources = 1,
+            GetLayoutMetrics = () => new(100, 100),
+            GetBoundingClientRect = _ => new(0, 1000, 10, 10)
+        });
+        await browser.NavigateAsync(server.Root);
+        var page = browser.Page!;
+        Assert.Equal("false", page.Title);
+        Assert.Empty(requested);
+        var image = page.Document.GetElementById("far")!;
+        Assert.True(page.IsImageDeferred(image));
+        await page.ActivateAsync(page.Document.GetElementById("promote")!);
+        await WaitUntil(() => !requested.IsEmpty);
+        Assert.Equal("/final", Assert.Single(requested));
+        Assert.False(page.IsImageDeferred(image));
+    }
+
+    [Fact]
+    public async Task LazyDataImageDecodesOnlyAfterLayoutProvidesItsBox()
+    {
+        using var browser = new HtmlBrowser(new()
+        {
+            EnableTrustedScripts = true,
+            GetLayoutMetrics = () => new(100, 100)
+        });
+        await browser.LoadHtmlAsync($"<img loading='lazy' src='data:image/webp;base64,{HtmlRasterTests.Webp}'>");
+        var page = browser.Page!;
+        var image = Assert.Single(page.Document.QuerySelectorAll("img"));
+        Assert.Null(page.GetImageSnapshot(image));
+        Assert.True(page.IsImageDeferred(image));
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await browser.RunAsync(() =>
+        {
+            page.Changed += () => { if (page.GetImageSnapshot(image) is not null) ready.TrySetResult(); };
+            page.LayoutBoxes = new Dictionary<AngleSharp.Dom.IElement, HtmlDomRect> { [image] = new(0, 0, 0, 0) };
+            return Task.CompletedTask;
+        });
+        await ready.Task.WaitAsync(Timeout);
+        Assert.False(page.IsImageDeferred(image));
+        Assert.Equal(1, page.GetImageSnapshot(image)!.Width);
+    }
+
+    private static async Task WaitUntil(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow + Timeout;
+        while (!condition())
+        {
+            if (DateTime.UtcNow >= deadline) throw new TimeoutException("Image request did not arrive.");
+            await Task.Delay(10);
+        }
+    }
+
+    [Fact]
     public async Task DirectImageNavigationDoesNotRefetchAndPageDisposalStopsPlayback()
     {
         var requests = 0;

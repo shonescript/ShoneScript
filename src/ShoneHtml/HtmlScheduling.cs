@@ -2,18 +2,29 @@ using ShoneJs.Runtime;
 
 namespace ShoneHtml;
 
-// Scheduling APIs share the page task queue and timer budget. They do not promise
-// renderer paint synchronization: this host has no independent compositor clock.
+// Script frames and WAAPI share one outstanding host request (or one fallback timer).
+// The host signals a frame; only the page task queue may enter the script engine.
 internal sealed partial class HtmlScriptHost
 {
-    private const int SchedulingLimit = 128;
     private readonly long _schedulingOrigin = System.Diagnostics.Stopwatch.GetTimestamp();
-    private double SchedulingTime => System.Diagnostics.Stopwatch.GetElapsedTime(_schedulingOrigin).TotalMilliseconds;
+    private readonly SortedDictionary<int, JsFunction> _frameCallbacks = [];
+    private Timer? _frameTimer;
+    private bool _frameArmed;
+    private double? _frameTimestamp;
+    private double ClockTime => _page.FrameClock?.Invoke().TotalMilliseconds ??
+        System.Diagnostics.Stopwatch.GetElapsedTime(_schedulingOrigin).TotalMilliseconds;
+    internal double SchedulingTime => _frameTimestamp ?? ClockTime;
+    internal int PendingAnimationFrameCount { get { lock (_timers) return _frameCallbacks.Count; } }
+    internal long AnimationFrameCallbackCount { get; private set; }
 
     private void BindScheduling()
     {
         Global("requestAnimationFrame", 1, (_, args) => ScheduleFrame(args));
-        Global("cancelAnimationFrame", 1, (_, args) => { ClearTimer(ToId(Arg(args, 0))); return JsValue.Undefined; });
+        Global("cancelAnimationFrame", 1, (_, args) =>
+        {
+            lock (_timers) _frameCallbacks.Remove(ToId(Arg(args, 0)));
+            return JsValue.Undefined;
+        });
         Global("requestIdleCallback", 1, (_, args) => ScheduleIdle(args));
         Global("cancelIdleCallback", 1, (_, args) => { ClearTimer(ToId(Arg(args, 0))); return JsValue.Undefined; });
 
@@ -31,39 +42,92 @@ internal sealed partial class HtmlScriptHost
     private JsValue ScheduleFrame(JsValue[] args)
     {
         if (Arg(args, 0).Data is not JsFunction callback) throw TypeError("requestAnimationFrame callback must be a function");
-        if (_page.FrameScheduler is { } scheduler)
-            return ScheduleHostFrame(callback, scheduler);
-        return ScheduleSpecial("requestAnimationFrame", callback, 16, (fn, now) => _engine.Invoke(fn, JsValue.From(_window), [JsValue.From(now)]));
-    }
-
-    private JsValue ScheduleHostFrame(JsFunction callback, Action<Action> scheduler)
-    {
         int id;
         lock (_timers)
         {
             if (_timersDisposed || _page.Lifetime.IsCancellationRequested) return JsValue.From(0d);
-            if (_timers.Count >= SchedulingLimit) throw BudgetError("Page scheduling limit exceeded");
+            if (_timers.Count + _frameCallbacks.Count >= _options.MaximumTimers) throw BudgetError("Page scheduling limit exceeded");
             id = ++_nextTimer;
-            _timers.Add(id, new Timer(_ => { }, null, Timeout.Infinite, Timeout.Infinite));
+            _frameCallbacks.Add(id, callback);
+        }
+        try { EnsureFrame(); }
+        catch
+        {
+            lock (_timers) _frameCallbacks.Remove(id);
+            throw;
+        }
+        return JsValue.From((double)id);
+    }
+
+    private void EnsureFrame()
+    {
+        var scheduler = _page.FrameScheduler;
+        lock (_timers)
+        {
+            if (_frameArmed || _timersDisposed || _page.Lifetime.IsCancellationRequested) return;
+            _frameArmed = true;
+            if (scheduler is null)
+            {
+                _frameTimer ??= new Timer(_ => SignalFrame());
+                _frameTimer.Change(16, Timeout.Infinite);
+                return;
+            }
         }
         try
         {
+            var signalled = 0;
             scheduler(() =>
             {
-                if (!PostTask("requestAnimationFrame", () =>
-                {
-                    lock (_timers) if (!_timers.ContainsKey(id)) return;
-                    ClearTimer(id);
-                    _engine.Invoke(callback, JsValue.From(_window), [JsValue.From(SchedulingTime)]);
-                })) ClearTimer(id);
+                if (Interlocked.Exchange(ref signalled, 1) == 0) SignalFrame();
             });
         }
         catch
         {
-            ClearTimer(id);
+            lock (_timers) _frameArmed = false;
             throw;
         }
-        return JsValue.From((double)id);
+    }
+
+    private void SignalFrame()
+    {
+        int[] ids;
+        lock (_timers)
+        {
+            if (_timersDisposed) return;
+            ids = [.. _frameCallbacks.Keys];
+        }
+        var now = ClockTime;
+        if (!PostTask("requestAnimationFrame", () => DispatchFrame(ids, now)))
+        {
+            lock (_timers)
+            {
+                _frameArmed = false;
+                foreach (var id in ids) _frameCallbacks.Remove(id);
+            }
+        }
+    }
+
+    private void DispatchFrame(int[] ids, double now)
+    {
+        _frameTimestamp = now;
+        try
+        {
+            TickWaapi();
+            foreach (var id in ids)
+            {
+                JsFunction? callback;
+                lock (_timers) if (!_frameCallbacks.Remove(id, out callback)) continue;
+                AnimationFrameCallbackCount++;
+                Run("requestAnimationFrame", () => _engine.Invoke(callback, JsValue.From(_window), [JsValue.From(now)]));
+                DrainJobs("requestAnimationFrame");
+            }
+        }
+        finally
+        {
+            _frameTimestamp = null;
+            lock (_timers) _frameArmed = false;
+            if (PendingAnimationFrameCount != 0 || RunningWaapiAnimationCount != 0) EnsureFrame();
+        }
     }
 
     private JsValue ScheduleIdle(JsValue[] args)
@@ -91,7 +155,7 @@ internal sealed partial class HtmlScriptHost
         lock (_timers)
         {
             if (_timersDisposed || _page.Lifetime.IsCancellationRequested) return JsValue.From(0d);
-            if (_timers.Count >= SchedulingLimit) throw BudgetError("Page scheduling limit exceeded");
+            if (_timers.Count + _frameCallbacks.Count >= _options.MaximumTimers) throw BudgetError("Page scheduling limit exceeded");
             var id = ++_nextTimer;
             var timer = new Timer(_ =>
             {

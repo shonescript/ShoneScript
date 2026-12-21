@@ -5,68 +5,6 @@ using AngleSharp.Dom;
 
 namespace ShoneHtml.Layout;
 
-// The clock belongs to the layout document, not a draw item or its current geometry.
-internal sealed class HtmlAnimationTimeline
-{
-    private Dictionary<IElement, Slot[]> _previous = new(ReferenceEqualityComparer.Instance);
-    private Dictionary<IElement, Slot[]> _current = new(ReferenceEqualityComparer.Instance);
-    private double _changeTime;
-    private double _lastSample;
-
-    internal TimeSpan ChangeTime => TimeSpan.FromSeconds(_changeTime);
-    internal void Begin(TimeSpan? time) => _changeTime = time?.TotalSeconds ?? _lastSample;
-    internal void Observe(double time) => _lastSample = Math.Max(_lastSample, time);
-
-    internal void End()
-    {
-        (_current, _previous) = (_previous, _current);
-        _current.Clear();
-    }
-
-    internal Slot[] Bind(IElement element, CssKeyframeAnimation[] specs)
-    {
-        if (_current.TryGetValue(element, out var bound)) return bound;
-        var next = new Slot[specs.Length];
-        if (_previous.TryGetValue(element, out var old))
-        {
-            // CSS matches animation names from the end of both lists. A reordered name
-            // preserves its position in time; each repeated name has a distinct clock.
-            var byName = new Dictionary<string, Stack<Slot>>(StringComparer.Ordinal);
-            foreach (var slot in old)
-            {
-                if (!byName.TryGetValue(slot.Name, out var list)) byName.Add(slot.Name, list = new());
-                list.Push(slot);
-            }
-            for (var i = specs.Length - 1; i >= 0; i--)
-            {
-                var spec = specs[i];
-                next[i] = byName.TryGetValue(spec.Name, out var list) && list.TryPop(out var previous)
-                    ? previous.SetPaused(spec.Paused, _changeTime)
-                    : NewSlot(spec);
-            }
-        }
-        else
-        {
-            for (var i = 0; i < specs.Length; i++) next[i] = NewSlot(specs[i]);
-        }
-        return _current[element] = next;
-    }
-
-    private Slot NewSlot(CssKeyframeAnimation spec) => new(spec.Name, _changeTime, spec.Paused ? _changeTime : null);
-
-    internal readonly record struct Slot(string Name, double Start, double? PausedAt)
-    {
-        internal double Elapsed(double now) => Math.Max(0, (PausedAt ?? now) - Start);
-
-        internal Slot SetPaused(bool paused, double now) => (paused, PausedAt) switch
-        {
-            (true, null) => this with { PausedAt = now },
-            (false, double since) => this with { Start = Start + Math.Max(0, now - since), PausedAt = null },
-            _ => this
-        };
-    }
-}
-
 // One resolved reference box. Sparse tracks fill missing endpoints with their own
 // underlying values, and override each other in list order only while contributing.
 internal sealed class HtmlElementMotion

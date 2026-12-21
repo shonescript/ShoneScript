@@ -61,16 +61,8 @@ internal sealed partial class HtmlScriptHost
         _window.DefineOwnProperty("onmessage", PropertyDescriptor.Data(JsValue.Null, writable: true, configurable: true));
         Global("postMessage", 1, (_, args) =>
         {
-            var target = Arg(args, 1);
-            if (target.Data is JsObject options) target = options.Get("targetOrigin");
-            var expected = target.Type == JsType.Undefined ? "/" : target.ToJsString();
-            var origin = _window.Get("origin").ToJsString();
-            if (expected is not ("*" or "/"))
-            {
-                if (!Uri.TryCreate(expected, UriKind.Absolute, out var address)) throw TypeError("Invalid target origin");
-                if (_page.Address is not { } current || !HtmlResources.SameOrigin(current, address)) return JsValue.Undefined;
-            }
-            QueueMessage(_window, SnapshotMessage(Arg(args, 0)), origin);
+            if (MatchesWindowMessageOrigin(Arg(args, 1)))
+                QueueMessage(_window, SnapshotMessage(Arg(args, 0)), _window.Get("origin").ToJsString());
             return JsValue.Undefined;
         });
 
@@ -138,15 +130,31 @@ internal sealed partial class HtmlScriptHost
         _ => HtmlScriptErrorKind.Other
     };
 
+    private bool MatchesWindowMessageOrigin(JsValue destination)
+    {
+        if (destination.Data is JsObject options) destination = options.Get("targetOrigin");
+        var expected = destination.Type == JsType.Undefined ? "/" : destination.ToJsString();
+        if (expected is "*" or "/") return true;
+        if (!Uri.TryCreate(expected, UriKind.Absolute, out var address)) throw TypeError("Invalid target origin");
+        return _page.Address is { } current && HtmlResources.SameOrigin(current, address);
+    }
+
+    private void PostFrameWindowMessage(FrameWindowObject target, JsValue[] args)
+    {
+        if (!IsFrameWindowActive(target) || !MatchesWindowMessageOrigin(Arg(args, 1))) return;
+        QueueMessage(target, SnapshotMessage(Arg(args, 0)), _window.Get("origin").ToJsString());
+    }
+
     private void QueueMessage(JsObject target, JsValue data, string origin = "") =>
         PostTask(target is MessagePort ? "MessagePort message" : "Window message", () =>
         {
-            if (target is MessagePort { Closed: true } or BroadcastChannel { Closed: true }) return;
+            if (target is MessagePort { Closed: true } or BroadcastChannel { Closed: true } ||
+                target is FrameWindowObject frame && !IsFrameWindowActive(frame)) return;
             if (target is BroadcastChannel) data = SnapshotMessage(data);
             var evt = NewEvent("message", false, false);
             evt.DefineOwnProperty("data", PropertyDescriptor.Data(data));
             evt.DefineOwnProperty("origin", PropertyDescriptor.Data(JsValue.From(origin)));
-            evt.DefineOwnProperty("source", PropertyDescriptor.Data(target == _window ? JsValue.From(_window) : JsValue.Null));
+            evt.DefineOwnProperty("source", PropertyDescriptor.Data(target == _window || target is FrameWindowObject ? JsValue.From(_window) : JsValue.Null));
             evt.DefineOwnProperty("ports", PropertyDescriptor.Data(JsValue.From(NewArray())));
             Dispatch(target, evt);
         }, MessageListenerKind(target));
@@ -162,7 +170,7 @@ internal sealed partial class HtmlScriptHost
         {
             if (--remaining < 0 || depth > 64) throw BudgetError("Message size or depth limit exceeded");
             if (item.Data is not JsObject source) return item;
-            if (source is JsFunction or MessagePort or BroadcastChannel or NodeObject || source == _window)
+            if (source is JsFunction or MessagePort or BroadcastChannel or NodeObject or FrameWindowObject || source == _window)
                 throw new JsException(Error("DataCloneError", "Cannot clone message value"));
             if (copies.TryGetValue(source, out var copy)) return JsValue.From(copy);
             copy = source is JsArray ? NewArray() : NewObject();

@@ -11,6 +11,29 @@ public sealed class HtmlDynamicStylesheetTests
     private static Response Css(string css) => Response.Text(css, "text/css; charset=utf-8");
 
     [Theory]
+    [InlineData(2, 1024, 2, 2)]
+    [InlineData(1, 1024, 2, 1)]
+    [InlineData(2, 40, 2, 1)]
+    [InlineData(2, 1024, 1, 1)]
+    public async Task ImageCountBytesAndPixelsAreIndependent(int requests, int bytes, int pixels, int decoded)
+    {
+        var image = Convert.FromBase64String(HtmlRasterTests.Webp);
+        await using var server = new BrowserHttpFixture(request => request.Target == "/"
+            ? Response.Text("<img src='/a'><img src='/b'>") : new Response("image/webp", image));
+        using var browser = new HtmlBrowser(new()
+        {
+            ScriptMode = HtmlBrowserScriptMode.TrustedInProcess,
+            MaximumPageResources = requests, MaximumPageResourceBytes = bytes, MaximumPageImagePixels = pixels
+        });
+        await browser.NavigateAsync(server.Root);
+        var page = Assert.IsType<HtmlPage>(browser.Page);
+        Assert.Equal(System.Net.HttpStatusCode.OK, page.DocumentResponseStatus);
+        Assert.Equal(decoded, page.Document.QuerySelectorAll("img").Count(img => page.GetImageSnapshot(img) is not null));
+        Assert.Equal(2 - decoded, page.ResourceFailures.Count);
+        Assert.All(page.ResourceFailures, failure => Assert.Equal(HtmlResourceFailureCategory.Budget, failure.Category));
+    }
+
+    [Theory]
     [InlineData(JsEngineEnum.ShoneJs)]
     [InlineData(JsEngineEnum.ClearScriptV8)]
     [InlineData(JsEngineEnum.Jaunt)]

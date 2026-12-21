@@ -67,14 +67,37 @@ public sealed class InlineSvgIconTests
         Assert.Equal("FFFFFFFF", view.Pixel(50, 10));
         Assert.Equal("FF0000FF", view.Pixel(70, 10));
         Assert.Equal("0000FFFF", view.Pixel(90, 10));
+        Assert.Equal(5, view.Surface.LastInlineSvgVisible);
+        Assert.Equal(2, view.Surface.LastInlineSvgUnresolvedUses);
         Assert.Equal(2, view.Surface.LastInlineSvgPainted);
         view.Surface.SetScrollOffset(0, 5);
         view.Render();
+        Assert.Equal(5, view.Surface.LastInlineSvgVisible);
+        Assert.Equal(2, view.Surface.LastInlineSvgUnresolvedUses);
         Assert.Equal(2, view.Surface.LastInlineSvgPainted);
         view.Surface.SetScrollOffset(0, 100);
         view.Render();
+        Assert.Equal(0, view.Surface.LastInlineSvgVisible);
+        Assert.Equal(0, view.Surface.LastInlineSvgUnresolvedUses);
         Assert.Equal(0, view.Surface.LastInlineSvgPainted);
         Assert.Empty(view.Page.ResourceFailures);
+    }
+
+    [Fact]
+    public void MissingUseIsCountedPerReferenceEvenWhenOtherArtworkPaints()
+    {
+        using var view = new View("""
+            <div id='html'></div>
+            <svg style='display:none'><symbol id='symbol'><use href='#missing'/></symbol></svg>
+            <svg width='20' height='20'><use href='#symbol'/><use href='#missing'/><use href='#html'/>
+              <use href='#shape'/><path id='shape' d='M0 0H20V20H0Z' fill='blue'/></svg>
+            <div style='height:400px'></div>
+            <svg width='20' height='20'><use href='#offscreen'/></svg>
+            """);
+        Assert.Equal("0000FFFF", view.Pixel(10, 10));
+        Assert.Equal(1, view.Surface.LastInlineSvgVisible);
+        Assert.Equal(3, view.Surface.LastInlineSvgUnresolvedUses);
+        Assert.Equal(1, view.Surface.LastInlineSvgPainted);
     }
 
     [Fact]

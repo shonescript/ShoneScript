@@ -22,6 +22,8 @@ public sealed class HtmlPageOptions
     public TimeSpan ScriptTimeout { get; init; } = TimeSpan.FromSeconds(6);
     /// <summary>Cumulative in-process script time during initial loading, excluding network waits and idle time.</summary>
     public TimeSpan PageScriptTimeout { get; init; } = TimeSpan.FromSeconds(60);
+    /// <summary>Maximum active page timers. Cleared and completed one-shot timers release their slots. Bounded to prevent untrusted pages exhausting host resources.</summary>
+    public int MaximumTimers { get; init; } = 1_024;
     /// <summary>Use time zero/now for unknown measure start/end marks. By default only trusted
     /// HTTP(S) pages use this fallback; set false to require standard SyntaxError behavior.</summary>
     public bool? AllowMissingPerformanceMarks { get; init; }
@@ -39,6 +41,7 @@ public sealed class HtmlPageOptions
         ArgumentOutOfRangeException.ThrowIfNegative(MaximumExecutionSteps);
         if (ScriptTimeout.TotalMilliseconds is < 1 or > int.MaxValue) throw new ArgumentOutOfRangeException(nameof(ScriptTimeout));
         if (PageScriptTimeout.TotalMilliseconds is < 1 or > int.MaxValue) throw new ArgumentOutOfRangeException(nameof(PageScriptTimeout));
+        if (MaximumTimers is < 1 or > 65_536) throw new ArgumentOutOfRangeException(nameof(MaximumTimers));
     }
 
     /// <summary>Optional host layout snapshot used by the minimal geometry APIs.</summary>
@@ -49,6 +52,8 @@ public sealed class HtmlPageOptions
     public Func<IElement, IReadOnlyDictionary<string, string>?>? GetComputedStyle { get; init; }
     /// <summary>Optional host frame scheduler. The callback receives one frame callback to invoke.</summary>
     public Action<Action>? ScheduleFrame { get; init; }
+    /// <summary>Monotonic document time, shared by script and layout. Advance before invoking the scheduled frame.</summary>
+    public Func<TimeSpan>? FrameClock { get; init; }
     /// <summary>Initial reduced-motion preference for CSS and scripts.</summary>
     public bool PrefersReducedMotion { get; init; }
 }
@@ -112,11 +117,13 @@ public sealed partial class HtmlPage : IDisposable
     private readonly CancellationTokenSource _lifetime;
     private readonly Dictionary<IElement, string> _styles = new(ReferenceEqualityComparer.Instance);
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<IElement, HtmlImage> _images = new();
+    internal SemaphoreSlim ResourceTransfers { get; } = new(4, 4);
     private int _pageResourceCount;
     private long _pageResourceBytes;
     private IReadOnlyList<HtmlResourceFailure> _resourceFailures = Array.Empty<HtmlResourceFailure>();
     private long _pageImagePixels;
-    private const int MaximumPageImagePixels = 24_000_000;
+    private const int DefaultMaximumPageImagePixels = 24_000_000;
+    private int MaximumPageImagePixels => Browser?.Options.MaximumPageImagePixels ?? DefaultMaximumPageImagePixels;
     private Dictionary<IElement, HtmlRendererPixels>? _pixels;
     private Dictionary<IElement, int>? _rendererIds;
     private Dictionary<int, IElement>? _rendererElements;
@@ -353,7 +360,22 @@ public sealed partial class HtmlPage : IDisposable
         return LayoutBoxes;
     }
 
+    internal HtmlDomRect? GetLazyImageRect(IElement element, HtmlLayoutMetrics metrics)
+    {
+        var host = Browser?.Options.GetBoundingClientRect?.Invoke(element) ?? _pageOptions?.GetBoundingClientRect?.Invoke(element);
+        if (host is { } rect && IsFinite(rect)) return rect;
+        if (CurrentLayoutBoxes()?.TryGetValue(element, out var box) != true) return null;
+        return PlaceBox?.Invoke(element, box) ?? new(box.X - metrics.ScrollX, box.Y - metrics.ScrollY, box.Width, box.Height);
+    }
+
     internal Action<Action>? FrameScheduler => Browser?.Options.ScheduleFrame ?? _pageOptions?.ScheduleFrame;
+    internal Func<TimeSpan>? FrameClock => Browser?.Options.FrameClock ?? _pageOptions?.FrameClock;
+    /// <summary>Outstanding requestAnimationFrame callbacks (excluding internal animation sampling).</summary>
+    public int PendingAnimationFrameCount => ScriptHost?.PendingAnimationFrameCount ?? 0;
+    /// <summary>Number of requestAnimationFrame callbacks invoked by the current script host.</summary>
+    public long AnimationFrameCallbackCount => ScriptHost?.AnimationFrameCallbackCount ?? 0;
+    /// <summary>Running script animations, excluding paused, finished and cancelled animations.</summary>
+    public int RunningWaapiAnimationCount => ScriptHost?.RunningWaapiAnimationCount ?? 0;
 
     private static double CssPixels(IReadOnlyDictionary<string, string> values, string name) =>
         values.TryGetValue(name, out var text) && double.TryParse(text.TrimEnd().TrimEnd('p', 'x'), NumberStyles.Float,
@@ -363,6 +385,8 @@ public sealed partial class HtmlPage : IDisposable
         double.IsFinite(rect.Width) && double.IsFinite(rect.Height) && rect.Width >= 0 && rect.Height >= 0;
     /// <summary>Failures discovered while loading the document's stylesheet and initial image resources. Read on the page owner thread, like <see cref="Document"/>.</summary>
     public IReadOnlyList<HtmlResourceFailure> ResourceFailures => _resourceFailures;
+    /// <summary>Status of the document response, independent of later script and resource diagnostics.</summary>
+    public HttpStatusCode? DocumentResponseStatus { get; private init; }
     internal string ResourceStatus { get; private set; } = "";
     internal IElement? FocusedElement { get; private set; }
     internal HtmlScriptHost? ScriptHost => _scripts as HtmlScriptHost;
@@ -372,6 +396,8 @@ public sealed partial class HtmlPage : IDisposable
     public event Action? Changed;
     internal string? GetExternalStyle(IElement link) => _styles.GetValueOrDefault(link);
     internal byte[]? GetImage(IElement image) => _images.TryGetValue(image, out var state) ? state.Bytes : null;
+    /// <summary>Whether an image source is currently deferred because its loading mode is lazy and it has not entered the load threshold.</summary>
+    public bool IsImageDeferred(IElement image) => _images.TryGetValue(image, out var state) && state.Deferred;
     internal HtmlImage ImageState(IElement image)
     {
         var state = _images.GetOrCreateValue(image);
@@ -450,7 +476,7 @@ public sealed partial class HtmlPage : IDisposable
         var imageResponse = mediaType?.StartsWith("image/", StringComparison.Ordinal) == true;
         using var directImage = imageResponse && publicScope is null && resource.IsSuccess &&
             resource.Bytes.Length <= Math.Min(options.MaximumResponseBytes, options.MaximumPageResourceBytes)
-            ? await Task.Run(() => HtmlImageDecoder.Open(resource.Bytes, token, resource.ContentType, HtmlRaster.MaximumImagePixels, out _), token) : null;
+            ? await Task.Run(() => HtmlImageDecoder.Open(resource.Bytes, token, resource.ContentType, options.MaximumPageImagePixels, out _), token) : null;
         var document = await Task.Run(() =>
         {
             var parser = new HtmlParser();
@@ -471,7 +497,7 @@ public sealed partial class HtmlPage : IDisposable
         HtmlShadowDom.ApplyDeclarativeRoots(document, token);
         ValidateTree(document, options, token);
         var page = new HtmlPage(document, browser, resource.Address, publicScope, renderer, context,
-            renderer is null ? default : token, options.ScriptOptions);
+            renderer is null ? default : token, options.ScriptOptions) { DocumentResponseStatus = resource.Status };
         try
         {
             if (directImage is not null)
@@ -485,7 +511,7 @@ public sealed partial class HtmlPage : IDisposable
             else if (imageResponse)
                 page.ResourceStatus = "Unsupported or invalid image.";
             else if (resource.IsSuccess)
-                await page.LoadAssetsAsync(options, token);
+                await page.LoadAssetsAsync(options, token, allowEvaluation);
             page.InitializeMedia(resource.Headers.GetValueOrDefault("Content-Security-Policy"));
             return page;
         }
@@ -557,11 +583,15 @@ public sealed partial class HtmlPage : IDisposable
         }
     }
 
-    private async Task LoadAssetsAsync(HtmlBrowserOptions options, CancellationToken token)
+    private async Task LoadAssetsAsync(HtmlBrowserOptions options, CancellationToken token, bool deferLazyImages)
     {
         var diagnostics = new List<HtmlResourceFailure>();
+        // Without an in-process layout/script host (including an isolated worker, which does not receive
+        // geometry updates), keep lazy declarations in the eager initial load.
         // Elements without src/href do not declare a resource. Explicit empty references are diagnosed below.
-        var assets = Document.QuerySelectorAll("link[href], img[src]").Where(element => element.LocalName == "img" || IsStylesheetLink(element));
+        var assets = Document.QuerySelectorAll("link[href], img[src]").Where(element => element.LocalName == "img"
+            ? !deferLazyImages || !string.Equals(element.GetAttribute("loading")?.Trim(), "lazy", StringComparison.OrdinalIgnoreCase)
+            : IsStylesheetLink(element));
         var baseAddress = BaseAddress;
         var candidates = assets.Take(options.MaximumPageResources).Select(IdentifyAsset).ToArray();
         _pageResourceCount = candidates.Length;
@@ -692,7 +722,7 @@ public sealed partial class HtmlPage : IDisposable
         ResourceStatus = $"{diagnostics.Count} page resource(s) unavailable ({string.Join(", ", categories)}).";
     }
 
-    private HtmlResourceFailure DescribeAssetLoadFailure(Uri? address, string kind, string reference, Exception? error)
+    internal HtmlResourceFailure DescribeAssetLoadFailure(Uri? address, string kind, string reference, Exception? error)
     {
         if (error is not null)
         {
@@ -715,6 +745,17 @@ public sealed partial class HtmlPage : IDisposable
         if (_pageResourceCount >= limit) return false;
         _pageResourceCount++;
         return true;
+    }
+
+    internal void RecordResourceFailure(Uri? address, string kind, HtmlResourceFailureCategory category, string message)
+    {
+        if (_liveResourceFailures is null)
+        {
+            _liveResourceFailures = new List<HtmlResourceFailure>(_resourceFailures);
+            _resourceFailures = _liveResourceFailures.AsReadOnly();
+        }
+        if (_liveResourceFailures.Count >= Math.Max(1, Browser?.Options.MaximumPageResources ?? 48) * 2L + 1) return;
+        _liveResourceFailures.Add(new(address, kind, category, message));
     }
 
     private readonly object _resourceByteGate = new();
@@ -833,6 +874,7 @@ public sealed partial class HtmlPage : IDisposable
             MaximumExecutionSteps = options.MaximumExecutionSteps,
             ScriptTimeout = options.ScriptTimeout,
             PageScriptTimeout = options.PageScriptTimeout,
+            MaximumTimers = options.MaximumTimers,
             AllowMissingPerformanceMarks = options.AllowMissingPerformanceMarks,
             OnDomContentLoaded = options.OnDomContentLoaded,
             OnConsoleOutput = options.OnConsoleOutput,
@@ -849,6 +891,9 @@ public sealed partial class HtmlPage : IDisposable
 
     /// <summary>Pumps queued timers, promise jobs, and host callbacks on the page owner thread.</summary>
     public void PumpTasks() => _scripts?.PumpTasks();
+
+    /// <summary>Whether immediately runnable page tasks or task-queue recovery work are waiting. Timers that have not fired are not included.</summary>
+    public bool HasPendingTasks => ScriptHost?.HasPendingTasks == true;
 
     /// <summary>Pumps one stable host frame/task turn. Hosts may call this after presenting a frame.</summary>
     public void PumpFrame() => _scripts?.PumpFrame();

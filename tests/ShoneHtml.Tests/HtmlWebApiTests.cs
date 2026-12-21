@@ -79,6 +79,28 @@ public sealed class HtmlWebApiTests
     }
 
     [Fact]
+    public void ConfiguredTimerLimitIsBoundedAndClearReturnsCapacity()
+    {
+        var errors = new List<HtmlScriptError>();
+        using var page = HtmlPage.Parse("""
+            <script>
+              const first = setInterval(() => {}, 60000);
+              const second = setTimeout(() => {}, 60000);
+              let limited = false;
+              try { setTimeout(() => {}, 60000); } catch (error) { limited = error instanceof TypeError; }
+              clearInterval(first);
+              const replacement = setTimeout(() => {}, 60000);
+              clearTimeout(second);
+              clearTimeout(replacement);
+              document.title = String(limited);
+            </script>
+            """, new() { MaximumTimers = 2, OnScriptError = errors.Add });
+
+        Assert.Empty(errors);
+        Assert.Equal("true", page.Title);
+    }
+
+    [Fact]
     public async Task InputShowPickerReportsNotSupportedWhenHostPickerIsUnavailable()
     {
         await using var server = new BrowserHttpFixture(_ => BrowserHttpFixture.Response.Text("""
@@ -489,6 +511,31 @@ public sealed class HtmlWebApiTests
         Assert.Equal("startPQT", previous.Title);
         Assert.Equal("next", browser.Page!.Title);
         Assert.Empty(errors);
+    }
+
+    [Fact]
+    public async Task DefaultUserAgentIsConsistentAcrossNavigationSubresourcesAndScriptEnvironment()
+    {
+        var agents = new ConcurrentDictionary<string, string?>();
+        await using var server = new BrowserHttpFixture(request =>
+        {
+            agents[request.Target] = request.Headers.GetValueOrDefault("User-Agent");
+            return request.Target switch
+            {
+                "/" => Response.Text("<link rel=stylesheet href=/page.css><script src=/page.js></script>"),
+                "/page.css" => Response.Text("body { color: black }", "text/css"),
+                "/page.js" => Response.Text("document.body.dataset.scriptAgent = navigator.userAgent;", "application/javascript"),
+                _ => new("text/plain", [], "404 Not Found")
+            };
+        });
+        using var browser = new HtmlBrowser(new() { EnableTrustedScripts = true });
+        await browser.NavigateAsync(server.Root).WaitAsync(TimeSpan.FromSeconds(8));
+
+        var expected = new HtmlBrowserOptions().UserAgent;
+        Assert.Equal(expected, browser.Page!.Document.Body!.GetAttribute("data-script-agent"));
+        Assert.Equal(new[] { "/", "/page.css", "/page.js" }, agents.Keys.Order(StringComparer.Ordinal).ToArray());
+        Assert.All(agents.Values, value => Assert.Equal(expected, value));
+        Assert.DoesNotContain("ShoneHtml", expected);
     }
 
     [Theory]

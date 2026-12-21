@@ -10,9 +10,12 @@ internal sealed class HtmlImage
 {
     internal long Revision;
     internal bool Pending;
+    internal string? DeferredAddress;
+    internal bool Deferred;
     internal byte[]? Bytes;
     private HtmlRendererPixels? _still;
     internal CancellationTokenSource? Request;
+    internal string? RequestAddress;
     internal HtmlPage.ImagePlayback? Playback { get; private set; }
     internal IElement? Element { get; set; }
     internal HtmlRendererPixels? Pixels => Playback?.Current ?? _still;
@@ -61,8 +64,11 @@ internal sealed class HtmlImage
     {
         Request?.Cancel();
         Request = null;
+        RequestAddress = null;
         Playback?.Detach(this);
         Playback = null;
+        DeferredAddress = null;
+        Deferred = false;
         Bytes = null;
         _still = null;
         NaturalWidth = NaturalHeight = 0;
@@ -72,7 +78,9 @@ internal sealed class HtmlImage
 
 internal sealed partial class HtmlScriptHost
 {
-    private readonly SemaphoreSlim _imageDownloads = new(4);
+    private readonly HashSet<IHtmlImageElement> _deferredImages = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<IHtmlImageElement> _loadingLazyImages = new(ReferenceEqualityComparer.Instance);
+    private bool HasLazyImages => _deferredImages.Count != 0 || _loadingLazyImages.Count != 0;
     private const int DefaultImageResponseLimit = 4 * 1024 * 1024;
     private const int DefaultImagePageLimit = 16 * 1024 * 1024;
     private const int DefaultImageRequestLimit = 48;
@@ -92,8 +100,17 @@ internal sealed partial class HtmlScriptHost
             var value = Image(e).GetAttribute("src");
             return JsValue.From(value is null ? "" : ResolveElementAddress(Image(e), value)?.AbsoluteUri ?? value);
         }, (e, v) => SetImageSource(Image(e), v.ToJsString()), configurable: true);
+        Accessor(_imagePrototype, "loading", e => JsValue.From(IsLazy(Image(e)) ? "lazy" : "eager"), (e, v) =>
+        {
+            var image = Image(e);
+            var value = v.ToJsString();
+            if (Renderer is not null) CheckDomText(value, "Attribute value");
+            image.SetAttribute("loading", value);
+            OnImageLoadingChanged(image);
+            MarkDomDirty(image, "loading");
+        });
         Accessor(_imagePrototype, "currentSrc", e => JsValue.From(_page.ImageState(Image(e)).CurrentSrc));
-        Accessor(_imagePrototype, "complete", e => JsValue.From(!_page.ImageState(Image(e)).Pending));
+        Accessor(_imagePrototype, "complete", e => JsValue.From(!_page.ImageState(Image(e)).Pending && !_page.IsImageDeferred(Image(e))));
         Accessor(_imagePrototype, "naturalWidth", e => JsValue.From((double)_page.ImageState(Image(e)).NaturalWidth));
         Accessor(_imagePrototype, "naturalHeight", e => JsValue.From((double)_page.ImageState(Image(e)).NaturalHeight));
         Accessor(_imagePrototype, "alt", e => JsValue.From(Image(e).GetAttribute("alt") ?? ""), (e, v) =>
@@ -128,7 +145,7 @@ internal sealed partial class HtmlScriptHost
         if (Renderer is not null) CheckDomText(value, "Attribute value");
         image.SetAttribute("src", value);
         UpdateImageSource(image);
-        MarkDomDirty(image);
+        MarkDomDirty(image, "src");
     }
 
     private void UpdateImageSource(IHtmlImageElement element)
@@ -138,17 +155,146 @@ internal sealed partial class HtmlScriptHost
         state.Reset();
         var value = element.GetAttribute("src");
         state.Pending = !string.IsNullOrWhiteSpace(value);
+        _deferredImages.Remove(element);
+        _loadingLazyImages.Remove(element);
         if (value is null || element.Owner != _page.Document) return;
 
         var source = value.Trim();
         var address = source.StartsWith("data:", StringComparison.OrdinalIgnoreCase) ? source
             : source.Length != 0 && _page.ResolveAddress(source) is { } resolved ? resolved.AbsoluteUri : null;
+        if (address is not null && Renderer is null && IsLazy(element))
+        {
+            DeferImage(element, state, address);
+            return;
+        }
+        PostImageRequest(element, state, revision, address);
+    }
+
+    private void DeferImage(IHtmlImageElement element, HtmlImage state, string address)
+    {
+        state.Pending = false;
+        state.DeferredAddress = address;
+        state.Deferred = true;
+        if (element.IsConnected()) _deferredImages.Add(element);
+    }
+
+    internal void InitializeDeferredImages()
+    {
+        foreach (var element in _page.Document.QuerySelectorAll("img[src]").OfType<IHtmlImageElement>())
+        {
+            if (Renderer is null && IsLazy(element)) UpdateImageSource(element);
+            else _page.ImageState(element).Revision = 1; // Already considered by the parser's initial asset load.
+        }
+        if (HasLazyImages) QueueGeometryObservation();
+    }
+
+    private void OnImageLoadingChanged(IHtmlImageElement element)
+    {
+        if (!IsLazy(element) && _page.IsImageDeferred(element)) UpdateImageSource(element);
+    }
+
+    internal void TrackInsertedImages(IParentNode root)
+    {
+        IEnumerable<IElement> candidates = root is IHtmlImageElement image ? [image] : root.QuerySelectorAll("img[src]");
+        foreach (var candidate in candidates.OfType<IHtmlImageElement>())
+        {
+            if (!candidate.HasAttribute("src") || candidate.Owner != _page.Document || !candidate.IsConnected()) continue;
+            var state = _page.ImageState(candidate);
+            if (state.Deferred && IsLazy(candidate))
+                _deferredImages.Add(candidate);
+            else if (state.Revision == 0 || state.Deferred)
+                UpdateImageSource(candidate);
+        }
+        if (HasLazyImages) QueueGeometryObservation();
+    }
+
+    internal void CheckDeferredImages()
+    {
+        foreach (var element in _loadingLazyImages.ToArray())
+            CancelDetachedLazyImage(element, _page.ImageState(element));
+        foreach (var element in _deferredImages.ToArray())
+        {
+            if (element.Owner != _page.Document || !element.IsConnected())
+            {
+                _deferredImages.Remove(element);
+                continue;
+            }
+            if (IsLazy(element) && !IsNearViewport(element)) continue;
+            var state = _page.ImageState(element);
+            var address = state.DeferredAddress;
+            state.DeferredAddress = null;
+            state.Deferred = false;
+            _deferredImages.Remove(element);
+            PostImageRequest(element, state, state.Revision, address, fromViewport: true);
+        }
+    }
+
+    private bool CancelDetachedLazyImage(IHtmlImageElement element, HtmlImage state)
+    {
+        if (element.IsConnected() && element.Owner == _page.Document || !_loadingLazyImages.Remove(element)) return false;
+        Interlocked.Increment(ref state.Revision);
+        var address = state.RequestAddress;
+        state.Reset();
+        state.Pending = false;
+        // Retain the source only on the weakly held element state so reinsertion can retry.
+        if (address is not null && element.Owner == _page.Document) DeferImage(element, state, address);
+        return true;
+    }
+
+    private static bool IsLazy(IHtmlImageElement element) =>
+        string.Equals(element.GetAttribute("loading")?.Trim(), "lazy", StringComparison.OrdinalIgnoreCase);
+
+    private bool IsNearViewport(IElement element)
+    {
+        var metrics = _page.GetLayoutMetrics();
+        if (metrics.Width <= 0 || metrics.Height <= 0) return false;
+        if (_page.GetLazyImageRect(element, metrics) is not { } rect) return false;
+        const double threshold = 300;
+        var left = Math.Max(rect.Left, -threshold);
+        var top = Math.Max(rect.Top, -threshold);
+        var right = Math.Min(rect.Right, metrics.Width + threshold);
+        var bottom = Math.Min(rect.Bottom, metrics.Height + threshold);
+        for (var parent = element.ParentElement; parent is not null; parent = parent.ParentElement)
+        {
+            if (_page.ScrollPort?.Invoke(parent) is not { } port) continue;
+            left = Math.Max(left, port.Left - threshold);
+            top = Math.Max(top, port.Top - threshold);
+            right = Math.Min(right, port.Right + threshold);
+            bottom = Math.Min(bottom, port.Bottom + threshold);
+        }
+        return left <= right && top <= bottom;
+    }
+
+    private void PostImageRequest(IHtmlImageElement element, HtmlImage state, long revision, string? address, bool fromViewport = false)
+    {
+        state.Pending = true;
         PostTask("image request", () =>
         {
             // A source assigned again during the same script turn supersedes this request before it starts.
             if (state.Revision != revision) return;
-            if (address is null || !_page.ReserveImageRequest(BrowserOptions?.MaximumPageResources ?? DefaultImageRequestLimit))
+            // Sample loading again in the queued task: scripts may set loading after src in the same turn.
+            if (address is not null && Renderer is null && IsLazy(element))
+            {
+                if (!fromViewport || !element.IsConnected())
+                {
+                    DeferImage(element, state, address);
+                    if (element.IsConnected()) QueueGeometryObservation();
+                    return;
+                }
+                _loadingLazyImages.Add(element);
+            }
+            if (address is null)
+            {
+                _page.RecordResourceFailure(null, "image", HtmlResourceFailureCategory.InvalidAddress,
+                    "Image address is invalid or unsupported.");
                 FinishImage(element, state, revision, address, null);
+            }
+            else if (!_page.ReserveImageRequest(BrowserOptions?.MaximumPageResources ?? DefaultImageRequestLimit))
+            {
+                _page.RecordResourceFailure(Uri.TryCreate(address, UriKind.Absolute, out var failedAddress) ? failedAddress : null,
+                    "image", HtmlResourceFailureCategory.Budget, "Page resource count limit was exceeded.");
+                FinishImage(element, state, revision, address, null);
+            }
             else
                 _ = DownloadImageAsync(element, state, revision, address, BrowserOptions?.MaximumResponseBytes ?? DefaultImageResponseLimit);
         });
@@ -158,16 +304,18 @@ internal sealed partial class HtmlScriptHost
     {
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_page.Lifetime);
         state.Request = cancellation;
+        state.RequestAddress = address;
         var lifetime = cancellation.Token;
         try
         {
-            await _imageDownloads.WaitAsync(lifetime).ConfigureAwait(false);
+            await _page.ResourceTransfers.WaitAsync(lifetime).ConfigureAwait(false);
             try
             {
                 if (Volatile.Read(ref state.Revision) != revision) return;
                 var request = address.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
                     ? address : HtmlResources.WithoutFragment(new Uri(address)).AbsoluteUri;
                 HtmlResource? resource;
+                Exception? failure = null;
                 try
                 {
                     resource = await _page.LoadImageResourceAsync(request, limit, lifetime).ConfigureAwait(false);
@@ -175,6 +323,7 @@ internal sealed partial class HtmlScriptHost
                 catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException ||
                     error is OperationCanceledException && !lifetime.IsCancellationRequested)
                 {
+                    failure = error;
                     resource = null;
                 }
                 if (Volatile.Read(ref state.Revision) != revision) return;
@@ -183,32 +332,57 @@ internal sealed partial class HtmlScriptHost
                 var consumed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 if (PostTask("image response", () =>
                 {
-                    try { FinishImage(element, state, revision, address, resource); }
+                    try
+                    {
+                        if (state.Revision != revision) return;
+                        if (resource is null)
+                        {
+                            var uri = request.StartsWith("data:", StringComparison.OrdinalIgnoreCase) ? null : new Uri(request);
+                            var detail = _page.DescribeAssetLoadFailure(uri, "image", request, failure);
+                            _page.RecordResourceFailure(detail.Address, detail.Kind, detail.Category, detail.Message);
+                        }
+                        else if (!resource.IsSuccess)
+                            _page.RecordResourceFailure(resource.Address, "image", HtmlResourceFailureCategory.HttpStatus,
+                                $"HTTP {(int)resource.Status} {resource.Status}.");
+                        FinishImage(element, state, revision, address, resource);
+                    }
                     finally { consumed.TrySetResult(); }
                 }))
                     await consumed.Task.WaitAsync(lifetime).ConfigureAwait(false);
             }
-            finally { _imageDownloads.Release(); }
+            finally { _page.ResourceTransfers.Release(); }
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
     }
 
     private void FinishImage(IHtmlImageElement element, HtmlImage state, long revision, string? address, HtmlResource? resource)
     {
-        if (state.Revision != revision || _page.Lifetime.IsCancellationRequested) return;
+        if (state.Revision != revision || _page.Lifetime.IsCancellationRequested || CancelDetachedLazyImage(element, state)) return;
+        _loadingLazyImages.Remove(element);
         state.Request = null;
+        state.RequestAddress = null;
         state.Pending = false;
-        if (resource is { IsSuccess: true } && resource.Bytes.Length <= (BrowserOptions?.MaximumResponseBytes ?? DefaultImageResponseLimit) &&
-            _page.CountResourceBytes(resource.Bytes.Length, BrowserOptions?.MaximumPageResourceBytes ?? DefaultImagePageLimit))
+        if (resource is { IsSuccess: true })
         {
-            using var image = _page.OpenPageImage(resource, _page.Lifetime, out _);
-            if (image is not null)
+            if (resource.Bytes.Length > (BrowserOptions?.MaximumResponseBytes ?? DefaultImageResponseLimit) ||
+                !_page.CountResourceBytes(resource.Bytes.Length, BrowserOptions?.MaximumPageResourceBytes ?? DefaultImagePageLimit))
+                _page.RecordResourceFailure(Uri.TryCreate(address, UriKind.Absolute, out var failedAddress) ? failedAddress : null,
+                    "image", HtmlResourceFailureCategory.Budget, "Page resource byte limit was exceeded.");
+            else
             {
-                state.Load(resource.Bytes, image.Pixels, address!, _page.StartImagePlayback(image));
-                _page.RememberImage(address!, image.Pixels);
+                using var image = _page.OpenPageImage(resource, _page.Lifetime, out var exceededPixelBudget);
+                if (image is not null)
+                {
+                    state.Load(resource.Bytes, image.Pixels, address!, _page.StartImagePlayback(image));
+                    _page.RememberImage(address!, image.Pixels);
+                }
+                else
+                    _page.RecordResourceFailure(resource.Address, "image",
+                        exceededPixelBudget ? HtmlResourceFailureCategory.Budget : HtmlResourceFailureCategory.Decode,
+                        exceededPixelBudget ? "Page image pixel limit was exceeded." : "Image data could not be decoded.");
             }
         }
-        MarkDomDirty(element);
+        _page.MarkDirty();
         DispatchImageEvent(element, state.Bytes is not null);
     }
 }
