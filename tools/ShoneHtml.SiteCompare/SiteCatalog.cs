@@ -47,7 +47,6 @@ internal static class SiteCatalog
         new("juejin", "掘金", "技术", "https://juejin.cn/"),
         new("cnblogs", "博客园", "技术", "https://www.cnblogs.com/"),
         new("gitee", "Gitee", "技术", "https://gitee.com/"),
-        new("aliyun", "阿里云", "云服务", "https://www.aliyun.com/"),
-        new("etax", "海南电子税务局", "政务", "http://127.0.0.1:8899/")
+        new("aliyun", "阿里云", "云服务", "https://www.aliyun.com/")
     ];
 }

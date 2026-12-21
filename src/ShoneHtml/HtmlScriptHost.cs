@@ -431,38 +431,14 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
                 CheckDomText(name, "Attribute name");
                 CheckDomText(value, "Attribute value");
             }
-            var element = Element(receiver);
-            if (name.Equals("style", StringComparison.OrdinalIgnoreCase))
-            {
-                SetStyle(element, value);
-                return JsValue.Undefined;
-            }
-            element.SetAttribute(name, value);
-            ResetCanvasDimension(element, name);
-            if (element is IHtmlImageElement image)
-            {
-                if (name.Equals("src", StringComparison.OrdinalIgnoreCase)) UpdateImageSource(image);
-                else if (name.Equals("loading", StringComparison.OrdinalIgnoreCase)) OnImageLoadingChanged(image);
-            }
-            MarkDomDirty(element, name);
+            SetAttributeFromNode(Element(receiver), name, value);
             return JsValue.Undefined;
         });
         Method(_elementPrototype, "removeAttribute", 1, (receiver, args) =>
         {
             var element = Element(receiver);
             var name = Arg(args, 0).ToJsString();
-            var existed = element.HasAttribute(name);
-            element.RemoveAttribute(name);
-            if (existed)
-            {
-                if (name.Equals("style", StringComparison.OrdinalIgnoreCase)) OnAuthorStyleSet(element, "");
-                ResetCanvasDimension(element, name);
-                if (element is IHtmlImageElement image)
-                {
-                    if (name.Equals("src", StringComparison.OrdinalIgnoreCase)) UpdateImageSource(image);
-                    else if (name.Equals("loading", StringComparison.OrdinalIgnoreCase)) OnImageLoadingChanged(image);
-                }
-            }
+            if (element.RemoveAttribute(name)) OnPlainAttributeChanged(element, name, removed: true);
             MarkDomDirty(element, name);
             return JsValue.Undefined;
         });

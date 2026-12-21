@@ -68,13 +68,36 @@ internal sealed partial class HtmlScriptHost
             var name = Arg(a, 0).ToJsString();
             return Wrap(element.Attributes.FirstOrDefault(attr => attr.Name.Equals(name, StringComparison.OrdinalIgnoreCase)));
         });
-        Method(_elementPrototype, "getAttributeNodeNS", 2, (e, a) =>
+        Method(_elementPrototype, "getAttributeNodeNS", 2, (e, a) => Wrap(FindAttributeNS(Element(e), a)));
+        Method(_elementPrototype, "hasAttributeNS", 2, (e, a) => JsValue.From(FindAttributeNS(Element(e), a) is not null));
+        Method(_elementPrototype, "getAttributeNS", 2, (e, a) =>
         {
             var element = Element(e);
-            var ns = a.Length > 0 && a[0].Type is not (JsType.Null or JsType.Undefined) ? a[0].ToJsString() : null;
-            var local = Arg(a, 1).ToJsString();
-            return Wrap(element.Attributes.FirstOrDefault(attr =>
-                attr.LocalName == local && attr.NamespaceUri == ns));
+            var attr = FindAttributeNS(element, a);
+            return NullableString(attr is { NamespaceUri: null, LocalName: "style" } ? AuthorStyle(element) : attr?.Value);
+        });
+        Method(_elementPrototype, "setAttributeNS", 3, (e, a) =>
+        {
+            var element = Element(e);
+            var ns = AttributeNamespace(Arg(a, 0));
+            var name = Arg(a, 1).ToJsString();
+            var value = Arg(a, 2).ToJsString();
+            if (ns is not null) CheckDomText(ns, "Namespace URI");
+            CheckDomText(name, "Attribute name");
+            CheckDomText(value, "Attribute value");
+            try { SetAttributeFromNode(element, name, value, ns); }
+            catch (DomException error) { throw DomCreationError(error); }
+            return JsValue.Undefined;
+        });
+        Method(_elementPrototype, "removeAttributeNS", 2, (e, a) =>
+        {
+            var element = Element(e);
+            if (FindAttributeNS(element, a) is { } attr && element.RemoveAttribute(attr.NamespaceUri, attr.LocalName))
+            {
+                if (attr.NamespaceUri is null) OnPlainAttributeChanged(element, attr.Name, removed: true);
+                MarkDomDirty(element, attr.Name);
+            }
+            return JsValue.Undefined;
         });
         Method(_elementPrototype, "setAttributeNode", 2, (e, a) => SetAttributeNode(Element(e), Arg(a, 0)));
         Method(_elementPrototype, "setAttributeNodeNS", 2, (e, a) => SetAttributeNode(Element(e), Arg(a, 0)));
@@ -89,6 +112,15 @@ internal sealed partial class HtmlScriptHost
             MarkDomDirty(element, existing.Name);
             return value;
         });
+    }
+
+    private static string? AttributeNamespace(JsValue value) => NamespaceUri(value) is { Length: > 0 } ns ? ns : null;
+
+    private static IAttr? FindAttributeNS(IElement element, JsValue[] args)
+    {
+        var ns = AttributeNamespace(Arg(args, 0));
+        var local = Arg(args, 1).ToJsString();
+        return element.Attributes.FirstOrDefault(attr => attr.LocalName == local && attr.NamespaceUri == ns);
     }
 
     private static IAttr AttrNode(JsValue receiver) =>
@@ -118,11 +150,21 @@ internal sealed partial class HtmlScriptHost
                 return;
             }
             element.SetAttribute(name, value);
-            ResetCanvasDimension(element, name);
-            if (element is IHtmlImageElement image && name.Equals("src", StringComparison.OrdinalIgnoreCase)) UpdateImageSource(image);
+            OnPlainAttributeChanged(element, name);
         }
         else element.SetAttribute(namespaceUri, name, value);
         MarkDomDirty(element, name);
+    }
+
+    private void OnPlainAttributeChanged(IElement element, string name, bool removed = false)
+    {
+        if (removed && name.Equals("style", StringComparison.OrdinalIgnoreCase)) OnAuthorStyleSet(element, "");
+        ResetCanvasDimension(element, name);
+        if (element is IHtmlImageElement image)
+        {
+            if (name.Equals("src", StringComparison.OrdinalIgnoreCase)) UpdateImageSource(image);
+            else if (name.Equals("loading", StringComparison.OrdinalIgnoreCase)) OnImageLoadingChanged(image);
+        }
     }
 
     private sealed class NamedNodeMap(HtmlScriptHost host, IElement element) : JsObject, ILiveScriptObject

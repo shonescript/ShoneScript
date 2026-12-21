@@ -211,6 +211,39 @@ public sealed class HtmlWebApiTests
         Assert.Equal("true|true|true|new|new", page.Title);
     }
 
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
+    [InlineData(JsEngineEnum.Jaunt)]
+    public void SvgUseUpdatesXlinkHrefIndependentlyOfPlainHref(JsEngineEnum engine)
+    {
+        var errors = new List<HtmlScriptError>();
+        using var page = HtmlPage.Parse("""
+            <svg></svg>
+            <script>
+              const xlink = 'http://www.w3.org/1999/xlink';
+              const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+              use.setAttributeNS(xlink, 'xlink:href', '#menu');
+              document.querySelector('svg').appendChild(use);
+              if (use.getAttribute('xlink:href') !== '#menu' || !use.hasAttributeNS(xlink, 'href') ||
+                  use.hasAttributeNS(null, 'href') || use.getAttributeNS(xlink, 'xlink:href') !== null)
+                throw new Error('qualified name and local name');
+              use.setAttributeNS(null, 'href', '#plain');
+              use.setAttributeNS(xlink, 'xlink:href', '#home');
+              if (use.getAttributeNS(xlink, 'href') !== '#home' || use.getAttributeNS('', 'href') !== '#plain' ||
+                  use.getAttributeNodeNS(xlink, 'href').prefix !== 'xlink' || use.attributes.length !== 2)
+                throw new Error('update xlink:href');
+              use.removeAttributeNS(xlink, 'href');
+              if (use.hasAttributeNS(xlink, 'href') || use.getAttributeNS(xlink, 'href') !== null ||
+                  use.getAttribute('href') !== '#plain') throw new Error('remove xlink:href');
+              use.removeAttributeNS('', 'href');
+              document.title = use.attributes.length === 0 ? 'PASS' : 'remove plain href';
+            </script>
+            """, new() { ScriptEngine = engine, OnScriptError = errors.Add });
+        Assert.Empty(errors);
+        Assert.Equal("PASS", page.Title);
+    }
+
     [Fact]
     public void ReplaceWithMovesNodesAndInsertsLiteralTextInArgumentOrder()
     {
