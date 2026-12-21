@@ -191,10 +191,19 @@ internal sealed class HtmlPublicNetwork : IDisposable
         return next;
     }
 
-    private static void ValidateAddress(Uri address, Budget budget)
+    internal static void ValidateAddress(Uri address, Budget budget)
     {
-        if (!HtmlResources.IsHttpAddress(address) || !address.IsDefaultPort || address.Port is not (80 or 443))
-            throw new HttpRequestException("Public requests require HTTP(S) on its default port, without user information.");
+        // Keep cleartext HTTP on its standard port. HTTPS also supports the
+        // 8443 port commonly used by public government and enterprise portals.
+        // DNS/IP validation below still prevents access to private destinations.
+        var allowedPort = address.Scheme switch
+        {
+            "http" => address.Port == 80,
+            "https" => address.Port is 443 or 8443,
+            _ => false
+        };
+        if (!HtmlResources.IsHttpAddress(address) || !allowedPort)
+            throw new HttpRequestException("Public requests require HTTP on port 80 or HTTPS on port 443/8443, without user information.");
         if (address.AbsoluteUri.Length > MaximumAddressLength)
             throw budget.Exhaust("Public request address exceeds the configured limit.");
         if (address.HostNameType is UriHostNameType.IPv4 or UriHostNameType.IPv6)

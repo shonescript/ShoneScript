@@ -80,6 +80,19 @@ public sealed class HtmlPublicNetworkTests
     }
 
     [Fact]
+    public void PublicHttpsNavigationAllowsPort8443ButKeepsOtherNonstandardPortsBlocked()
+    {
+        var budget = new HtmlPublicNetwork.Budget(1, 0, 1_000);
+        var portal = new Uri("https://etax.hainan.chinatax.gov.cn:8443/");
+
+        HtmlPublicNetwork.ValidateAddress(portal, budget);
+        Assert.Throws<HttpRequestException>(() => HtmlPublicNetwork.ValidateAddress(
+            new Uri("https://example.com:9443/"), budget));
+        Assert.Throws<HttpRequestException>(() => HtmlPublicNetwork.ValidateAddress(
+            new Uri("http://example.com:8443/"), budget));
+    }
+
+    [Fact]
     public void RedirectPolicyChecksTheNewOriginAndAddress()
     {
         var start = new Uri("https://www.example.com/old#part");

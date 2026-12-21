@@ -194,7 +194,7 @@ public sealed class HtmlBrowserTests
         Assert.Equal("image", failure.Kind);
         Assert.Equal(HtmlResourceFailureCategory.Network, failure.Category);
         Assert.DoesNotContain("isolated renderer", failure.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("default port", failure.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("port", failure.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(0, requests);
     }
 
