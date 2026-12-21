@@ -6,11 +6,12 @@ internal static class SiteCatalog
 {
     // Common mainland-China sites, spanning search, portal, e-commerce, social, video, tech,
     // government, map and travel — the mix a desktop browser must actually survive.
-    public static readonly Site Default = new("awaui", "AwAUI", "C# UI界面", "https://awaui.com/");
+    public static readonly Site Default = new("awaarc", "AwA.Arc", "AwA.Arc展示", "https://awaui.com/arc");
     public static Site[] AllSites => [.. Sites, Default];
 
     public static readonly Site[] Sites =
     [
+        new("awaui", "AwAUI", "C# UI界面", "https://awaui.com/"),
         new("arc", "UiArc", "UI组件", "https://uiarc.dev/"),
         new("ebtool", "易白", "测试", "https://ebtool.com/zh-CN/html5-test/"),
         new("h5test", "html5test", "测试", "https://html5test.com/"),
