@@ -29,7 +29,7 @@ dotnet run --project samples/ShoneScript.Cli < script.js
 
 ## ShoneJs 与 Jaunt.X 语言
 ShoneJs 是最早开发的面向AI和数据的动态可计算语言，也是面向声明式文档节点的JavaScript/JSON/JSON5超集扩展。ShoneJs 保持为 JavaScript、JSON 和 JSON5 的严格超集：这些格式的输入都可以直接解析运行；ShoneJS 的扩展语法不保证能被它们反向解析。JavaScript 的对象字段使用 `:`，对象简写和解构默认值遵循 JavaScript 规则，语句分号遵循 JavaScript 的自动插入规则。
-随着功能的增加，发现 ShoneJs 的解析运行性能，远远落后于支持 AOT 的 Jaunt 引擎。为此在 Jaunt 项目分支的基础上，扩展了 ShoneJs 已验证内容，形成了 Jaunt.X (详见独立项目 https://github.com/shonescript/Jaunt.X)。
+随着功能的增加，发现 ShoneJs 的解析运行性能，远远落后于支持 AOT 的 Jaunt 引擎。为此在 Jaunt 项目分支的基础上，扩展了 ShoneJs 已验证内容，形成了 Jaunt.X (详见独立项目 https://github.com/shonescript/Jaunt.X)。在本项目中使用 git submodule 进行集成。
 ShoneJs 与 Jaunt.X 都符合javascript标准，扩展范围也保持一致，最大差异在内部实现方式和性能。今后维护的重点将转向 Jaunt.X 。
 
 ### JSON 对象与数组
