@@ -477,6 +477,7 @@ public sealed partial class HtmlLayout
         private bool _maxContentProbe, _minContentProbe, _flexHeightProbe;
         private readonly Dictionary<(IElement Element, double? Width, double Reference, double? Height), double> _flexHeights = new();
         private int _intrinsicDepth;
+        private int _flexHeightDepth, _flexLayoutDepth;
         private IElement? _viewportOverflowSource;
 
         internal HtmlLayoutResult Build(IDocument document, double width, double viewportHeight)
@@ -1207,7 +1208,20 @@ public sealed partial class HtmlLayout
             return free < 0 && !vertical ? (0, free) : (free / 2, free / 2);
         }
 
+        private int _replacementDepth;
+
         private Replacement? GetReplacement(IElement element, in HtmlStyle style, double width = 0, double? height = null)
+        {
+            // Intrinsic-size probes can re-enter layout through nested grid/flex
+            // measurements. A malformed or adversarial document must not be able to
+            // turn that bounded probe into a process-wide StackOverflowException.
+            if (_replacementDepth >= 96) return null;
+            _replacementDepth++;
+            try { return GetReplacementCore(element, style, width, height); }
+            finally { _replacementDepth--; }
+        }
+
+        private Replacement? GetReplacementCore(IElement element, in HtmlStyle style, double width = 0, double? height = null)
         {
             if (element.LocalName == "svg")
             {
@@ -1501,6 +1515,16 @@ public sealed partial class HtmlLayout
 
         private void LayoutFlex(IElement element, in HtmlStyle style, Flow content)
         {
+            // RenderItem performs a second layout pass for automatic column
+            // heights. Bound both the probe and the actual nested flex descent.
+            if (_flexLayoutDepth >= 8) return;
+            _flexLayoutDepth++;
+            try { LayoutFlexCore(element, style, content); }
+            finally { _flexLayoutDepth--; }
+        }
+
+        private void LayoutFlexCore(IElement element, in HtmlStyle style, Flow content)
+        {
             var children = Children(element, style, content);
             if (children.Count == 0) return;
             var column = style.FlexColumn;
@@ -1631,17 +1655,36 @@ public sealed partial class HtmlLayout
 
         private double FlexHeight(LayoutChild child, Flow content, double? width)
         {
+            // A column flex item's automatic main size is measured by rendering a
+            // probe. Stop nested probes before an unusually deep/recursive document
+            // can consume the CLR stack; normal layout continues with a conservative
+            // intrinsic fallback at this boundary.
+            if (_specialDepth >= 96 || _flexHeightDepth >= 48)
+                return FallbackFlexHeight(child, content);
             var key = (child.Element, width, content.Width, content.ExplicitHeight);
             if (child.Text is null && _flexHeights.TryGetValue(key, out var height)) return height;
             var saved = (_probing, _flexHeightProbe);
             (_probing, _flexHeightProbe) = (true, true);
+            _flexHeightDepth++;
             try
             {
                 height = RenderItem(child, content, width, null).Height;
                 if (child.Text is null && _flexHeights.Count < 4096) _flexHeights[key] = height;
                 return height;
             }
-            finally { (_probing, _flexHeightProbe) = saved; }
+            finally
+            {
+                _flexHeightDepth--;
+                (_probing, _flexHeightProbe) = saved;
+            }
+        }
+
+        private double FallbackFlexHeight(LayoutChild child, Flow content)
+        {
+            var inset = Insets(child.Style, content.Width, vertical: true);
+            if (GetReplacement(child.Element, child.Style) is { Intrinsic: { Height: > 0 } intrinsic })
+                return inset + intrinsic.Height;
+            return inset + ControlLineHeight(child.Style);
         }
 
         private void FlexSizes(List<LayoutChild> line, double remaining, bool column, Flow content)

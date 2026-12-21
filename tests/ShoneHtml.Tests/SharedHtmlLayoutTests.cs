@@ -10,6 +10,21 @@ namespace ShoneHtml.Tests;
 public sealed class SharedHtmlLayoutTests
 {
     [Fact]
+    public void DeepColumnFlexIntrinsicProbesStopBeforeTheCallStackIsExhausted()
+    {
+        var html = new System.Text.StringBuilder("<style>body{margin:0}.probe{display:flex;flex-direction:column}</style>");
+        for (var i = 0; i < 320; i++) html.Append("<div class='probe'>");
+        html.Append("<input type=text>");
+        for (var i = 0; i < 320; i++) html.Append("</div>");
+
+        using var page = HtmlPage.Parse(html.ToString());
+        var result = new Layout.HtmlLayout().Get(page.Document, page.Version, 320, Measure, viewportHeight: 480);
+
+        Assert.NotNull(result);
+        Assert.True(result.Height >= 0);
+    }
+
+    [Fact]
     public void SharedLayoutWrapsTextAndCachesByVersionAndViewport()
     {
         using var page = HtmlPage.Parse("<style>body{margin:0}</style><div id='copy'>中文与 English wrapping</div>");
