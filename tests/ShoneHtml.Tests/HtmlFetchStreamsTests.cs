@@ -67,18 +67,24 @@ public sealed class HtmlFetchStreamsTests
             : BrowserHttpFixture.Response.Text("""
                 <title>waiting</title><script type="module">
                   const fetched = await fetch('/bytes');
-                  const fetchedBytes = new Uint8Array(await fetched.arrayBuffer());
+                  const fetchedBuffer = await fetched.arrayBuffer();
+                  const fetchedBytes = new Uint8Array(fetchedBuffer);
                   const made = new Response(new Uint8Array([65, 255, 66]));
                   const clone = made.clone();
                   const text = await clone.text();
-                  const madeBytes = new Uint8Array(await made.arrayBuffer());
+                  const madeBuffer = await made.arrayBuffer();
+                  const madeBytes = new Uint8Array(madeBuffer);
                   let reused = false;
                   try { await made.text(); } catch (error) { reused = error.name === 'TypeError'; }
                   const value = await new Response('{"count":7}', {headers:{'content-type':'application/json'}}).json();
+                  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('abc'));
+                  const digestHex = [...new Uint8Array(digest)].map(value => value.toString(16).padStart(2, '0')).join('');
                   const absent = new Response(null);
                   const empty = new Response(new Uint8Array(0));
                   const noContent = new Response(null, {status:204});
-                  const valid = fetchedBytes.length === 3 && fetchedBytes[0] === 65 && fetchedBytes[1] === 255 && fetchedBytes[2] === 66 &&
+                  const valid = fetchedBuffer instanceof ArrayBuffer && madeBuffer instanceof ArrayBuffer &&
+                    digest instanceof ArrayBuffer && digest.byteLength === 32 && digestHex === 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad' &&
+                    fetchedBytes.length === 3 && fetchedBytes[0] === 65 && fetchedBytes[1] === 255 && fetchedBytes[2] === 66 &&
                     madeBytes.length === 3 && madeBytes[0] === 65 && madeBytes[1] === 255 && madeBytes[2] === 66 &&
                     text === 'A�B' && reused && value.count === 7 && absent.body === null && empty.body !== null && noContent.body === null;
                   document.title = valid ? 'passed' : 'failed';

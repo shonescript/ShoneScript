@@ -105,6 +105,11 @@ public static class TextCodecBuiltins
                     "utf-8" or "utf8" or "unicode-1-1-utf-8" or "unicode11utf8" or "unicode20utf8" or "x-unicode20utf8" => new UTF8Encoding(false, fatal),
                     "utf-16" or "utf-16le" or "unicode" or "ucs-2" => new UnicodeEncoding(false, false, fatal),
                     "utf-16be" or "unicodefffe" => new UnicodeEncoding(true, false, fatal),
+                    // WHATWG Encoding aliases ASCII and ISO-8859-1 labels to Windows-1252.
+                    "ascii" or "us-ascii" or "iso-8859-1" or "latin1" or "latin-1" =>
+                        CodePagesEncodingProvider.Instance.GetEncoding(1252,
+                            EncoderFallback.ExceptionFallback,
+                            fatal ? DecoderFallback.ExceptionFallback : DecoderFallback.ReplacementFallback)!,
                     _ => throw JsException.RangeError($"The encoding label '{label}' is not supported")
                 };
                 var instance = new DecoderObject(prototype, encoding, ignoreBom);

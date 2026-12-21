@@ -20,6 +20,9 @@ public sealed class TextCodecBuiltinTests
     [InlineData("new TextDecoder('utf-16le').decode(new Uint8Array([65,0,96,79]))", "A你")]
     [InlineData("new TextDecoder('utf-16be').decode(new DataView(new Uint8Array([1,0,65]).buffer,1))", "A")]
     [InlineData("let d=new TextDecoder('utf-16'); d.encoding+':'+d.decode(new Uint8Array([65]),{stream:true})+d.decode(new Uint8Array([0]))", "utf-16le:A")]
+    [InlineData("let d=new TextDecoder('ascii'); d.encoding+':'+d.decode(new Uint8Array([65,128]))", "windows-1252:A€")]
+    [InlineData("new TextDecoder('us-ascii').decode(new Uint8Array([128]))", "€")]
+    [InlineData("new TextDecoder('iso-8859-1').decode(new Uint8Array([128]))", "€")]
     public void SupportsEncodingAndDecoding(string script, string expected) =>
         Assert.Equal(expected, new JsEngine().Evaluate(script).ToJsString());
 

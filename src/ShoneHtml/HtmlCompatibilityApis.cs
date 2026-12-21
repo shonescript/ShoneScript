@@ -213,6 +213,22 @@ internal sealed partial class HtmlScriptHost
         navigator?.DefineOwnProperty("storage", PropertyDescriptor.Data(JsValue.From(storage), configurable: true));
 
         var crypto = NewObject();
+        var subtle = NewObject();
+        Method(subtle, "digest", 2, (_, args) =>
+        {
+            var promise = _engine.CreatePromise(out var resolve, out var reject);
+            try
+            {
+                var algorithm = Arg(args, 0).Data is JsObject descriptor ? descriptor.Get("name").ToJsString() : Arg(args, 0).ToJsString();
+                if (!algorithm.Equals("SHA-256", StringComparison.OrdinalIgnoreCase))
+                    throw new JsException(Error("NotSupportedError", $"The digest algorithm '{algorithm}' is not supported"));
+                var bytes = ReadChunkBytes(Arg(args, 1));
+                resolve(CreateArrayBuffer(SHA256.HashData(bytes)));
+            }
+            catch (JsException error) { reject(error.Value); }
+            return promise;
+        });
+        crypto.DefineOwnProperty("subtle", PropertyDescriptor.Data(JsValue.From(subtle), writable: false, configurable: false));
         Method(crypto, "randomUUID", 0, (_, _) => JsValue.From(Guid.NewGuid().ToString("D")));
         Method(crypto, "getRandomValues", 1, (_, args) =>
         {
