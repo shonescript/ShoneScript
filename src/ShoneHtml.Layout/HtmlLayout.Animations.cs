@@ -16,8 +16,10 @@ internal sealed class HtmlElementMotion
     private readonly double _opacity, _blur;
     private readonly Inset? _clip;
     private readonly Rect _box;
+    private readonly EllipseMotion? _path;
+    private readonly double _distance;
 
-    internal HtmlElementMotion(in HtmlStyle style, HtmlAnimationTimeline.Slot[] clocks, Rect box, double rootFont)
+    internal HtmlElementMotion(in HtmlStyle style, HtmlAnimationTimeline.Slot[] clocks, Rect box, double rootFont, Rect pathReference = default)
     {
         _box = box;
         var (width, height) = (box.Width, box.Height);
@@ -31,6 +33,11 @@ internal sealed class HtmlElementMotion
         _opacity = style.LocalOpacity;
         _blur = ResolveBlur(style.Blur);
         _clip = ResolveInset(style.Clip);
+        if (style.OffsetPath is { } ellipse)
+        {
+            _path = new(ellipse, pathReference, CssTransform.ResolveOrigin(style.TransformOrigin, width, height, font, rootFont), font, rootFont);
+            _distance = ResolveDistance(style.OffsetDistance);
+        }
         _tracks = new Track[clocks.Length];
         for (var i = 0; i < _tracks.Length; i++)
         {
@@ -38,9 +45,11 @@ internal sealed class HtmlElementMotion
             _tracks[i] = new(spec, clocks[i], spec.Transform is { } transform
                     ? new CssTransform.Animation(transform, spec.Timing, underlying, style.TransformOrigin, width, height, font, rootFont) : null,
                 Complete(spec.Opacity, _opacity, static value => value),
-                Complete(spec.Blur, _blur, ResolveBlur), Complete(spec.Clip, _clip, ResolveInset));
+                Complete(spec.Blur, _blur, ResolveBlur), Complete(spec.Clip, _clip, ResolveInset),
+                _path is null ? null : Complete(spec.OffsetDistance, _distance, ResolveDistance));
         }
 
+        double ResolveDistance(CssLength length) => length.Resolve(_path!.Length, font, rootFont);
         double ResolveBlur(CssLength length) => length.Resolve(0, font, rootFont);
         Inset? ResolveInset(CssInset? length) => length is { } inset ? new Inset(
             new(inset.Insets.Top.Resolve(height, font, rootFont), inset.Insets.Right.Resolve(width, font, rootFont),
@@ -50,7 +59,7 @@ internal sealed class HtmlElementMotion
             lengths.Right.Resolve(reference, font, rootFont), lengths.Bottom.Resolve(reference, font, rootFont), lengths.Left.Resolve(reference, font, rootFont));
     }
 
-    internal static bool Moves(in HtmlStyle style) => style.Animation is not null ||
+    internal static bool Moves(in HtmlStyle style) => style.Animation is not null || style.OffsetPath is not null ||
         style.Animations is { } animations && Array.Exists(animations, static a => a.Transform is not null);
 
     internal static bool Effects(in HtmlStyle style) => style.LocalOpacity < 1 || style.Blur != default || style.Clip is not null ||
@@ -63,14 +72,16 @@ internal sealed class HtmlElementMotion
     internal Sampled Sample(double seconds)
     {
         var (transform, opacity, blur, clip, needsFrame) = (_transform, _opacity, _blur, _clip, false);
+        var distance = _distance;
         foreach (var track in _tracks)
         {
-            if (track is { Transform: null, Opacity: null, Blur: null, Clip: null }) continue;
+            if (track is { Transform: null, Opacity: null, Blur: null, Clip: null, Distance: null }) continue;
             if (!TryProgress(track.Spec, track.Clock, seconds, ref needsFrame, out var progress, out var before)) continue;
             if (track.Transform is { } motion) transform = motion.SampleProgress(progress, before);
             if (track.Opacity is { } alpha) opacity = Interpolate(alpha, progress, before, track.Spec.Timing, Mix);
             if (track.Blur is { } filter) blur = Interpolate(filter, progress, before, track.Spec.Timing, Mix);
             if (track.Clip is { } inset) clip = Interpolate(inset, progress, before, track.Spec.Timing, MixInset);
+            if (track.Distance is { } along) distance = Interpolate(along, progress, before, track.Spec.Timing, Mix);
         }
         if (_entry is { } entry && entry.Active(seconds))
         {
@@ -86,6 +97,7 @@ internal sealed class HtmlElementMotion
                 needsFrame = true;
             }
         }
+        if (_path is not null) transform = _path.Sample(distance) * transform;
         return new(transform.IsFinite ? transform : _transform, Math.Clamp(opacity, 0, 1),
             Math.Clamp(blur, 0, 48), clip?.ToClip(_box), needsFrame);
     }
@@ -162,8 +174,56 @@ internal sealed class HtmlElementMotion
         new(Mix(a.Top, b.Top, p), Mix(a.Right, b.Right, p), Mix(a.Bottom, b.Bottom, p), Mix(a.Left, b.Left, p));
 
     private readonly record struct Track(CssKeyframeAnimation Spec, HtmlAnimationTimeline.Slot Clock, CssTransform.Animation? Transform,
-        CssAnimationFrame<double>[]? Opacity, CssAnimationFrame<double>[]? Blur, CssAnimationFrame<Inset?>[]? Clip);
+        CssAnimationFrame<double>[]? Opacity, CssAnimationFrame<double>[]? Blur, CssAnimationFrame<Inset?>[]? Clip,
+        CssAnimationFrame<double>[]? Distance);
     internal readonly record struct Sampled(CssTransform Transform, double Opacity, double Blur, HtmlInsetClip? Clip, bool NeedsFrame);
+
+    // offset-distance measures arc length, not angle. Tabulate one quadrant once
+    // per layout; reflect it to traverse the closed path clockwise from the right.
+    private sealed class EllipseMotion
+    {
+        private const int Steps = 128;
+        private const double Step = Math.PI / (2 * Steps);
+        private readonly double[] _arc = new double[Steps + 1];
+        private readonly double _rx, _ry, _cx, _cy, _ax, _ay;
+        internal double Length => 4 * _arc[^1];
+
+        internal EllipseMotion(CssEllipse ellipse, Rect reference, (double X, double Y) anchor, double font, double rootFont)
+        {
+            (_ax, _ay) = anchor;
+            var center = CssTransform.ResolveOrigin(ellipse.Center, reference.Width, reference.Height, font, rootFont);
+            (_cx, _cy) = (reference.X + center.X, reference.Y + center.Y);
+            _rx = Math.Max(0, ellipse.RadiusX.Resolve(reference.Width, font, rootFont));
+            _ry = Math.Max(0, ellipse.RadiusY.Resolve(reference.Height, font, rootFont));
+            for (var i = 1; i <= Steps; i++)
+            {
+                var (sin, cos) = Math.SinCos((i - .5) * Step);
+                _arc[i] = _arc[i - 1] + Step * double.Hypot(_rx * sin, _ry * cos);
+            }
+        }
+
+        internal CssTransform Sample(double distance)
+        {
+            if (Length <= 0 || !double.IsFinite(distance)) return new(1, 0, 0, 1, _cx - _ax, _cy - _ay);
+            var d = distance % Length;
+            if (d < 0) d += Length;
+            var quarter = _arc[^1];
+            var quadrant = Math.Min(3, (int)(d / quarter));
+            d -= quadrant * quarter;
+            if ((quadrant & 1) != 0) d = quarter - d;
+            var index = Array.BinarySearch(_arc, d);
+            if (index < 0) index = ~index;
+            index = Math.Clamp(index, 1, Steps);
+            var fraction = (d - _arc[index - 1]) / (_arc[index] - _arc[index - 1]);
+            var (sin, cos) = Math.SinCos((index - 1 + fraction) * Step);
+            if (quadrant is 1 or 2) cos = -cos;
+            if (quadrant >= 2) sin = -sin;
+            // Default offset-rotate:auto follows the tangent. The default anchor
+            // is the transform origin of the moving box, not its top-left corner.
+            var (s, c) = Math.SinCos(Math.Atan2(_ry * cos, -_rx * sin));
+            return new(c, s, -s, c, _cx + _rx * cos - c * _ax + s * _ay, _cy + _ry * sin - s * _ax - c * _ay);
+        }
+    }
 
     private readonly record struct Inset(CssSides<double> Insets, CssSides<double> RadiusX, CssSides<double> RadiusY)
     {

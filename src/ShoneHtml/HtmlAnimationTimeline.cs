@@ -62,6 +62,14 @@ public sealed partial class HtmlPage
                 if (style.Display == HtmlDisplay.None) continue;
                 if (item.Element == Document.DocumentElement) rootFont = style.Text.FontSize;
                 if (style.Display != HtmlDisplay.Contents && style.Animations is { } specs) timeline.Bind(item.Element, specs);
+                if (style.HasBefore) BindGenerated("before");
+                if (style.HasAfter) BindGenerated("after");
+                void BindGenerated(string pseudo)
+                {
+                    var generated = styles.Compute(item.Element, style, rootFont, pseudo: pseudo);
+                    if (generated.Display != HtmlDisplay.None && generated.GeneratedContent is not null && generated.Animations is { } animations)
+                        timeline.Bind(item.Element, animations, pseudo);
+                }
                 for (var child = item.Element.LastElementChild; child is not null; child = child.PreviousElementSibling)
                     stack.Push((child, style));
             }
@@ -79,8 +87,9 @@ public sealed partial class HtmlPage
 // Shared by the layout document and script observation. Repeated names have distinct clocks.
 internal sealed class HtmlAnimationTimeline
 {
-    private Dictionary<IElement, Slot[]> _previous = new(ReferenceEqualityComparer.Instance);
-    private Dictionary<IElement, Slot[]> _current = new(ReferenceEqualityComparer.Instance);
+    // A generated box shares its DOM owner, not its animation list or clocks.
+    private Dictionary<(IElement Element, string? Pseudo), Slot[]> _previous = new();
+    private Dictionary<(IElement Element, string? Pseudo), Slot[]> _current = new();
     private double _changeTime;
     internal double LastSample { get; private set; }
     internal IEnumerable<Slot> Slots => _previous.Values.SelectMany(static slots => slots);
@@ -94,11 +103,12 @@ internal sealed class HtmlAnimationTimeline
         _current.Clear();
     }
 
-    internal Slot[] Bind(IElement element, CssKeyframeAnimation[] specs)
+    internal Slot[] Bind(IElement element, CssKeyframeAnimation[] specs, string? pseudo = null)
     {
-        if (_current.TryGetValue(element, out var bound)) return bound;
+        var key = (element, pseudo);
+        if (_current.TryGetValue(key, out var bound)) return bound;
         var next = new Slot[specs.Length];
-        if (_previous.TryGetValue(element, out var old))
+        if (_previous.TryGetValue(key, out var old))
         {
             // CSS matches names from the end of both lists, preserving time through reorders.
             var byName = new Dictionary<string, Stack<Slot>>(StringComparer.Ordinal);
@@ -118,7 +128,7 @@ internal sealed class HtmlAnimationTimeline
         {
             for (var i = 0; i < specs.Length; i++) next[i] = new(element, specs[i], _changeTime);
         }
-        return _current[element] = next;
+        return _current[key] = next;
     }
 
     internal sealed class Slot(IElement element, CssKeyframeAnimation initial, double start)

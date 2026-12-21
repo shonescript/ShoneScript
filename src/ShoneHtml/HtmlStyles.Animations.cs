@@ -13,14 +13,15 @@ internal sealed record CssAnimation(double Duration, double Iterations, string T
 internal enum CssAnimationDirection { Normal, Reverse, Alternate, AlternateReverse }
 internal enum CssAnimationFill { None, Forwards, Backwards, Both }
 [Flags]
-internal enum CssAnimationProperty { None = 0, Transform = 1, Opacity = 2, Blur = 4, Clip = 8, Translate = 16, Rotate = 32, Scale = 64 }
+internal enum CssAnimationProperty { None = 0, Transform = 1, Opacity = 2, Blur = 4, Clip = 8, Translate = 16, Rotate = 32, Scale = 64, OffsetDistance = 128 }
 
+internal sealed record CssEllipse(CssLength RadiusX, CssLength RadiusY, string? Center);
 internal readonly record struct CssInset(CssEdges Insets, CssEdges RadiusX, CssEdges RadiusY);
 internal readonly record struct CssAnimationFrame<T>(double At, T Value, CssAnimationTiming? Timing);
 internal sealed record CssKeyframeAnimation(string Name, int Index, double Duration, double Delay, double Iterations,
     CssAnimationDirection Direction, CssAnimationFill Fill, bool Paused, CssAnimationTiming Timing,
     CssAnimationFrame<string>[]? Transform, CssAnimationFrame<double>[]? Opacity,
-    CssAnimationFrame<CssLength>[]? Blur, CssAnimationFrame<CssInset?>[]? Clip);
+    CssAnimationFrame<CssLength>[]? Blur, CssAnimationFrame<CssInset?>[]? Clip, CssAnimationFrame<CssLength>[]? OffsetDistance);
 
 internal readonly record struct CssAnimationTiming
 {
@@ -159,7 +160,7 @@ internal sealed partial class HtmlStyles
     private readonly Dictionary<string, List<(string[] Media, KeyframeRule[] Frames)>> _keyframes = new(StringComparer.Ordinal);
     private readonly record struct KeyframeRule(double At, Declaration[] Declarations);
     private sealed record KeyframeTracks(CssAnimationFrame<string>[]? Transform, CssAnimationFrame<double>[]? Opacity,
-        CssAnimationFrame<CssLength>[]? Blur, CssAnimationFrame<CssInset?>[]? Clip);
+        CssAnimationFrame<CssLength>[]? Blur, CssAnimationFrame<CssInset?>[]? Clip, CssAnimationFrame<CssLength>[]? OffsetDistance);
 
     private void ReadKeyframes(string name, ReadOnlySpan<char> css, string[] media)
     {
@@ -174,7 +175,7 @@ internal sealed partial class HtmlStyles
             var end = EndBlock(css);
             if (end < 0) break;
             var declarations = ReadDeclarations(css[..end]).Where(d => !d.Important && d.Name is
-                "transform" or "translate" or "rotate" or "scale" or "opacity" or "filter" or "clip-path" or "animation-timing-function").ToArray();
+                "transform" or "translate" or "rotate" or "scale" or "opacity" or "filter" or "clip-path" or "offset-distance" or "animation-timing-function").ToArray();
             css = css[(end + 1)..];
             if (declarations.Length == 0) continue;
             foreach (var range in selectors.Split(','))
@@ -213,7 +214,7 @@ internal sealed partial class HtmlStyles
             // Keep the clock attached even when every track is currently suppressed.
             (animations ??= []).Add(new(name, index, At(lists.Durations, 0d), At(lists.Delays, 0d), At(lists.Iterations, 1d),
                 At(lists.Directions, CssAnimationDirection.Normal), At(lists.Fills, CssAnimationFill.None), At(lists.Paused, false),
-                At(lists.Timings, CssAnimationTiming.Ease), tracks.Transform, tracks.Opacity, tracks.Blur, tracks.Clip));
+                At(lists.Timings, CssAnimationTiming.Ease), tracks.Transform, tracks.Opacity, tracks.Blur, tracks.Clip, tracks.OffsetDistance));
         }
         return animations?.ToArray();
 
@@ -229,12 +230,13 @@ internal sealed partial class HtmlStyles
         List<CssAnimationFrame<double>>? opacities = null;
         List<CssAnimationFrame<CssLength>>? blurs = null;
         List<CssAnimationFrame<CssInset?>>? clips = null;
+        List<CssAnimationFrame<CssLength>>? distances = null;
         for (var i = 0; i < frames.Length;)
         {
             var at = frames[i].At;
             string? transform = null, translate = null, rotate = null, scale = null;
             double? opacity = null;
-            CssLength? blur = null;
+            CssLength? blur = null, distance = null;
             CssInset? clip = null;
             var hasClip = false;
             CssAnimationTiming? timing = null;
@@ -259,6 +261,8 @@ internal sealed partial class HtmlStyles
                             opacity = alpha; break;
                         case CssAnimationProperty.Blur when TryAnimationBlur(value, out var radius):
                             blur = radius; break;
+                        case CssAnimationProperty.OffsetDistance when TryLength(value, true, out var length):
+                            distance = length; break;
                         case CssAnimationProperty.Clip when TryAnimationClip(value, out var inset):
                             (clip, hasClip) = (inset, true); break;
                         case CssAnimationProperty.None when CssAnimationTiming.TryParse(value, out var easing):
@@ -272,8 +276,9 @@ internal sealed partial class HtmlStyles
             if (opacity is { } alphaValue) (opacities ??= []).Add(new(at, alphaValue, timing));
             if (blur is { } blurValue) (blurs ??= []).Add(new(at, blurValue, timing));
             if (hasClip) (clips ??= []).Add(new(at, clip, timing));
+            if (distance is { } dValue) (distances ??= []).Add(new(at, dValue, timing));
         }
-        return new(transforms?.ToArray(), opacities?.ToArray(), blurs?.ToArray(), clips?.ToArray());
+        return new(transforms?.ToArray(), opacities?.ToArray(), blurs?.ToArray(), clips?.ToArray(), distances?.ToArray());
     }
 
     private static CssAnimationProperty AnimationProperty(string property) => property switch
@@ -285,6 +290,7 @@ internal sealed partial class HtmlStyles
         "opacity" => CssAnimationProperty.Opacity,
         "filter" => CssAnimationProperty.Blur,
         "clip-path" => CssAnimationProperty.Clip,
+        "offset-distance" => CssAnimationProperty.OffsetDistance,
         _ => CssAnimationProperty.None
     };
 
@@ -302,6 +308,24 @@ internal sealed partial class HtmlStyles
         if (value.Equals("none", StringComparison.OrdinalIgnoreCase)) return true;
         return TryAnimationFunction(value, "blur", out var args) &&
             (args.IsEmpty || TryLength(args, false, out blur) && blur.Unit is not (CssUnit.Percent or CssUnit.MinPercentPixels));
+    }
+
+    private static bool TryOffsetPath(string value, out CssEllipse? path)
+    {
+        path = null;
+        if (value == "none") return true;
+        if (!TryAnimationFunction(value, "ellipse", out var args)) return false;
+        var tokens = CssTokens(args.ToString());
+        if (tokens.Count < 2 || !TryLength(tokens[0], false, out var x) || !TryLength(tokens[1], false, out var y)) return false;
+        string? center = null;
+        if (tokens.Count > 2)
+        {
+            if (tokens.Count is not (4 or 5) || tokens[2] != "at") return false;
+            center = string.Join(' ', tokens.Skip(3));
+            if (!CssTransform.IsValidOrigin(center)) return false;
+        }
+        path = new(x, y, center);
+        return true;
     }
 
     private static bool TryAnimationClip(string value, out CssInset? clip)

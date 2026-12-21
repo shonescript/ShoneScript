@@ -16,6 +16,8 @@ public readonly record struct HtmlDrawItem(Rect Bounds, IElement Element, Color?
     double Opacity = 1, double BorderRadius = 0)
 {
     internal int RootStackLevel { get; init; }
+    internal bool IsEllipse { get; init; }
+    internal string? Pseudo { get; init; }
     internal HtmlSticky? Sticky { get; init; }
     internal PaintGeometry? Geometry { get; init; }
     internal HtmlPaintGroup? EffectGroup { get; init; }
@@ -559,7 +561,15 @@ public sealed partial class HtmlLayout
         private void AddGenerated(in Frame frame, string pseudo)
         {
             var generated = styles.Compute(frame.Element, frame.Style, _rootFont, pseudo: pseudo);
-            if (generated.Display == HtmlDisplay.None || generated.GeneratedContent is not { Length: > 0 } value) return;
+            if (generated.Display == HtmlDisplay.None || generated.GeneratedContent is not { } value) return;
+            // An empty string still generates a box. Keep its owner for hit testing,
+            // but never walk the owner's children again or replace its used size.
+            if (generated.Position is HtmlPosition.Absolute or HtmlPosition.Fixed)
+            {
+                QueuePositioned(frame.Element, generated, frame.Content);
+                return;
+            }
+            if (value.Length == 0) return;
             if (generated.Display == HtmlDisplay.Block) frame.Content.FlushLine();
             frame.Content.AddText(value, frame.Element, generated);
             if (generated.Display == HtmlDisplay.Block) frame.Content.FlushLine();
@@ -706,7 +716,7 @@ public sealed partial class HtmlLayout
             if (isRoot)
                 _rootFont = style.Text.FontSize;
             if (style.Display == HtmlDisplay.None) return false;
-            if (!_probing && style.Display != HtmlDisplay.Contents && style.Animations is { } specs) timeline.Bind(element, specs);
+            if (!_probing && style.Display != HtmlDisplay.Contents && style.Animations is { } specs) timeline.Bind(element, specs, style.Pseudo);
             if (style.Position is HtmlPosition.Absolute or HtmlPosition.Fixed && rootStyle is null)
             {
                 QueuePositioned(element, style, flow);
@@ -724,7 +734,7 @@ public sealed partial class HtmlLayout
             }
 
             var closed = IsClosedDisclosure(element);
-            var first = closed ? HtmlPage.FirstSummary(element) : HtmlShadowDom.FirstChild(element);
+            var first = style.Pseudo is not null ? null : closed ? HtmlPage.FirstSummary(element) : HtmlShadowDom.FirstChild(element);
             var font = style.Text.FontSize;
             var margin = Resolve(style.Margin, flow.Width, font);
             var padding = Resolve(style.Padding, flow.Width, font);
@@ -735,7 +745,7 @@ public sealed partial class HtmlLayout
             var insets = new Edges(padding.Top + (legend ? 0 : borders.Top), padding.Right + borders.Right, padding.Bottom + borders.Bottom, padding.Left + borders.Left);
             var floating = rootStyle is null && !isRoot && style.Float != HtmlFloat.None;
             if (floating && style.Display is HtmlDisplay.Inline or HtmlDisplay.InlineBlock) style.Display = HtmlDisplay.Block;
-            var replacement = GetReplacement(element, style, flow.Width, flow.ExplicitHeight);
+            var replacement = style.Pseudo is null ? GetReplacement(element, style, flow.Width, flow.ExplicitHeight) : null;
             if (style.Display == HtmlDisplay.Inline && replacement is null && style.Position == HtmlPosition.Static)
             {
                 SpanBox? span = null;
@@ -864,6 +874,12 @@ public sealed partial class HtmlLayout
             if (style.Display == HtmlDisplay.ListItem) content.PlaceMarker(element);
             frame = new(element, first, style, flow, content, item, new(x, y, outerWidth, 0), margin, insets, null,
                 isolated, isAtomic, border, forceWidth is null && preferred is null, OnlyChild: closed, Floating: floating);
+            if (style.Pseudo is not null)
+            {
+                if (style.GeneratedContent is { Length: > 0 } text) content.AddText(text, element, style);
+                Leave(frame);
+                return false;
+            }
             if (replacement is { } substitute)
             {
                 // Hidden replaced elements participate in layout but have no paint or hit target.
@@ -957,7 +973,7 @@ public sealed partial class HtmlLayout
                 var resolved = radius.Resolve(Math.Min(width, outerHeight), font, _rootFont);
                 content.Plane.Items[frame.Item] = box with { Item = box.Item with { BorderRadius = Math.Max(0, resolved) } };
             }
-            if (!_probing) _used.SetBox(frame.Element, width, outerHeight, flow.Width, flow.ExplicitHeight, frame.Margin.Left, frame.Margin.Right,
+            if (!_probing && style.Pseudo is null) _used.SetBox(frame.Element, width, outerHeight, flow.Width, flow.ExplicitHeight, frame.Margin.Left, frame.Margin.Right,
                 content.MaxUsedWidth + Resolve(style.Padding, flow.Width, font).Horizontal);
             if (frame.Isolated)
             {
@@ -966,8 +982,10 @@ public sealed partial class HtmlLayout
                 plane.Effects = HtmlElementMotion.Effects(style);
                 plane.Positioned = style.Position != HtmlPosition.Static;
                 plane.MayBlur = HtmlElementMotion.Blurs(style);
-                if (plane.Moves || plane.Effects)
-                    plane.Animation = MakeMotion(frame.Element, style, new(frame.Box.X, frame.Box.Y, width, outerHeight));
+                // Out-of-flow motion paths need the final insets and containing border box.
+                if ((plane.Moves || plane.Effects) && (style.OffsetPath is null || style.Position is not (HtmlPosition.Absolute or HtmlPosition.Fixed)))
+                    plane.Animation = MakeMotion(frame.Element, style, new(frame.Box.X, frame.Box.Y, width, outerHeight),
+                        new(-frame.Margin.Left, flow.Top - flow.Y - frame.Margin.Top, flow.Width, flow.ExplicitHeight ?? outerHeight));
             }
             if (frame.Isolated && CssTransform.Compose(style.Translate, style.Rotate, style.Scale, style.Transform) is not null)
                 content.Plane.Transform = CssTransform.Resolve(style.Transform, style.Translate, style.Rotate, style.Scale,
@@ -993,7 +1011,8 @@ public sealed partial class HtmlLayout
             }
             if (!ReferenceEquals(content.Position, flow.Position))
                 PlacePositioned(content.Position, new(frame.Box.X + frame.Border, frame.Box.Y + frame.Border,
-                    Math.Max(0, width - frame.Border * 2), Math.Max(0, outerHeight - frame.Border * 2)));
+                    Math.Max(0, width - frame.Border * 2), Math.Max(0, outerHeight - frame.Border * 2)),
+                    new Rect(frame.Box.X, frame.Box.Y, width, outerHeight));
             var dx = style.Position == HtmlPosition.Relative ? ResolveRelative(style.Left, style.Right, flow.Width, font) : 0;
             var dy = style.Position == HtmlPosition.Relative ? ResolveRelative(style.Top, style.Bottom, flow.ExplicitHeight, font) : 0;
             if (frame.Floating)
@@ -1072,10 +1091,10 @@ public sealed partial class HtmlLayout
         {
             if (_probing) return;
             var target = style.Position == HtmlPosition.Fixed ? flow.Position.Fixed ?? _fixed : flow.Position;
-            (target.Pending ??= []).Add(new(element, style, flow.Plane, flow.X + flow.Cursor, flow.Y));
+            (target.Pending ??= []).Add(new(element, style, flow.Plane, flow.X + flow.Cursor, flow.Y, flow.Plane.Items.Count));
         }
 
-        private void PlacePositioned(PositionContext context, Rect box)
+        private void PlacePositioned(PositionContext context, Rect box, Rect? borderBox = null)
         {
             if (_specialDepth >= 96 || context.Pending is not { } pending) return;
             _specialDepth++;
@@ -1106,6 +1125,9 @@ public sealed partial class HtmlLayout
                             width = insets + Limit(box.Width - x1 - x2 - margin.Horizontal - insets,
                                 style.MinWidth, style.MaxWidth, box.Width, font, style.BorderBox, insets);
                         }
+                        else if (style.Pseudo is not null)
+                            width = Insets(style, box.Width, vertical: false) + (style.GeneratedContent is { Length: > 0 } text
+                                ? MeasureText(text, style.Text).Width : 0);
                         else
                             width = !CanWrap(style.WhiteSpace) && item.Element.FirstElementChild is not null && display == HtmlDisplay.Block
                                 ? ProbeShrinkWidth(item.Element, style with { Display = display }, box.Width, box.Height)
@@ -1122,7 +1144,7 @@ public sealed partial class HtmlLayout
                         var (start, end) = PositionedAutoMargins(style.Margin.Left, style.Margin.Right,
                             box.Width - insetLeft - insetRight - rendered.Width - margin.Horizontal, vertical: false);
                         autoX = start;
-                        _used.SetHorizontalMargins(item.Element, margin.Left + start, margin.Right + end);
+                        if (style.Pseudo is null) _used.SetHorizontalMargins(item.Element, margin.Left + start, margin.Right + end);
                     }
                     if (top is { } insetTop && bottom is { } insetBottom)
                         (autoY, _) = PositionedAutoMargins(style.Margin.Top, style.Margin.Bottom,
@@ -1163,7 +1185,15 @@ public sealed partial class HtmlLayout
                         ? box.Right - r - rendered.Width - margin.Horizontal : staticX) + autoX - paintX;
                     rendered.Plane.Y = (top is { } t ? box.Y + t : bottom is { } b
                         ? box.Bottom - b - rendered.Height - margin.Vertical : staticY) + autoY - paintY;
-                    paintPlane.AddNested(rendered.Plane, stackLevel);
+                    if (style.OffsetPath is not null)
+                    {
+                        var local = rendered.BoxPlane;
+                        var reference = (borderBox ?? box).Offset(-rendered.Plane.X - paintX - local.X, -rendered.Plane.Y - paintY - local.Y);
+                        local.Animation = MakeMotion(item.Element, style, new(0, 0, rendered.Width, rendered.Height), reference);
+                    }
+                    // Preserve document order with relative siblings even though absolute
+                    // boxes are measured after all in-flow children.
+                    paintPlane.AddNested(rendered.Plane, stackLevel, order: paintPlane == item.Source ? item.Order : null);
                 }
             }
             finally { _specialDepth--; }
@@ -1358,6 +1388,7 @@ public sealed partial class HtmlLayout
         private sealed class Rendered(Plane plane, Plane boxPlane, double width, double height)
         {
             internal readonly Plane Plane = plane;
+            internal Plane BoxPlane => boxPlane;
             internal double Width = width;
             internal double Height = height;
 
@@ -1829,8 +1860,8 @@ public sealed partial class HtmlLayout
         private Edges Resolve(CssEdges edges, double width, double font) => new(edges.Top.Resolve(width, font, _rootFont),
             edges.Right.Resolve(width, font, _rootFont), edges.Bottom.Resolve(width, font, _rootFont), edges.Left.Resolve(width, font, _rootFont));
 
-        private HtmlElementMotion MakeMotion(IElement element, in HtmlStyle style, Rect box) =>
-            new(style, !_probing && style.Animations is { } specs ? timeline.Bind(element, specs) : [], box, _rootFont);
+        private HtmlElementMotion MakeMotion(IElement element, in HtmlStyle style, Rect box, Rect pathReference = default) =>
+            new(style, !_probing && style.Animations is { } specs ? timeline.Bind(element, specs, style.Pseudo) : [], box, _rootFont, pathReference);
 
         private HtmlDrawItem.BoxEffects? Effects(in HtmlStyle style)
         {
@@ -1854,6 +1885,8 @@ public sealed partial class HtmlLayout
                 BorderRadius: style.BorderRadius is { Unit: CssUnit.Pixels } radius ? Math.Max(0, radius.Value) : 0)
             {
                 Hidden = !style.Visible,
+                Pseudo = style.Pseudo,
+                IsEllipse = style.BorderRadius is { Unit: CssUnit.Percent, Value: >= 50, PixelOffset: 0, EmOffset: 0, RemOffset: 0 },
                 Effects = Effects(style),
                 Mask = style.MaskImage is { } mask ? new(mask, style.MaskComposite,
                     new(insets.Top, insets.Right, insets.Bottom, insets.Left), _rootFont) : null,
@@ -1915,11 +1948,14 @@ public sealed partial class HtmlLayout
                 ? Items.Take(1).Concat(Items.Skip(1).OrderBy(PaintOrder)).ToArray()
                 : Items.OrderBy(PaintOrder).ToArray();
 
-            private static (int ZIndex, bool Positioned) PaintOrder(PaintEntry entry) => (entry.ZIndex, entry.Nested?.Positioned == true);
+            private int _order;
+            private static (int ZIndex, bool Positioned, int Order) PaintOrder(PaintEntry entry) =>
+                (entry.ZIndex, entry.Nested?.Positioned == true, entry.Nested is { Positioned: true } child ? child._order : 0);
 
-            internal void AddNested(Plane nested, int zIndex = 0, InlinePaint? inline = null)
+            internal void AddNested(Plane nested, int zIndex = 0, InlinePaint? inline = null, int? order = null)
             {
                 nested.Parent = this;
+                nested._order = order is { } index ? index * 2 : Items.Count * 2 + 1;
                 nested.StackLevel = zIndex;
                 // Sticky and relative boxes at z-index:auto share the positioned phase.
                 // Keep tree order within that phase instead of promoting sticky backgrounds.
@@ -1936,7 +1972,7 @@ public sealed partial class HtmlLayout
             internal List<Positioned>? Pending;
         }
 
-        private readonly record struct Positioned(IElement Element, HtmlStyle Style, Plane Source, double StaticX, double StaticY);
+        private readonly record struct Positioned(IElement Element, HtmlStyle Style, Plane Source, double StaticX, double StaticY, int Order);
         private readonly record struct Replacement(Size? Intrinsic, double? AttributeWidth, double? AttributeHeight, string? Alt, bool Control, bool HasRatio = true)
         {
             internal double ControlRowHeight { get; init; }

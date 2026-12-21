@@ -91,6 +91,8 @@ internal record struct HtmlStyle(HtmlTextStyle Text)
     internal CssKeyframeAnimation[]? Animations;
     internal HtmlStyles.AnimationLists? AnimationValues;
     internal CssAnimationProperty ImportantAnimationProperties;
+    internal CssEllipse? OffsetPath;
+    internal CssLength OffsetDistance;
     internal CssLength Blur;
     internal CssInset? Clip;
     internal CssFade? Fade;
@@ -103,7 +105,7 @@ internal record struct HtmlStyle(HtmlTextStyle Text)
     internal CssLength VerticalAlignOffset;
     internal string TextAlign = "start", TextDecorationLine = "none", TextTransform = "none", ListStyleType = "disc";
     internal bool MarkerInside, HasBefore, HasAfter;
-    internal string? GeneratedContent;
+    internal string? GeneratedContent, Pseudo;
     internal CssLength TextIndent, LetterSpacing, WordSpacing;
     internal int ColumnCount;
     internal CssLength? ColumnWidth;
@@ -334,7 +336,8 @@ internal sealed partial class HtmlStyles
         ApplyRules(true, CascadePhase.Color);
         ApplyRules(false, CascadePhase.Other);
         ApplyRules(true, CascadePhase.Other);
-        if (forPaint && pseudo is null) style.Animations = ReadAnimations(style, attached);
+        style.Pseudo = pseudo;
+        if (forPaint) style.Animations = ReadAnimations(style, attached);
         // Only unitless numbers are inherited as multipliers. Relative lengths compute
         // against the final font size here, irrespective of declaration order.
         var font = style.Text.FontSize;
@@ -1184,6 +1187,8 @@ internal sealed partial class HtmlStyles
             "opacity" => TryOpacity(keyword, out _),
             "filter" => TryAnimationBlur(keyword, out _),
             "clip-path" => TryAnimationClip(keyword, out _),
+            "offset-path" => TryOffsetPath(keyword, out _),
+            "offset-distance" => TryLength(keyword, true, out _),
             _ when IsAnimationDeclaration(name) => new AnimationLists().Read(name, value.Trim(), null, false),
             "visibility" => keyword is "visible" or "hidden" or "collapse" or "inherit" or "initial" or "unset",
             "border-radius" => TryLength(keyword, false, out _),
@@ -1602,6 +1607,18 @@ internal sealed partial class HtmlStyles
                 if (!TryAnimationBlur(value, out var blur) && !inherit && !initial && keyword != "unset") break;
                 style.Blur = inherit ? parent.Blur : blur;
                 if (declaration.Important) style.ImportantAnimationProperties |= CssAnimationProperty.Blur;
+                break;
+            case "offset-path":
+                if (inherit) style.OffsetPath = parent.OffsetPath;
+                else if (initial || keyword == "unset") style.OffsetPath = null;
+                else if (TryOffsetPath(keyword, out var path)) style.OffsetPath = path;
+                break;
+            case "offset-distance":
+                if (inherit) style.OffsetDistance = parent.OffsetDistance;
+                else if (initial || keyword == "unset") style.OffsetDistance = default;
+                else if (TryLength(keyword, true, out var distance)) style.OffsetDistance = distance;
+                else break;
+                if (declaration.Important) style.ImportantAnimationProperties |= CssAnimationProperty.OffsetDistance;
                 break;
             case "clip-path":
                 if (!TryAnimationClip(value, out var clip) && !inherit && !initial && keyword != "unset") break;
@@ -2256,6 +2273,7 @@ internal sealed partial class HtmlStyles
         if (!value.AsSpan().ContainsAny('v', 'V') || name is not (
             "width" or "height" or "min-width" or "max-width" or "min-height" or "max-height" or
             "inset" or "top" or "right" or "bottom" or "left" or "transform" or "transform-origin" or "filter" or "clip-path" or
+            "offset-path" or "offset-distance" or
             "margin" or "margin-top" or "margin-right" or "margin-bottom" or "margin-left" or "margin-block" or "margin-inline" or
             "margin-block-start" or "margin-block-end" or "margin-inline-start" or "margin-inline-end" or
             "padding" or "padding-top" or "padding-right" or "padding-bottom" or "padding-left" or "padding-block" or "padding-inline" or

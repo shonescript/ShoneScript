@@ -146,6 +146,9 @@ internal static class HtmlComputedStyle
         values["rotate"] = style.Rotate ?? "none";
         values["scale"] = style.Scale ?? "none";
         values["transform-origin"] = CssTransform.ComputedOrigin(style.TransformOrigin, borderWidth, borderHeight, font, rootFont);
+        values["offset-path"] = style.OffsetPath is { } path
+            ? $"ellipse({Length(path.RadiusX)} {Length(path.RadiusY)}{(path.Center is null ? "" : " at " + path.Center)})" : "none";
+        values["offset-distance"] = Length(style.OffsetDistance);
         var positioned = style.Position != HtmlPosition.Static && used is not null;
         var heightBasis = used?.HeightBasis ?? viewport.Height;
         string Inset(CssLength? offset, double basis) => offset is not { } length ? "auto"

@@ -26,6 +26,12 @@ internal readonly partial record struct CssTransform(double A, double B, double 
     internal static bool IsValid(string? transform) => TryParse(transform, default, out _);
     internal static bool IsValidOrigin(string? origin) => TryOrigin(origin, default, out _);
 
+    internal static (double X, double Y) ResolveOrigin(string? origin, double width, double height, double font, double rootFont)
+    {
+        TryOrigin(origin, new(width, height, font, rootFont), out var pivot);
+        return (pivot.X, pivot.Y);
+    }
+
     internal static bool IsValidIndividual(string property, string? value)
     {
         if (string.IsNullOrWhiteSpace(value) || value.Equals("none", StringComparison.OrdinalIgnoreCase)) return true;
