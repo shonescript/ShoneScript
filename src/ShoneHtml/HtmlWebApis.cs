@@ -75,7 +75,7 @@ internal sealed partial class HtmlScriptHost
         languages.PreventExtensions();
         var navigator = NewObject();
         var ua = _page.Browser?.Options.UserAgent ?? HtmlBrowser.DefaultUserAgent;
-        var chrome = System.Text.RegularExpressions.Regex.Match(ua, @"Chrome/(\d+)").Groups[1].Value;
+        var chrome = System.Text.RegularExpressions.Regex.Match(ua, @"Chrome/(?<full>(?<major>[0-9]+)(?:\.[0-9]+)*)");
         Accessor(navigator, "userAgent", _ => JsValue.From(ua));
         Accessor(navigator, "platform", _ => JsValue.From(HtmlBrowser.Platform));
         // NavigatorID's legacy string fields are read directly by older scripts.
@@ -84,30 +84,43 @@ internal sealed partial class HtmlScriptHost
         Accessor(navigator, "appCodeName", _ => JsValue.From("Mozilla"));
         Accessor(navigator, "appName", _ => JsValue.From("Netscape"));
         Accessor(navigator, "product", _ => JsValue.From("Gecko"));
-        Accessor(navigator, "productSub", _ => JsValue.From(chrome.Length > 0 ? "20030107" : "20100101"));
-        Accessor(navigator, "vendor", _ => JsValue.From(chrome.Length > 0 ? "Google Inc." : ""));
+        Accessor(navigator, "productSub", _ => JsValue.From(chrome.Success ? "20030107" : "20100101"));
+        Accessor(navigator, "vendor", _ => JsValue.From(chrome.Success ? "Google Inc." : ""));
         Accessor(navigator, "vendorSub", _ => JsValue.From(""));
         var userAgentData = NewObject();
-        var brands = NewArray();
-        var brand = NewObject();
-        brand.DefineOwnProperty("brand", PropertyDescriptor.Data(JsValue.From("Chromium"), enumerable: true));
-        brand.DefineOwnProperty("version", PropertyDescriptor.Data(JsValue.From(chrome.Length > 0 ? chrome : "1"), enumerable: true));
-        brands.Add(JsValue.From(brand));
+        // Both client hints describe the same brands; only the version precision differs.
+        JsArray BrandList(string version)
+        {
+            var list = NewArray();
+            void AddBrand(string name)
+            {
+                var brand = NewObject();
+                brand.DefineOwnProperty("brand", PropertyDescriptor.Data(JsValue.From(name), enumerable: true));
+                brand.DefineOwnProperty("version", PropertyDescriptor.Data(JsValue.From(version), enumerable: true));
+                list.Add(JsValue.From(brand));
+            }
+            AddBrand("Chromium");
+            if (chrome.Success) AddBrand("Google Chrome");
+            return list;
+        }
+        var brands = BrandList(chrome.Success ? chrome.Groups["major"].Value : "1");
         Accessor(userAgentData, "brands", _ => JsValue.From(brands));
         Accessor(userAgentData, "mobile", _ => JsValue.From(false));
         Accessor(userAgentData, "platform", _ => JsValue.From(OperatingSystem.IsWindows() ? "Windows" : OperatingSystem.IsMacOS() ? "macOS" : "Linux"));
-        Method(userAgentData, "getHighEntropyValues", 1, (_, args) =>
+        Method(userAgentData, "getHighEntropyValues", 1, (receiver, args) =>
         {
             var result = NewObject();
-            result.DefineOwnProperty("brands", PropertyDescriptor.Data(JsValue.From(brands), configurable: true));
-            result.DefineOwnProperty("mobile", PropertyDescriptor.Data(JsValue.From(false), configurable: true));
-            result.DefineOwnProperty("platform", PropertyDescriptor.Data(userAgentData.Get("platform"), configurable: true));
-            result.DefineOwnProperty("platformVersion", PropertyDescriptor.Data(JsValue.From("10.0"), configurable: true));
-            result.DefineOwnProperty("architecture", PropertyDescriptor.Data(JsValue.From("x86"), configurable: true));
-            result.DefineOwnProperty("bitness", PropertyDescriptor.Data(JsValue.From("64"), configurable: true));
-            Action<JsValue> resolve;
-            Action<JsValue> reject;
-            var promise = _engine.CreatePromise(out resolve, out reject);
+            void SetHint(string name, JsValue value) => result.DefineOwnProperty(name,
+                PropertyDescriptor.Data(value, writable: true, enumerable: true, configurable: true));
+            SetHint("brands", JsValue.From(brands));
+            SetHint("mobile", JsValue.From(false));
+            SetHint("platform", userAgentData.Get("platform"));
+            SetHint("platformVersion", JsValue.From("10.0"));
+            SetHint("architecture", JsValue.From("x86"));
+            SetHint("bitness", JsValue.From("64"));
+            if (ReadStringArray(Arg(args, 0))?.Contains("fullVersionList") == true)
+                SetHint("fullVersionList", JsValue.From(BrandList(chrome.Success ? chrome.Groups["full"].Value : "1.0.0.0")));
+            var promise = _engine.CreatePromise(out var resolve, out _);
             resolve(JsValue.From(result));
             return promise;
         });

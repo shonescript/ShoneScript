@@ -722,6 +722,54 @@ public sealed class HtmlWebApiTests
     }
 
     [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
+    [InlineData(JsEngineEnum.Jaunt)]
+    public void UserAgentDataProvidesFullChromeVersionForBrowserDetection(JsEngineEnum engine)
+    {
+        var errors = new List<HtmlScriptError>();
+        using var page = HtmlPage.Parse("""
+            <script>
+              const data = navigator.userAgentData;
+              data.getHighEntropyValues(['fullVersionList']).then(result => {
+                const version = result.fullVersionList.find(t => t.brand === 'Google Chrome').version;
+                const major = data.brands.find(t => t.brand === 'Google Chrome').version;
+                if (!Array.isArray(result.fullVersionList) || !Object.keys(result).includes('fullVersionList') ||
+                    version.split('.')[0] !== major || !navigator.userAgent.includes('Chrome/' + version + ' '))
+                  throw new Error('inconsistent Chrome version');
+                document.title = version;
+              }).catch(error => { document.title = String(error); });
+            </script>
+            """, new() { ScriptEngine = engine, OnScriptError = errors.Add });
+        Assert.Empty(errors);
+        Assert.NotEmpty(page.Title);
+        Assert.Contains($"Chrome/{page.Title} ", HtmlBrowser.DefaultUserAgent);
+    }
+
+    [Fact]
+    public async Task HighEntropyVersionListUsesConfiguredVersionAndRequiresTheHint()
+    {
+        await using var server = new BrowserHttpFixture(_ => Response.Text("""
+            <script>
+              const data = navigator.userAgentData;
+              data.getHighEntropyValues([]).then(low => {
+                if ('fullVersionList' in low) throw new Error('unrequested full version');
+                return data.getHighEntropyValues(['architecture', 'fullVersionList']);
+              }).then(high => {
+                document.title = high.fullVersionList.map(b => b.brand + '/' + b.version).join('|');
+              }).catch(error => { document.title = String(error); });
+            </script>
+            """));
+        using var browser = new HtmlBrowser(new HtmlBrowserOptions
+        {
+            EnableTrustedScripts = true,
+            UserAgent = "Mozilla/5.0 Chrome/127.0.6533.100 Safari/537.36"
+        });
+        await browser.NavigateAsync(server.Root);
+        Assert.Equal("Chromium/127.0.6533.100|Google Chrome/127.0.6533.100", browser.Page!.Title);
+    }
+
+    [Theory]
     [InlineData(null)]
     [InlineData("TestBrowser/2.0 (desktop)")]
     [InlineData("TestBrowser/2.0 ShoneHtml/1.0")]
