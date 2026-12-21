@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using AngleSharp.Dom;
 using ShoneJs.Runtime;
@@ -38,6 +39,8 @@ internal sealed partial class HtmlScriptHost
         _documentPrototype.DefineOwnProperty("onscroll", PropertyDescriptor.Data(JsValue.Null, writable: true, configurable: true));
         _eventPrototype = NewObject();
         Accessor(_eventPrototype, "type", e => JsValue.From(Event(e).Type));
+        // Delegated listeners compare the event's creation time to performance.now() at registration.
+        Accessor(_eventPrototype, "timeStamp", e => JsValue.From(Stopwatch.GetElapsedTime(_performanceOrigin, Event(e).CreatedAt).TotalMilliseconds));
         Accessor(_eventPrototype, "target", e => Event(e).Target);
         Accessor(_eventPrototype, "currentTarget", e => Event(e).Current);
         Accessor(_eventPrototype, "bubbles", e => JsValue.From(Event(e).Bubbles));
@@ -208,6 +211,7 @@ internal sealed partial class HtmlScriptHost
     }
 
     private JsValue _currentEvent = JsValue.Undefined;
+    private bool _openedWindowDuringActivation;
 
     private bool Dispatch(JsObject target, DomEvent evt)
     {
@@ -227,7 +231,7 @@ internal sealed partial class HtmlScriptHost
         var previousEvent = _currentEvent;
         _currentEvent = JsValue.From(evt);
         _dispatchDepth++;
-        if (evt.TrustedUserActivation) _trustedUserActivationDepth++;
+        if (evt.TrustedUserActivation && _trustedUserActivationDepth++ == 0) _openedWindowDuringActivation = false;
         try
         {
             for (var i = path.Count - 1; i > 0 && !evt.Stopped; i--)
@@ -324,6 +328,7 @@ internal sealed partial class HtmlScriptHost
 
     private class DomEvent(string type, bool bubbles, bool cancelable) : JsObject
     {
+        public long CreatedAt { get; } = Stopwatch.GetTimestamp();
         public string Type { get; internal set; } = type;
         public bool Bubbles { get; internal set; } = bubbles;
         public bool Cancelable { get; internal set; } = cancelable;

@@ -330,6 +330,41 @@ internal sealed partial class HtmlScriptHost
             }
             else _ = replace ? browser!.NavigateReplacingAsync(url) : browser!.NavigateAsync(url);
         }
+        Method(_window, "open", 0, (_, args) =>
+        {
+            var text = Arg(args, 0).Type == JsType.Undefined ? "" : args[0].ToJsString().Trim();
+            var target = Arg(args, 1).Type == JsType.Undefined ? "_blank" : args[1].ToJsString();
+            var features = Arg(args, 2).Type == JsType.Undefined ? "" : args[2].ToJsString();
+            if (target.Length == 0) target = "_blank";
+            var current = HtmlPage.IsCurrentWindowTarget(target) ||
+                (!target.Equals("_blank", StringComparison.OrdinalIgnoreCase) && target == _window.Get("name").ToJsString());
+            if (text.Length == 0 && current) return JsValue.From(_window);
+            if (renderer is not null && text.Length > 8192) return JsValue.Null;
+            var address = text.Length == 0 || text.Equals("about:blank", StringComparison.OrdinalIgnoreCase)
+                ? new Uri("about:blank") : _page.ResolveAddress(text);
+            if (address is null) return JsValue.Null;
+            if (current)
+            {
+                if (address.Scheme == "about")
+                {
+                    // Loading local HTML may complete synchronously. Don't dispose this realm mid-call.
+                    browser?.Context.Post(state =>
+                    {
+                        if (!_page.Lifetime.IsCancellationRequested) browser.LoadHtmlAsync("");
+                    }, null);
+                }
+                else Navigate(address.AbsoluteUri);
+                return JsValue.From(_window);
+            }
+            // A separate host window never exposes its document or opener to the calling realm.
+            if (HasTrustedUserActivation && !_openedWindowDuringActivation && renderer is null &&
+                !_page.Lifetime.IsCancellationRequested && browser?.Options.OpenWindow is { } openWindow)
+            {
+                _openedWindowDuringActivation = true;
+                openWindow(new(address, target, features));
+            }
+            return JsValue.Null;
+        });
         foreach (var name in UrlParts)
         {
             Accessor(location, name, _ => JsValue.From(UrlPart(Current(), name)), name is "origin" or "username" or "password" ? null : (_, value) =>

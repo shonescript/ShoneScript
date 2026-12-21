@@ -1,4 +1,5 @@
 using System;
+using AwAUI;
 using AwAUI.Platform;
 using AwAUI.Threading;
 using ShoneHtml.SiteCompare;
@@ -128,6 +129,7 @@ public sealed class ShoneBrowser : Component
             ScriptMode = HtmlBrowserScriptMode.TrustedInProcess,
             AllowTrustedCrossOriginRequests = true,
             ScriptOptions = new HtmlPageOptions { ScriptEngine = engine },
+            OpenWindow = OpenWindow,
             GetLayoutMetrics = GetViewportMetrics
         }, _browserContext);
         _view = new HtmlBrowserView(_browser)
@@ -223,6 +225,26 @@ public sealed class ShoneBrowser : Component
         };
     }
 
+    private void OpenWindow(HtmlWindowOpenRequest request)
+    {
+        // Create the second host after the current DOM event has finished dispatching.
+        _browserContext.Post(_ =>
+        {
+            if (!_mounted || _useSystemKernel.Peek()) return;
+            if (HostWindow is null)
+            {
+                _address.Value = request.Address.AbsoluteUri;
+                Navigate();
+                return;
+            }
+            var child = new Window(new WindowOptions { Title = "ShoneBrowser", Size = new Size(1200, 800) })
+            {
+                Content = new ShoneBrowser(request.Address.AbsoluteUri, _browser.ScriptEngine, false)
+            };
+            child.Show();
+        }, null);
+    }
+
     private void Navigate()
     {
         var requested = _address.Peek().Trim();
@@ -242,7 +264,7 @@ public sealed class ShoneBrowser : Component
         }
         else
         {
-            _ = RunNavigationAsync(() => _browser.NavigateAsync(requested));
+            _ = RunNavigationAsync(() => requested == "about:blank" ? _browser.LoadHtmlAsync("") : _browser.NavigateAsync(requested));
         }
     }
 

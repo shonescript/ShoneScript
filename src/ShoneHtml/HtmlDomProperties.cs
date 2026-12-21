@@ -1,6 +1,8 @@
+using System.Collections.Frozen;
 using System.Runtime.CompilerServices;
 using AngleSharp.Dom;
 using AngleSharp.Html.Dom;
+using AwAUI.Css.Introspection;
 using ShoneJs.Runtime;
 
 namespace ShoneHtml;
@@ -182,6 +184,11 @@ internal sealed partial class HtmlScriptHost
             foreach (var attribute in Element(e).Attributes) names.Add(JsValue.From(attribute.Name));
             return JsValue.From(names);
         });
+        Accessor(_elementPrototype, "clientLeft", e => JsValue.From(_page.ClientBorder(Element(e), horizontal: true)));
+        Accessor(_elementPrototype, "clientTop", e => JsValue.From(_page.ClientBorder(Element(e), horizontal: false)));
+        Accessor(_htmlElementPrototype, "offsetParent", e => Wrap(_page.OffsetParent(Element(e))));
+        Accessor(_htmlElementPrototype, "offsetLeft", e => JsValue.From(_page.ElementOffset(Element(e), horizontal: true)));
+        Accessor(_htmlElementPrototype, "offsetTop", e => JsValue.From(_page.ElementOffset(Element(e), horizontal: false)));
         Accessor(_htmlElementPrototype, "offsetWidth", e => JsValue.From(Math.Round(ElementRect(Element(e)).Width)));
         Accessor(_htmlElementPrototype, "offsetHeight", e => JsValue.From(Math.Round(ElementRect(Element(e)).Height)));
         Method(_elementPrototype, "querySelectorAll", 1, (e, a) =>
@@ -462,12 +469,42 @@ internal sealed partial class HtmlScriptHost
 
     private sealed class InlineStyleObject(HtmlScriptHost host, IElement element) : JsObject, ILiveScriptObject
     {
-        public override JsValue Get(string key, JsValue receiver) => HasProperty(key) ? base.Get(key, receiver) : JsValue.From(GetValue(Keb(key)));
+        // ShoneJs and both live-object proxies use HasProperty for `in`. CSS names are
+        // shared capabilities, not own properties or declarations on every element.
+        private static readonly FrozenDictionary<string, string> PropertyNames = BuildPropertyNames();
+
+        private static FrozenDictionary<string, string> BuildPropertyNames()
+        {
+            var names = new Dictionary<string, string>(StringComparer.Ordinal) { ["cssFloat"] = "float" };
+            foreach (var property in CssPropertyRegistry.All) Add(property.Name);
+            // Additional HTML layout properties and common browser aliases absent from the registry.
+            foreach (var name in new[]
+            {
+                "float", "clear", "columns", "column-count", "column-width", "column-fill", "offset-path", "offset-distance",
+                "clip", "zoom", "writing-mode", "text-size-adjust", "-webkit-text-size-adjust", "-webkit-mask", "-webkit-mask-composite",
+                "-webkit-filter", "-webkit-transition", "-webkit-animation", "-moz-user-select", "-ms-user-select",
+                "-moz-transform", "-ms-transform", "-o-transform", "-webkit-transform-origin", "-moz-transform-origin",
+                "-ms-transform-origin", "-o-transform-origin"
+            }) Add(name);
+            return names.ToFrozenDictionary(StringComparer.Ordinal);
+
+            void Add(string name)
+            {
+                names[name] = names[Camel(name)] = name;
+                if (name[0] == '-') names[Camel(name[1..])] = name; // WebkitTransform / webkitTransform, msTransform
+            }
+        }
+
+        private static string CssName(string key) => PropertyNames.GetValueOrDefault(key) ?? Keb(key);
+
+        public override bool HasProperty(string key) => PropertyNames.ContainsKey(key) || base.HasProperty(key);
+
+        public override JsValue Get(string key, JsValue receiver) => base.HasProperty(key) ? base.Get(key, receiver) : JsValue.From(GetValue(CssName(key)));
 
         public override bool Set(string key, JsValue value, JsValue receiver)
         {
-            if (HasProperty(key)) return base.Set(key, value, receiver);
-            SetValue(Keb(key), value.Type == JsType.Null ? "" : value.ToJsString(), "");
+            if (base.HasProperty(key)) return base.Set(key, value, receiver);
+            SetValue(CssName(key), value.Type == JsType.Null ? "" : value.ToJsString(), "");
             return true;
         }
 

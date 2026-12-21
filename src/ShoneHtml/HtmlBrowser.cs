@@ -8,6 +8,9 @@ namespace ShoneHtml;
 /// <summary>Screen dimensions in CSS pixels and the current window's device scale.</summary>
 public readonly record struct HtmlDisplayMetrics(int Width, int Height, double DevicePixelRatio);
 
+/// <summary>A request for an independent browsing context. Target and Features are untrusted page input.</summary>
+public sealed record HtmlWindowOpenRequest(Uri Address, string Target, string Features);
+
 /// <summary>Controls JavaScript execution and the network transport used by browser navigation.</summary>
 public enum HtmlBrowserScriptMode
 {
@@ -58,6 +61,10 @@ public sealed class HtmlBrowserOptions
     public Func<AngleSharp.Dom.IElement, IReadOnlyDictionary<string, string>?>? GetComputedStyle { get; init; }
     /// <summary>Optional host input picker callback. Receives only the input type; selected paths are never exposed to page scripts.</summary>
     public Action<string>? ShowInputPicker { get; init; }
+    /// <summary>Handles user-activated window.open and targeted links on the browser context.
+    /// The host owns the new window. No opener or script access is shared; window.open returns null.
+    /// Without a handler, popups are blocked and links retain their single-window behavior.</summary>
+    public Action<HtmlWindowOpenRequest>? OpenWindow { get; init; }
     /// <summary>Optional host frame scheduler used by <c>requestAnimationFrame</c>.</summary>
     public Action<Action>? ScheduleFrame { get; init; }
     /// <summary>Monotonic document time shared by script and layout, relative to the page origin.</summary>

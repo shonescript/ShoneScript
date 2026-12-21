@@ -813,6 +813,8 @@ public sealed partial class HtmlLayout
             if (!_probing && forceWidth is null && preferred is null && style.WidthFitContent)
             {
                 var child = new LayoutChild(element, null, style, margin);
+                if (style.Position is HtmlPosition.Absolute or HtmlPosition.Fixed)
+                    available = Math.Max(0, flow.Width - margin.Horizontal - (ResolvePosition(style.Left ?? style.Right, flow.Width, font) ?? 0));
                 var max = IntrinsicItemWidth(child, flow.Width);
                 var min = max > available ? IntrinsicItemWidth(child, flow.Width, minimum: true) : 0;
                 preferred = Math.Max(0, Math.Max(min, Math.Min(available, max)) - insets.Horizontal);
@@ -1046,8 +1048,10 @@ public sealed partial class HtmlLayout
                 flow.BottomMargin = CollapseMargins(frame.Margin.Bottom, trailing);
                 flow.Y = (frame.Isolated ? flow.Y + frame.Margin.Top : frame.Box.Y) + outerHeight + flow.BottomMargin;
                 flow.Columns?.Break(flow.Plane.Items.Count, flow.Y);
+                // Unwrapped probe text must not inflate a definite-width child's intrinsic contribution.
+                var definite = (_maxContentProbe || _minContentProbe) && style.Width is { Unit: not (CssUnit.Percent or CssUnit.MinPercentPixels) };
                 flow.MaxUsedWidth = Math.Max(flow.MaxUsedWidth, Math.Max(width + frame.Margin.Horizontal,
-                    (content.Plane.Scroll is { X: not HtmlOverflow.Visible } ? 0 : content.MaxUsedWidth) +
+                    (definite || content.Plane.Scroll is { X: not HtmlOverflow.Visible } ? 0 : content.MaxUsedWidth) +
                     frame.Insets.Horizontal + frame.Margin.Left));
             }
         }
@@ -1135,10 +1139,11 @@ public sealed partial class HtmlLayout
                         else if (style.Pseudo is not null)
                             width = Insets(style, box.Width, vertical: false) + (style.GeneratedContent is { Length: > 0 } text
                                 ? MeasureText(text, style.Text).Width : 0);
+                        else if (display == HtmlDisplay.Block && item.Element.FirstElementChild is not null)
+                            // Shrink-to-fit needs in-flow box contributions, not the descendants' flattened text.
+                            style.WidthFitContent = true;
                         else
-                            width = !CanWrap(style.WhiteSpace) && item.Element.FirstElementChild is not null && display == HtmlDisplay.Block
-                                ? ProbeShrinkWidth(item.Element, style with { Display = display }, box.Width, box.Height)
-                                : EstimateWidth(item.Element, style, box.Width);
+                            width = EstimateWidth(item.Element, style, box.Width);
                     }
                     double? height = style.Height is null && top is { } y1 && bottom is { } y2
                         ? Math.Max(0, box.Height - y1 - y2 - margin.Vertical) : null;

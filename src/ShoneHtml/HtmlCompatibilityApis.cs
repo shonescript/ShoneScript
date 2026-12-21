@@ -606,13 +606,15 @@ internal sealed partial class HtmlScriptHost
             Method(media, "decodingInfo", 1, (_, _) => ResolvedPromise());
     }
 
+    private long _performanceOrigin;
+
     private void BindUserTiming(PerformanceObject performance, JsObject prototype)
     {
         void TimingMethod(string name, int arity, Func<JsValue[], JsValue> call) => Method(prototype, name, arity, (self, args) =>
             ReferenceEquals(self.Data, performance) ? call(args) : throw TypeError("Expected a Performance receiver"));
 
-        var start = Stopwatch.GetTimestamp();
-        double Now() => Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        _performanceOrigin = Stopwatch.GetTimestamp();
+        double Now() => Stopwatch.GetElapsedTime(_performanceOrigin).TotalMilliseconds;
         var origin = JsValue.From((double)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         performance.DefineOwnProperty("timeOrigin", PropertyDescriptor.Data(origin, writable: false));
         // Legacy Navigation Timing uses epoch milliseconds, not performance.now() offsets.
@@ -732,6 +734,9 @@ internal sealed partial class HtmlScriptHost
         var viewport = NewEventTarget();
         Accessor(viewport, "width", _ => JsValue.From(_page.GetLayoutMetrics().Width));
         Accessor(viewport, "height", _ => JsValue.From(_page.GetLayoutMetrics().Height));
+        // The visual viewport is not independently panned or pinch-zoomed.
+        Accessor(viewport, "offsetLeft", _ => JsValue.From(0d));
+        Accessor(viewport, "offsetTop", _ => JsValue.From(0d));
         Accessor(viewport, "pageLeft", _ => JsValue.From(_page.GetLayoutMetrics().ScrollX));
         Accessor(viewport, "pageTop", _ => JsValue.From(_page.GetLayoutMetrics().ScrollY));
         viewport.DefineOwnProperty("scale", PropertyDescriptor.Data(JsValue.From(1d), configurable: true));

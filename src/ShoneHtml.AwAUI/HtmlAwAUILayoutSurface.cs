@@ -63,6 +63,12 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         // CSSOM 读取（getComputedStyle/getBoundingClientRect）需要实测盒模型：按需排版，等价于浏览器的同步重排。
         _page.LayoutBoxesProvider = EnsureLayoutBoxes;
         _page.PlaceBox = PlaceBox;
+        _page.OffsetBox = element =>
+        {
+            if (!_boxItems.TryGetValue(element, out var item)) return null;
+            var box = item.LayoutBounds;
+            return new HtmlDomRect(box.X, box.Y, box.Width, box.Height);
+        };
         _page.HitTestElements = ElementsFromPoint;
         _page.ScrollPort = ScrollPort;
         _page.NestedMetrics = NestedMetrics;
@@ -148,6 +154,7 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         {
             _page.LayoutBoxesProvider = null;
             _page.PlaceBox = null;
+            _page.OffsetBox = null;
             _page.HitTestElements = null;
             _page.ScrollPort = null;
             _page.NestedMetrics = null;

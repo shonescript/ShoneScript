@@ -50,6 +50,49 @@ public sealed class HtmlPositionedLayoutTests
         Assert.Equal(new Rect(50, 30, 100, 40), Box(layout, "max-size"));
     }
 
+    [Theory]
+    [InlineData(100)]
+    [InlineData(514)]
+    public void AbsoluteAutoWidthIncludesPaddedInFlowDescendant(int width)
+    {
+        var content = width == 100 ? "<canvas width='99' height='99'></canvas>" : string.Concat(Enumerable.Repeat("wrapping text ", 16));
+        using var page = HtmlPage.Parse($$"""
+            <style>
+              body { margin:0 } * { box-sizing:border-box }
+              #popup { position:absolute; left:0; top:0; right:auto; bottom:auto; transform:translate(0px,0px) }
+              #content { padding:4px 8px }
+              #inner { width:{{width}}px; height:100px }
+            </style>
+            <div style="position:absolute;top:0;left:0;width:100%">
+              <div id="popup"><div id="content"><div id="inner">{{content}}</div></div></div>
+            </div>
+            """);
+        var layout = LayoutPage(page, 1280);
+
+        Assert.Equal(new Rect(8, 4, width, 100), Box(layout, "inner"));
+        Assert.Equal(new Rect(0, 0, width + 16, 108), Box(layout, "content"));
+        Assert.Equal(Box(layout, "content"), Box(layout, "popup"));
+    }
+
+    [Fact]
+    public void PositionedShrinkToFitRespectsAvailableSpaceAndMinimumContentWidth()
+    {
+        using var page = HtmlPage.Parse("""
+            <style>
+              body { margin:0; font-size:16px }
+              .panel { position:absolute; right:300px; margin:0 5px; padding:0 8px; border:2px solid; box-sizing:border-box }
+            </style>
+            <div class="panel" id="wrap"><div>word word word word</div></div>
+            <div class="panel" id="wide"><div style="width:120px;height:10px"></div><div style="position:absolute;width:1600px"></div></div>
+            <div class="panel" id="min" style="min-width:40%"><div>word</div></div>
+            """);
+        var layout = LayoutPage(page);
+
+        Assert.Equal(90, Box(layout, "wrap").Width);
+        Assert.Equal(140, Box(layout, "wide").Width);
+        Assert.Equal(160, Box(layout, "min").Width);
+    }
+
     [Fact]
     public void AnchoredRelativeSelectorAppliesLogicalMarginOnlyToMatchingFeed()
     {
@@ -105,8 +148,8 @@ public sealed class HtmlPositionedLayoutTests
         Assert.True(measured > initial);
     }
 
-    private static HtmlLayoutResult LayoutPage(HtmlPage page) => new HtmlLayout().Get(page.Document, page.Version,
-        400, static (text, style) => new Size(text.Length * style.FontSize / 2, style.FontSize), viewportHeight: 300);
+    private static HtmlLayoutResult LayoutPage(HtmlPage page, int width = 400) => new HtmlLayout().Get(page.Document, page.Version,
+        width, static (text, style) => new Size(text.Length * style.FontSize / 2, style.FontSize), viewportHeight: 300);
 
     private static Rect Box(HtmlLayoutResult layout, string id) => Assert.Single(layout.Items,
         item => item.Element.Id == id && item.Text is null).Bounds;

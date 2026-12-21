@@ -195,6 +195,10 @@ public sealed partial class HtmlPage : IDisposable
     public Uri? ResolveAddress(string reference) => Uri.TryCreate(BaseAddress, reference.Trim(), out var result) &&
         HtmlResources.IsHttpAddress(result) ? result : null;
 
+    internal static bool IsCurrentWindowTarget(string target) => target.Length == 0 ||
+        target.Equals("_self", StringComparison.OrdinalIgnoreCase) || target.Equals("_parent", StringComparison.OrdinalIgnoreCase) ||
+        target.Equals("_top", StringComparison.OrdinalIgnoreCase);
+
     internal HtmlRendererDocument? RendererContext { get; }
     internal bool IsRendererMirror => _rendererIds is not null;
     internal HtmlBrowser? Browser { get; }
@@ -206,6 +210,7 @@ public sealed partial class HtmlPage : IDisposable
     internal Func<IElement, HtmlLayoutMetrics?>? NestedMetrics { get; set; }
     internal Action<IElement, double, double>? ScrollNested { get; set; }
     internal Func<IElement, HtmlDomRect, HtmlDomRect>? PlaceBox { get; set; }
+    internal Func<IElement, HtmlDomRect?>? OffsetBox { get; set; }
     internal Action<double, double>? ScrollSurface { get; set; }
     internal Func<double, double, IReadOnlyList<IElement>?>? HitTestElements { get; set; }
 
@@ -274,6 +279,45 @@ public sealed partial class HtmlPage : IDisposable
                 style.GetValueOrDefault("pointer-events") == "none") return false;
         }
         return true;
+    }
+
+    internal double ClientBorder(IElement element, bool horizontal) => element.Owner != Document || !element.IsConnected() ? 0 :
+        Math.Round(CssPixels(GetComputedStyle(element), horizontal ? "border-left-width" : "border-top-width"));
+
+    internal IElement? OffsetParent(IElement element)
+    {
+        if (element.Owner != Document || !element.IsConnected() || element == Document.Body || element == Document.DocumentElement) return null;
+        var style = GetComputedStyle(element);
+        if (UsedLayout is not null && LayoutBoxes?.ContainsKey(element) != true) return null;
+        if (style.GetValueOrDefault("display") == "none" || style.GetValueOrDefault("position") == "fixed") return null;
+        var isStatic = style.GetValueOrDefault("position") is null or "static";
+        for (var parent = element.ParentElement; parent is not null; parent = parent.ParentElement)
+        {
+            var ancestor = GetComputedStyle(parent);
+            if (ancestor.GetValueOrDefault("display") == "none") return null;
+            if (ancestor.GetValueOrDefault("display") == "contents") continue;
+            if (parent == Document.Body || ancestor.GetValueOrDefault("position") is "relative" or "absolute" or "fixed" or "sticky" ||
+                ancestor.GetValueOrDefault("transform") is not (null or "none" or "") ||
+                isStatic && parent.LocalName is "table" or "td" or "th") return parent;
+        }
+        return null;
+    }
+
+    internal double ElementOffset(IElement element, bool horizontal)
+    {
+        if (element.Owner != Document || !element.IsConnected() || element == Document.Body || element == Document.DocumentElement) return 0;
+        // offsetLeft/Top use layout coordinates, before transforms or scroller placement.
+        var boxes = CurrentLayoutBoxes();
+        if (UsedLayout is not null && boxes?.ContainsKey(element) != true) return 0;
+        var parent = OffsetParent(element);
+        double Coordinate(IElement node)
+        {
+            var rect = OffsetBox?.Invoke(node) ?? (boxes is not null && boxes.TryGetValue(node, out var box) ? box : GetBoundingClientRect(node));
+            return horizontal ? rect.X : rect.Y;
+        }
+        var offset = Coordinate(element);
+        if (parent is not null && parent != Document.Body) offset -= Coordinate(parent) + ClientBorder(parent, horizontal);
+        return Math.Round(offset);
     }
 
     /// <summary>Returns a host rectangle, or conservative CSS-pixel fallback geometry.</summary>
@@ -1085,7 +1129,15 @@ public sealed partial class HtmlPage : IDisposable
         if (control?.LocalName == "a" && ResolveAddress(control.GetAttribute("href")!) is { } address)
         {
             if (RendererContext is { } renderer) renderer.Navigate(new(address.AbsoluteUri, "GET"));
-            else if (Browser is { } browser) return browser.NavigateAsync(address);
+            else if (Browser is { } browser)
+            {
+                var windowTarget = control.GetAttribute("target") ?? Document.QuerySelector("base[target]")?.GetAttribute("target") ?? "";
+                if (!IsCurrentWindowTarget(windowTarget) && browser.Options.OpenWindow is { } openWindow)
+                {
+                    if (trustedUserActivation) openWindow(new(address, windowTarget, ""));
+                }
+                else return browser.NavigateAsync(address);
+            }
         }
         return Task.CompletedTask;
     }
