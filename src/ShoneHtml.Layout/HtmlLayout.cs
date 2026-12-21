@@ -770,9 +770,9 @@ public sealed partial class HtmlLayout
             var preferredHeight = explicitHeight;
             if (replacement is { } replaced)
             {
-                if (replaced.AttributeWidth is { } attrWidth)
+                if (!style.WidthAuto && replaced.AttributeWidth is { } attrWidth)
                     preferred ??= Nonnegative(attrWidth - (style.BorderBox ? insets.Horizontal : 0));
-                if (replaced.AttributeHeight is { } attrHeight)
+                if (!style.HeightAuto && replaced.AttributeHeight is { } attrHeight)
                     preferredHeight ??= Nonnegative(attrHeight - (style.BorderBox ? insets.Vertical : 0));
                 var ratio = style.AspectRatio ?? replaced.AspectRatio;
                 var widthFromIntrinsic = preferred is null;
@@ -792,6 +792,13 @@ public sealed partial class HtmlLayout
                 }
                 preferred = limitedWidth;
                 preferredHeight = limitedHeight;
+            }
+            if (!_probing && forceWidth is null && preferred is null && style.WidthFitContent)
+            {
+                var child = new LayoutChild(element, null, style, margin);
+                var max = IntrinsicItemWidth(child, flow.Width);
+                var min = max > available ? IntrinsicItemWidth(child, flow.Width, minimum: true) : 0;
+                preferred = Math.Max(0, Math.Max(min, Math.Min(available, max)) - insets.Horizontal);
             }
             // A normal-flow block fills its containing block, but its provisional width
             // must not force an auto inline-block to fill the entire line as well.
@@ -957,6 +964,7 @@ public sealed partial class HtmlLayout
                 var plane = content.Plane;
                 plane.Moves = HtmlElementMotion.Moves(style);
                 plane.Effects = HtmlElementMotion.Effects(style);
+                plane.Positioned = style.Position != HtmlPosition.Static;
                 plane.MayBlur = HtmlElementMotion.Blurs(style);
                 if (plane.Moves || plane.Effects)
                     plane.Animation = MakeMotion(frame.Element, style, new(frame.Box.X, frame.Box.Y, width, outerHeight));
@@ -1505,7 +1513,10 @@ public sealed partial class HtmlLayout
                 if (mainSize is { } available) FlexSizes(line, available - occupied, column, content);
                 occupied = line.Sum(child => child.Main + MainMargin(child, column)) + totalGap;
                 var actualMain = mainSize ?? Math.Max(occupied, content.MinHeight);
-                var (lead, extraGap) = Justification(style.JustifyContent, actualMain - occupied, line.Count);
+                var free = actualMain - occupied;
+                var autoMargins = line.Sum(child => (AutoMainMargin(child, true) ? 1 : 0) + (AutoMainMargin(child, false) ? 1 : 0));
+                var autoShare = autoMargins > 0 && free > 0 ? free / autoMargins : 0;
+                var (lead, extraGap) = Justification(style.JustifyContent, autoShare > 0 ? 0 : free, line.Count);
                 var lineCross = 0d;
                 // A single-line row with a definite cross size already knows the
                 // stretch target. Pass it into layout so percentage descendants see
@@ -1539,10 +1550,12 @@ public sealed partial class HtmlLayout
                         ? autoStart ? Math.Max(0, spare) / (autoEnd ? 2 : 1) : 0
                         : AlignmentOffset(align, spare));
                     if (style.FlexWrapReverse && crossSize is { } area) across = area - across - outerCross;
+                    if (AutoMainMargin(child, !style.FlexReverse)) main += autoShare;
                     var along = style.FlexReverse ? actualMain - main - outerMain : main;
                     rendered.Plane.X = content.X + (column ? across : along);
                     rendered.Plane.Y = content.Top + (column ? along : across);
                     main += outerMain + mainGap + extraGap;
+                    if (AutoMainMargin(child, style.FlexReverse)) main += autoShare;
                 }
                 longest = Math.Max(longest, occupied);
                 cross += lineCross + crossGap;
@@ -1551,6 +1564,10 @@ public sealed partial class HtmlLayout
             foreach (var child in children) content.Plane.AddNested(child.Rendered!.Plane);
             content.Y += column ? longest : Math.Max(0, cross - crossGap);
             content.MaxUsedWidth = column ? Math.Max(0, cross - crossGap) : longest;
+
+            bool AutoMainMargin(LayoutChild child, bool start) =>
+                (column ? start ? child.Style.Margin.Top : child.Style.Margin.Bottom
+                        : start ? child.Style.Margin.Left : child.Style.Margin.Right).Unit == CssUnit.Auto;
         }
 
         private static double MainMargin(LayoutChild item, bool column) => column ? item.Margin.Vertical : item.Margin.Horizontal;
@@ -1889,7 +1906,7 @@ public sealed partial class HtmlLayout
             internal double Y;
             internal ScrollPlane? Scroll;
             internal StickyPlane? Sticky;
-            private bool _stickyLayer;
+            internal bool Positioned;
             internal CssTransform Transform = CssTransform.Identity;
             internal HtmlElementMotion? Animation;
             internal bool Moves, Effects, MayBlur, ViewportFixed;
@@ -1898,17 +1915,17 @@ public sealed partial class HtmlLayout
                 ? Items.Take(1).Concat(Items.Skip(1).OrderBy(PaintOrder)).ToArray()
                 : Items.OrderBy(PaintOrder).ToArray();
 
-            private static (int ZIndex, bool Sticky) PaintOrder(PaintEntry entry) => (entry.ZIndex, entry.Nested?._stickyLayer == true);
+            private static (int ZIndex, bool Positioned) PaintOrder(PaintEntry entry) => (entry.ZIndex, entry.Nested?.Positioned == true);
 
             internal void AddNested(Plane nested, int zIndex = 0, InlinePaint? inline = null)
             {
                 nested.Parent = this;
                 nested.StackLevel = zIndex;
-                // Paint sticky navigation above ordinary in-flow siblings even with z-index:auto.
-                nested._stickyLayer |= nested.Sticky is not null;
-                if (Items.Count == 0 && nested._stickyLayer) _stickyLayer = true;
+                // Sticky and relative boxes at z-index:auto share the positioned phase.
+                // Keep tree order within that phase instead of promoting sticky backgrounds.
+                if (Items.Count == 0 && nested.Positioned) Positioned = true;
                 Items.Add(new(default, nested, zIndex, inline));
-                _sort |= zIndex != 0 || nested._stickyLayer;
+                _sort |= zIndex != 0 || nested.Positioned;
             }
         }
 

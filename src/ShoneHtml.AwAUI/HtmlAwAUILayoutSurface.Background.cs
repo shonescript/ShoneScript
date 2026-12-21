@@ -17,17 +17,41 @@ public sealed partial class HtmlAwAUILayoutSurface
         if (layers.Count > 16) return;
         for (var i = layers.Count - 1; i >= 0; i--)
         {
-            var parts = HtmlStyles.CssTokens(layers[i]);
+            var layer = layers[i];
+            var parts = HtmlStyles.CssTokens(layer, " /\t\r\n\f");
             var bounds = parts.Contains("padding-box") ? rect.Inflate(-(float)item.BorderWidth) : rect;
             if (bounds.IsEmpty) continue;
             foreach (var token in parts)
             {
-                if (token.StartsWith("url(", StringComparison.OrdinalIgnoreCase)) PaintUrl(dc, token, background, bounds);
+                if (token.StartsWith("url(", StringComparison.OrdinalIgnoreCase))
+                    PaintUrl(dc, token, parts.Count == 1 ? background : LayerStyle(layer, background), bounds);
                 else if (Gradient(token, bounds, item, background.RootFont, false) is { } brush) dc.FillRect(bounds, brush);
                 else continue;
                 break;
             }
         }
+    }
+
+    private static HtmlDrawItem.BackgroundPaint LayerStyle(string layer, HtmlDrawItem.BackgroundPaint background)
+    {
+        // `background` retains the layer text. Extract the slash-separated size and its
+        // position/repeat here; explicit longhands already carried by the item take priority.
+        var sections = HtmlStyles.CssTokens(layer, "/");
+        var before = HtmlStyles.CssTokens(sections[0]);
+        var after = sections.Count == 2 ? HtmlStyles.CssTokens(sections[1]) : [];
+        var position = before.Select(x => x.ToLowerInvariant()).Where(x => x is "left" or "right" or "top" or "bottom" or "center" ||
+            HtmlStyles.CssLengthToken(x, out _)).Take(2).ToArray();
+        if (position.Length > 0 && position[0] is "top" or "bottom")
+            position = [position.ElementAtOrDefault(1) ?? "center", position[0]];
+        var size = after.Select(x => x.ToLowerInvariant()).TakeWhile(x => x is "auto" or "cover" or "contain" ||
+            HtmlStyles.CssLengthToken(x, out _)).Take(2).ToArray();
+        var repeat = before.Concat(after).Select(x => x.ToLowerInvariant()).FirstOrDefault(x => x is "repeat" or "repeat-x" or "repeat-y" or "no-repeat");
+        return background with
+        {
+            Position = background.Position ?? (position.Length == 0 ? null : string.Join(' ', position)),
+            Size = background.Size ?? (size.Length == 0 ? null : string.Join(' ', size)),
+            Repeat = background.Repeat ?? repeat
+        };
     }
 
     private void PaintUrl(DrawingContext dc, string image, HtmlDrawItem.BackgroundPaint background, UiRect rect)

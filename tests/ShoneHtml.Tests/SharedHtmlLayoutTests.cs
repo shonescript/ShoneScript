@@ -143,6 +143,55 @@ public sealed class SharedHtmlLayoutTests
         Assert.Equal(first.Top, last.Top);
     }
 
+    [Theory]
+    [InlineData("row", 40, 1060)]
+    [InlineData("row-reverse", 1080, 970)]
+    public void FlexMainAxisAutoMarginConsumesFreeSpaceBeforeJustifyContent(string direction, double brandX, double actionsX)
+    {
+        using var page = HtmlPage.Parse($$"""
+            <style>
+              :root { --pad:clamp(18px, 3.6vw, 40px) }
+              body { margin:0 }
+              header { display:flex; flex-direction:{{direction}}; padding:0 var(--pad); gap:10px; justify-content:center }
+              #brand { width:80px; height:30px }
+              #actions { width:100px; height:30px; margin-left:auto }
+            </style>
+            <header><div id="brand"></div><div id="actions"></div></header>
+            """);
+        var result = new Layout.HtmlLayout().Get(page.Document, page.Version, 1200, Measure, viewportHeight: 800);
+        Assert.Equal(brandX, Box(result, "brand").X);
+        Assert.Equal(actionsX, Box(result, "actions").X);
+    }
+
+    [Fact]
+    public void ResponsiveImageAutoHeightOverridesTheHtmlHeightHint()
+    {
+        using var page = HtmlPage.Parse("""
+            <!doctype html><body style="margin:0">
+              <div style="width:200px">
+                <img id="scaled" width="600" height="600" style="display:block;width:100%;height:auto">
+                <img id="hint" width="80" height="60" style="display:block">
+              </div>
+            </body>
+            """);
+        var result = new Layout.HtmlLayout().Get(page.Document, page.Version, 400, Measure,
+            imageSize: _ => new Layout.Size(600, 600));
+        Assert.Equal(new LayoutRect(0, 0, 200, 200), Box(result, "scaled"));
+        Assert.Equal(new LayoutRect(0, 200, 80, 60), Box(result, "hint"));
+    }
+
+    [Fact]
+    public void FitContentFlexBoxWrapsItsContentsInsideAnAutoWidthBlock()
+    {
+        using var page = HtmlPage.Parse("""
+            <body style="margin:0"><div id="badge" style="display:flex;width:fit-content;padding:0 5px;gap:10px">
+              <div style="width:40px;height:20px"></div><div style="width:70px;height:20px"></div>
+            </div>
+            """);
+        var result = new Layout.HtmlLayout().Get(page.Document, page.Version, 400, Measure);
+        Assert.Equal(new LayoutRect(0, 0, 130, 20), Box(result, "badge"));
+    }
+
     [Fact]
     public void FlexColumnCentersShrinkWrappedItemWithAutomaticCrossMargins()
     {

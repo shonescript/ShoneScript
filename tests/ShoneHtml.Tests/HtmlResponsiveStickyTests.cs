@@ -67,6 +67,25 @@ public sealed class HtmlResponsiveStickyTests
     }
 
     [Fact]
+    public void StickyBackdropPaintsAboveNormalFlowButBelowLaterPositionedContent()
+    {
+        using var page = HtmlPage.Parse("""
+            <style>
+              body { margin:0 }
+              #sky { position:sticky;top:0;height:200px;margin-bottom:-200px;background:blue;overflow:clip }
+              #flow, #hero { height:80px }
+              #hero { position:relative;background:white;margin-top:-80px }
+            </style>
+            <div id="sky"></div><div id="flow"></div><div id="hero">AwAUI</div>
+            """);
+        var layout = new HtmlLayout().Get(page.Document, page.Version, 320, Measure, 200);
+        var items = layout.Items.ToList();
+        Assert.True(items.IndexOf(Box(layout, "flow")) < items.IndexOf(Box(layout, "sky")));
+        Assert.True(items.IndexOf(Box(layout, "sky")) < items.IndexOf(Box(layout, "hero")));
+        Assert.Equal("hero", layout.HitTest(10, 20)?.Id);
+    }
+
+    [Fact]
     public void NearestScrollPortMovesWithPageAndStickyClipMovesOnlyOnce()
     {
         using var page = HtmlPage.Parse("""

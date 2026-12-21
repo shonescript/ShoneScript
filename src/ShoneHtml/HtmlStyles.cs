@@ -74,6 +74,8 @@ internal record struct HtmlStyle(HtmlTextStyle Text)
     internal CssEdges Padding;
     internal CssLength? Width;
     internal CssLength? Height;
+    // An explicit auto overrides the HTML width/height presentational hint.
+    internal bool WidthAuto, HeightAuto, WidthFitContent;
     internal CssLength? MinWidth;
     internal CssLength? MaxWidth;
     internal CssLength? MinHeight;
@@ -1405,6 +1407,73 @@ internal sealed partial class HtmlStyles
         ? weight switch { < 350 => 400, < 550 => 700, _ => Math.Max(900, weight) }
         : weight switch { < 550 => Math.Min(100, weight), < 750 => 400, _ => 700 };
 
+    private static bool TryFontSize(string value, double parentFont, double rootFont, out double size)
+    {
+        if (TryLength(value, false, out var length, parentFont, rootFont))
+        {
+            size = Math.Clamp(length.Resolve(parentFont, parentFont, rootFont), 1, 512);
+            return true;
+        }
+        size = value.ToLowerInvariant() switch
+        {
+            "xx-small" => 9, "x-small" => 10, "small" => 13, "medium" => 16,
+            "large" => 18, "x-large" => 24, "xx-large" => 32, "xxx-large" => 48,
+            "smaller" => parentFont / 1.2, "larger" => parentFont * 1.2, _ => -1
+        };
+        if (size < 0) return false;
+        size = Math.Clamp(size, 1, 512);
+        return true;
+    }
+
+    private static void ApplyFont(ref HtmlStyle style, Declaration declaration, in HtmlStyle parent, double rootFont)
+    {
+        var keyword = declaration.Value.ToLowerInvariant();
+        if (keyword is "inherit" or "initial" or "unset")
+        {
+            foreach (var name in new[] { "font-style", "font-weight", "font-size", "line-height", "font-family" })
+                Apply(ref style, declaration with { Name = name }, parent, rootFont);
+            return;
+        }
+
+        // Parse the whole shorthand before committing any of its longhands.
+        // A slash inside a size function or quoted family is not a line-height separator.
+        var rest = declaration.Value.AsSpan().Trim();
+        string? posture = null, weight = null;
+        var lineHeight = "normal";
+        while (!rest.IsEmpty)
+        {
+            var end = FindDelimiter(rest, " /\t\r\n\f");
+            if (end <= 0) return; // A font family must follow the size.
+            var token = rest[..end].ToString();
+            rest = rest[end..].TrimStart();
+            var lower = token.ToLowerInvariant();
+            if (TryFontSize(token, parent.Text.FontSize, rootFont, out var size))
+            {
+                if (!rest.IsEmpty && rest[0] == '/')
+                {
+                    rest = rest[1..].TrimStart();
+                    end = FindDelimiter(rest, " \t\r\n\f");
+                    if (end <= 0) return;
+                    lineHeight = rest[..end].ToString();
+                    rest = rest[end..].TrimStart();
+                    if (!lineHeight.Equals("normal", StringComparison.OrdinalIgnoreCase) &&
+                        !TryLength(lineHeight, false, out _) && !(TryNumber(lineHeight, out var multiplier) && multiplier >= 0)) return;
+                }
+                if (rest.IsEmpty || FindDelimiter(rest, "/") >= 0) return;
+                Apply(ref style, new("font-style", posture ?? "normal", declaration.Important), parent, rootFont);
+                Apply(ref style, new("font-weight", weight ?? "normal", declaration.Important), parent, rootFont);
+                style.Text = style.Text with { FontSize = size };
+                Apply(ref style, new("line-height", lineHeight, declaration.Important), parent, rootFont);
+                Apply(ref style, new("font-family", rest.ToString(), declaration.Important), parent, rootFont);
+                return;
+            }
+            if (lower == "normal") continue;
+            if (posture is null && lower is "italic" or "oblique") posture = lower;
+            else if (weight is null && (lower is "bold" or "bolder" or "lighter" || TryNumber(token, out var numeric) && numeric is >= 1 and <= 1000)) weight = lower;
+            else return;
+        }
+    }
+
     private static void Apply(ref HtmlStyle style, Declaration declaration, in HtmlStyle parent, double rootFont)
     {
         var value = declaration.Value;
@@ -1432,6 +1501,9 @@ internal sealed partial class HtmlStyles
                 if (TryColor(value, out var color, parent.Text.Color) || inherit || initial || keyword is "currentcolor" or "unset")
                     style.Text = style.Text with { Color = initial ? HtmlTextStyle.Default.Color : inherit || keyword is "currentcolor" or "unset" ? parent.Text.Color : color };
                 break;
+            case "font":
+                ApplyFont(ref style, declaration, parent, rootFont);
+                break;
             case "font-family":
                 if (inherit || initial || keyword == "unset")
                 {
@@ -1456,14 +1528,8 @@ internal sealed partial class HtmlStyles
             case "font-size":
                 if (inherit || initial || keyword == "unset")
                     style.Text = style.Text with { FontSize = initial ? HtmlTextStyle.Default.FontSize : parent.Text.FontSize };
-                else if (TryLength(value, false, out var size, parent.Text.FontSize, rootFont))
-                    style.Text = style.Text with { FontSize = Math.Clamp(size.Resolve(parent.Text.FontSize, parent.Text.FontSize, rootFont), 1, 512) };
-                else if (keyword is "small" or "medium" or "large" or "x-large" or "xx-large" or "smaller" or "larger")
-                    style.Text = style.Text with { FontSize = Math.Clamp(keyword switch
-                    {
-                        "small" => 13, "medium" => 16, "large" => 18, "x-large" => 24, "xx-large" => 32,
-                        "smaller" => parent.Text.FontSize / 1.2, _ => parent.Text.FontSize * 1.2
-                    }, 1, 512) };
+                else if (TryFontSize(value, parent.Text.FontSize, rootFont, out var size))
+                    style.Text = style.Text with { FontSize = size };
                 break;
             case "font-weight":
                 style.FontWeight = keyword switch
@@ -1729,14 +1795,15 @@ internal sealed partial class HtmlStyles
                 else if (keyword is "auto" or "balance" or "initial" or "unset") style.ColumnFillAuto = keyword == "auto";
                 break;
             case "width":
-                if (keyword is "auto" or "initial" or "unset") style.Width = null;
-                else if (inherit) style.Width = parent.Width;
-                else if (TryLength(value, false, out var widthValue)) style.Width = widthValue;
+                if (keyword is "auto" or "initial" or "unset" or "fit-content")
+                    (style.Width, style.WidthAuto, style.WidthFitContent) = (null, true, keyword == "fit-content");
+                else if (inherit) (style.Width, style.WidthAuto, style.WidthFitContent) = (parent.Width, parent.Width is null, parent.WidthFitContent);
+                else if (TryLength(value, false, out var widthValue)) (style.Width, style.WidthAuto, style.WidthFitContent) = (widthValue, false, false);
                 break;
             case "height":
-                if (keyword is "auto" or "initial" or "unset") style.Height = null;
-                else if (inherit) style.Height = parent.Height;
-                else if (TryLength(value, false, out var heightValue)) style.Height = heightValue;
+                if (keyword is "auto" or "initial" or "unset") (style.Height, style.HeightAuto) = (null, true);
+                else if (inherit) (style.Height, style.HeightAuto) = (parent.Height, parent.Height is null);
+                else if (TryLength(value, false, out var heightValue)) (style.Height, style.HeightAuto) = (heightValue, false);
                 break;
             case "min-width": case "max-width": case "min-height": case "max-height":
                 if (keyword is "none" or "auto" or "initial" or "unset" || TryLength(value, false, out _))
@@ -2159,15 +2226,15 @@ internal sealed partial class HtmlStyles
     private static bool TryEdges(string value, bool negative, out CssEdges edges)
     {
         edges = default;
-        var parts = value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length is < 1 or > 4)
+        var parts = CssTokens(value);
+        if (parts.Count is < 1 or > 4)
             return false;
         Span<CssLength> lengths = stackalloc CssLength[4];
-        for (var i = 0; i < parts.Length; i++)
+        for (var i = 0; i < parts.Count; i++)
             if (!TryEdge(parts[i], negative, out lengths[i]))
                 return false;
-        edges = new(lengths[0], parts.Length > 1 ? lengths[1] : lengths[0],
-            parts.Length > 2 ? lengths[2] : lengths[0], parts.Length > 3 ? lengths[3] : parts.Length > 1 ? lengths[1] : lengths[0]);
+        edges = new(lengths[0], parts.Count > 1 ? lengths[1] : lengths[0],
+            parts.Count > 2 ? lengths[2] : lengths[0], parts.Count > 3 ? lengths[3] : parts.Count > 1 ? lengths[1] : lengths[0]);
         return true;
     }
 
@@ -2189,11 +2256,11 @@ internal sealed partial class HtmlStyles
         if (!value.AsSpan().ContainsAny('v', 'V') || name is not (
             "width" or "height" or "min-width" or "max-width" or "min-height" or "max-height" or
             "inset" or "top" or "right" or "bottom" or "left" or "transform" or "transform-origin" or "filter" or "clip-path" or
-            "margin" or "margin-top" or "margin-right" or "margin-bottom" or "margin-left" or
+            "margin" or "margin-top" or "margin-right" or "margin-bottom" or "margin-left" or "margin-block" or "margin-inline" or
             "margin-block-start" or "margin-block-end" or "margin-inline-start" or "margin-inline-end" or
-            "padding" or "padding-top" or "padding-right" or "padding-bottom" or "padding-left" or
+            "padding" or "padding-top" or "padding-right" or "padding-bottom" or "padding-left" or "padding-block" or "padding-inline" or
             "padding-block-start" or "padding-block-end" or "padding-inline-start" or "padding-inline-end" or
-            "font-size" or "line-height" or "letter-spacing" or "word-spacing" or "text-indent" or "vertical-align" or
+            "font" or "font-size" or "line-height" or "letter-spacing" or "word-spacing" or "text-indent" or "vertical-align" or
             "columns" or "column-width" or "gap" or "row-gap" or "column-gap" or "flex" or "flex-basis" or
             "grid-template-rows" or "grid-template-columns" or "box-shadow" or "text-shadow" or "outline" or "outline-offset" or "outline-width") &&
             !name.StartsWith("border", StringComparison.Ordinal)) return value;

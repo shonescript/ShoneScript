@@ -62,6 +62,41 @@ public sealed class HtmlStyleCascadeTests
     }
 
     [Fact]
+    public void FontShorthandExpandsVariablesAndParticipatesInTheLonghandCascade()
+    {
+        var style = Compute("""
+            <style>
+              :root { --display: "Display Face", sans-serif }
+              h1 { font-size: 36px; font: italic 650 clamp(64px, 12vw, 128px) / 1.25 var(--display); font-weight: 700 }
+              h1 { font: 32px / invalid serif }
+            </style>
+            <h1 id=target>Heading</h1>
+            """);
+        Assert.Equal(100.8, style.Text.FontSize, 6);
+        Assert.Equal(700, style.FontWeight);
+        Assert.True(style.Text.Italic);
+        Assert.True(style.UnitlessLineHeight);
+        Assert.Equal(1.25, style.LineHeight!.Value.Value);
+        Assert.Equal("Display Face", style.Text.FontFamily);
+        Assert.Equal("\"Display Face\", sans-serif", style.FontFamilyList);
+    }
+
+    [Fact]
+    public void FontShorthandResetsInheritedWeightStyleAndLineHeight()
+    {
+        var style = Compute("""
+            <div style="font: italic bold 20px/2 serif">
+              <span id=target style="font: 13px 'A/B', monospace">Code</span>
+            </div>
+            """);
+        Assert.Equal(13, style.Text.FontSize);
+        Assert.Equal(400, style.FontWeight);
+        Assert.False(style.Text.Italic);
+        Assert.Null(style.LineHeight);
+        Assert.Equal("A/B", style.Text.FontFamily);
+    }
+
+    [Fact]
     public void SideDeclarationsOverrideOnlyTheirOwnTableCellDefaults()
     {
         var style = Compute("""

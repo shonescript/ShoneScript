@@ -175,19 +175,21 @@ public sealed class HtmlAwAUILayoutTests
     }
 
     [Theory]
-    [InlineData("cover", true)]
-    [InlineData("contain", false)]
-    public async Task DynamicCssLoadsOneRelativeBackgroundAndRepaints(string sizing, bool fillsCorner)
+    [InlineData("cover", true, false)]
+    [InlineData("contain", false, false)]
+    [InlineData("cover", true, true)]
+    [InlineData("contain", false, true)]
+    public async Task DynamicCssLoadsOneRelativeBackgroundAndRepaints(string sizing, bool fillsCorner, bool shorthand)
     {
+        var image = shorthand ? $"background:url(\"/wall.svg\") center/{sizing} no-repeat" : "background-image:url(\"/wall.svg\")";
+        var longhands = shorthand ? "" : $"background-size:{sizing};background-position:center;background-repeat:no-repeat";
         await using var server = new StaticHtmlServer($$"""
-            <style>body{margin:0;background:white} .tile{width:80px;height:80px;background-size:{{sizing}};background-position:center;background-repeat:no-repeat}</style>
+            <style>body{margin:0;background:white} .tile{width:80px;height:80px;{{longhands}}}</style>
             <div class='tile'></div><div class='tile'></div>
             <script>
-              indexedDB.open('image-cache').onerror = function() {
-                var sheet = document.createElement('style');
-                sheet.textContent = '.tile { background-image:url("/wall.svg") !important }';
-                document.head.appendChild(sheet);
-              };
+              var sheet = document.createElement('style');
+              sheet.textContent = '.tile { {{image}} !important }';
+              document.head.appendChild(sheet);
             </script>
             """);
         using var browser = new HtmlBrowser(new HtmlBrowserOptions { ScriptMode = HtmlBrowserScriptMode.TrustedInProcess });
