@@ -189,11 +189,6 @@ internal sealed partial class HtmlScriptHost
             var matches = Element(e).QuerySelectorAll(Arg(a, 0).ToJsString()).ToArray();
             return NodeList(() => matches);
         });
-        Method(_elementPrototype, "replaceWith", 0, (e, a) =>
-        {
-            ReplaceWith(Element(e), a);
-            return JsValue.Undefined;
-        });
         Method(_elementPrototype, "focus", 0, (e, _) =>
         {
             var element = Element(e);

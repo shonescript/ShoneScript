@@ -59,6 +59,25 @@ public sealed class HtmlWebComponentsTests
     [Theory]
     [InlineData(JsEngineEnum.ShoneJs)]
     [InlineData(JsEngineEnum.ClearScriptV8)]
+    [InlineData(JsEngineEnum.Jaunt)]
+    public void AdjacentMarkupAndReplacementNotifyOnlyAffectedCustomElements(JsEngineEnum engine) => Check(engine, """
+        const host = document.getElementById('host');
+        let log = '';
+        class Item extends HTMLElement {
+            connectedCallback() { log += '+' + this.id; }
+            disconnectedCallback() { log += '-' + this.id; }
+        }
+        customElements.define('x-item', Item);
+        host.insertAdjacentHTML('beforeend', '<x-item id="a"></x-item>');
+        const kept = host.firstChild;
+        kept.insertAdjacentHTML('afterend', '<div><x-item id="b"></x-item></div>');
+        kept.nextSibling.replaceChildren();
+        document.title = log;
+        """, "+a+b-b");
+
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
     public void ConstructorsInitializeExistingElementsAndTheirShadowContent(JsEngineEnum engine) => Check(engine, """
         const host = document.getElementById('host');
         host.innerHTML = '<feed-card></feed-card>';

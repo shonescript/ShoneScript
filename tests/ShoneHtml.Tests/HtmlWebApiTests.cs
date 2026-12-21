@@ -244,6 +244,156 @@ public sealed class HtmlWebApiTests
         Assert.Equal("PASS", page.Title);
     }
 
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
+    [InlineData(JsEngineEnum.Jaunt)]
+    public void AdjacentInsertionPreservesNodesAndParsesInTheDestinationContext(JsEngineEnum engine)
+    {
+        var errors = new List<HtmlScriptError>();
+        using var page = HtmlPage.Parse("""
+            <main><div><b>old</b></div></main><table><tbody><tr></tr></tbody></table>
+            <script>
+              const host = document.querySelector('main');
+              const target = host.firstChild;
+              const kept = target.firstChild;
+              target.insertAdjacentHTML('beforebegin', 'A<i>B</i>');
+              target.insertAdjacentHTML('AFTERBEGIN', '<em>C</em>');
+              target.insertAdjacentHTML('beforeend', 'D&amp;');
+              target.insertAdjacentHTML('afterend', '<span>E</span>F');
+              if (host.textContent !== 'ABColdD&EF' || kept !== target.firstChild.nextSibling)
+                throw new Error('wrong order or replaced nodes');
+              target.insertAdjacentText('afterbegin', '<u>&amp;');
+              if (target.firstChild.data !== '<u>&amp;' || target.querySelector('u')) throw new Error('literal text');
+              const moved = host.querySelector('i');
+              if (target.insertAdjacentElement('afterend', moved) !== moved || target.nextSibling !== moved)
+                throw new Error('move element');
+              const row = document.querySelector('tr');
+              row.insertAdjacentHTML('afterend', '<tr><td>cell</td></tr>');
+              if (row.nextSibling.firstChild.localName !== 'td') throw new Error('table context');
+              document.body.insertAdjacentHTML('afterbegin', '<svg><symbol id="icon"></symbol></svg>');
+              const svg = document.body.firstChild;
+              svg.insertAdjacentHTML('beforeend', '<use xlink:href="#icon"></use>');
+              if (svg.lastChild.namespaceURI !== 'http://www.w3.org/2000/svg' ||
+                  svg.lastChild.getAttributeNS('http://www.w3.org/1999/xlink', 'href') !== '#icon')
+                throw new Error('SVG context');
+              document.title = 'PASS';
+              target.insertAdjacentHTML('beforeend', '<script>document.title="executed";<\/script>');
+            </script>
+            """, new() { ScriptEngine = engine, OnScriptError = errors.Add });
+        Assert.Empty(errors);
+        Assert.Equal("PASS", page.Title);
+    }
+
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
+    [InlineData(JsEngineEnum.Jaunt)]
+    public void AdjacentInsertionHandlesInvalidPositionsAndDetachedTargets(JsEngineEnum engine)
+    {
+        var errors = new List<HtmlScriptError>();
+        using var page = HtmlPage.Parse("""
+            <script>
+              const target = document.createElement('div');
+              function expect(name, action) {
+                try { action(); } catch (error) {
+                  if (error.name === name && (name === 'TypeError' || error instanceof DOMException)) return;
+                  throw error;
+                }
+                throw new Error('expected ' + name);
+              }
+              expect('SyntaxError', () => target.insertAdjacentHTML('inside', 'x'));
+              expect('SyntaxError', () => target.insertAdjacentText(' beforeend', 'x'));
+              expect('TypeError', () => target.insertAdjacentHTML('beforeend'));
+              expect('HierarchyRequestError', () => target.insertAdjacentElement('beforeend', target));
+              expect('NoModificationAllowedError', () => target.insertAdjacentHTML('beforebegin', 'x'));
+              expect('NoModificationAllowedError', () => document.documentElement.insertAdjacentHTML('afterend', 'x'));
+              expect('HierarchyRequestError', () => document.documentElement.insertAdjacentText('afterend', 'x'));
+              if (target.insertAdjacentElement('afterend', document.createElement('i')) !== null ||
+                  target.insertAdjacentText('beforebegin', 'x') !== undefined) throw new Error('detached target');
+              const fragment = document.createDocumentFragment();
+              fragment.append(target);
+              target.insertAdjacentHTML('afterend', '<strong>ok</strong>');
+              document.title = fragment.lastChild.textContent;
+            </script>
+            """, new() { ScriptEngine = engine, OnScriptError = errors.Add });
+        Assert.Empty(errors);
+        Assert.Equal("ok", page.Title);
+    }
+
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
+    [InlineData(JsEngineEnum.Jaunt)]
+    public void SiblingAndParentMutationsMoveNodesAndPreserveTheInsertionPoint(JsEngineEnum engine)
+    {
+        var errors = new List<HtmlScriptError>();
+        using var page = HtmlPage.Parse("""
+            <!doctype html><main><i>A</i><b>B</b><em>C</em><u>D</u></main>
+            <script>
+              const host = document.querySelector('main');
+              const a = host.firstChild, b = a.nextSibling, c = b.nextSibling, d = c.nextSibling;
+              b.after(c, '1', a, c);
+              if (host.textContent !== 'B1ACD') throw new Error('after with repeated arguments');
+              c.before(b, c, '2');
+              if (host.textContent !== '1ABC2D') throw new Error('before with self');
+              const text = host.firstChild;
+              text.after('<x>');
+              text.replaceWith('3');
+              if (host.textContent !== '3<x>ABC2D') throw new Error('text siblings');
+              const fragment = document.createDocumentFragment();
+              fragment.replaceChildren(a, '4', b);
+              host.replaceChildren(d, fragment, '5');
+              if (host.textContent !== 'DA4B5' || c.isConnected || fragment.hasChildNodes()) throw new Error('replace');
+              host.lastChild.remove();
+              host.replaceChildren();
+              if (host.hasChildNodes()) throw new Error('clear');
+              const comment = document.createComment('moved');
+              document.prepend(comment);
+              document.doctype.after(comment);
+              if (comment.nextSibling !== document.documentElement) throw new Error('document order');
+              document.append(comment);
+              if (document.lastChild !== comment) throw new Error('document append');
+              try { document.replaceChildren(a, b); } catch (error) {
+                if (document.body && error.name === 'HierarchyRequestError') document.title = 'PASS';
+              }
+            </script>
+            """, new() { ScriptEngine = engine, OnScriptError = errors.Add });
+        Assert.Empty(errors);
+        Assert.Equal("PASS", page.Title);
+    }
+
+    [Theory]
+    [InlineData(JsEngineEnum.ShoneJs)]
+    [InlineData(JsEngineEnum.ClearScriptV8)]
+    [InlineData(JsEngineEnum.Jaunt)]
+    public void AdjacentTextSupportsCharacterEditsSplitAndNormalization(JsEngineEnum engine)
+    {
+        var errors = new List<HtmlScriptError>();
+        using var page = HtmlPage.Parse("""
+            <main><i></i><b></b></main>
+            <script>
+              const host = document.querySelector('main');
+              host.firstChild.insertAdjacentText('afterend', 'abcd');
+              const text = host.firstChild.nextSibling;
+              text.deleteData(1, 1);
+              text.insertData(1, 'B');
+              text.appendData('!');
+              text.replaceData(2, 2, 'CD');
+              if (text.substringData(1, 100) !== 'BCD!') throw new Error('data edits');
+              const tail = text.splitText(2);
+              if (tail.data !== 'CD!' || tail.wholeText !== 'aBCD!' || text.nextElementSibling !== host.lastChild ||
+                  tail.previousElementSibling !== host.firstChild) throw new Error('adjacent text');
+              host.normalize();
+              if (tail.parentNode !== null || text.data !== 'aBCD!' || host.childNodes.length !== 3)
+                throw new Error('normalize');
+              try { text.deleteData(-1, 2); } catch (error) { document.title = error.name; }
+            </script>
+            """, new() { ScriptEngine = engine, OnScriptError = errors.Add });
+        Assert.Empty(errors);
+        Assert.Equal("IndexSizeError", page.Title);
+    }
+
     [Fact]
     public void ReplaceWithMovesNodesAndInsertsLiteralTextInArgumentOrder()
     {

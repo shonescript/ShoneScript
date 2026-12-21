@@ -442,17 +442,6 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             MarkDomDirty(element, name);
             return JsValue.Undefined;
         });
-        Method(_elementPrototype, "remove", 0, (receiver, _) =>
-        {
-            var element = Element(receiver);
-            if (element.Parent is { } parent)
-            {
-                parent.RemoveChild(element);
-                ReactToTreeChange(CustomCandidates(element));
-                MarkDomDirty(parent);
-            }
-            return JsValue.Undefined;
-        });
     }
 
     private void AttributeProperty(string property, string attribute) =>

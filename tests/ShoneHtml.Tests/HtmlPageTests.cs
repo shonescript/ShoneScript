@@ -431,15 +431,19 @@ public sealed class HtmlPageTests
         Assert.Equal("Fragmenttail", Element(page, "host").TextContent);
     }
 
-    [Fact]
-    public async Task OuterHtmlLimitsRejectUncommittedMutations()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MarkupLimitsRejectUncommittedMutations(bool adjacent)
     {
-        await using var server = new BrowserHttpFixture(_ => BrowserHttpFixture.Response.Text("""
+        await using var server = new BrowserHttpFixture(_ => BrowserHttpFixture.Response.Text($$"""
             <title>limits:</title><main><div id="target">original</div></main>
             <script>
                 const target = document.getElementById('target');
                 function attempt(markup, kind) {
-                    try { target.outerHTML = markup; }
+                    try {
+                        {{(adjacent ? "target.insertAdjacentHTML('beforeend', markup)" : "target.outerHTML = markup")}};
+                    }
                     catch (error) {
                         if (error.name === 'TypeError' && target.isConnected) document.title += kind;
                     }

@@ -28,11 +28,11 @@ internal sealed partial class HtmlScriptHost
 
     private void CheckInsert(INode parent, INode child, bool includeRoot = true)
     {
-        if (child is IShadowRoot) throw new JsException(Error("HierarchyRequestError", "Cannot insert a shadow root"));
+        if (child is IShadowRoot) throw new JsException(NewDomException("HierarchyRequestError", "Cannot insert a shadow root"));
         var depth = 0;
         for (INode? ancestor = parent; ancestor is not null; ancestor = ComposedParent(ancestor))
         {
-            if (ReferenceEquals(child, ancestor)) throw new JsException(Error("HierarchyRequestError", "A child cannot contain its parent"));
+            if (ReferenceEquals(child, ancestor)) throw new JsException(NewDomException("HierarchyRequestError", "A child cannot contain its parent"));
             depth++;
         }
         if (BrowserOptions is not { } options) return;
@@ -137,56 +137,18 @@ internal sealed partial class HtmlScriptHost
         foreach (var child in staging.ChildNodes.ToArray()) element.AppendChild(child);
     }
 
-    private void ReplaceWith(IElement element, JsValue[] args)
+    private IDocumentFragment StageMarkup(INode parent, string html, bool adjacent = false)
     {
-        var values = new object[args.Length];
-        for (var i = 0; i < args.Length; i++)
-            values[i] = args[i].Data is NodeObject wrapper ? wrapper.Node : args[i].ToJsString();
-        if (element.Parent is not { } parent) return;
-
-        var replacements = new INode[values.Length];
-        for (var i = 0; i < values.Length; i++)
-            replacements[i] = values[i] is INode node ? node : CreateText((string)values[i], element.Owner);
-        var moving = new HashSet<INode>(replacements, ReferenceEqualityComparer.Instance);
-        var next = element.NextSibling;
-        while (next is not null && moving.Contains(next)) next = next.NextSibling;
-
-        foreach (var replacement in moving)
-        {
-            if (replacement.NodeType is NodeType.Document or NodeType.DocumentType)
-                throw TypeError("Invalid replacement node");
-            for (INode? ancestor = parent; ancestor is not null; ancestor = ancestor.Parent)
-                if (ReferenceEquals(ancestor, replacement)) throw TypeError("A replacement cannot contain its parent");
-            CheckInsert(parent, replacement);
-        }
-
-        if (parent is IDocument)
-        {
-            var children = replacements.SelectMany(node => node.NodeType == NodeType.DocumentFragment
-                    ? node.ChildNodes.AsEnumerable() : [node]).ToHashSet<INode>(ReferenceEqualityComparer.Instance);
-            if (children.Any(node => node.NodeType is not (NodeType.Element or NodeType.Comment or NodeType.ProcessingInstruction)) ||
-                children.Count(node => node.NodeType == NodeType.Element) > 1)
-                throw TypeError("Invalid document element replacement");
-        }
-
-        var changes = CustomCandidates([element, .. replacements]);
-        if (replacements.Length == 1)
-        {
-            if (!ReferenceEquals(replacements[0], element)) parent.ReplaceChild(replacements[0], element);
-        }
-        else if (replacements.Length == 0)
-        {
-            parent.RemoveChild(element);
-        }
-        else
-        {
-            var fragment = element.Owner!.CreateDocumentFragment();
-            foreach (var replacement in replacements) fragment.AppendChild(replacement);
-            if (ReferenceEquals(element.Parent, parent)) parent.ReplaceChild(fragment, element);
-            else parent.InsertBefore(fragment, next);
-        }
-        ReactToTreeChange(changes);
-        MarkDomDirty(parent);
+        CheckDomText(html, "Markup", checkUtf8: true);
+        var owner = parent.Owner!;
+        // Fragment parents and adjacent insertions into <html> use a body context.
+        var context = parent as IElement;
+        if (context is null || adjacent && context is IHtmlHtmlElement)
+            context = owner.CreateElement("body");
+        var staging = owner.CreateDocumentFragment();
+        foreach (var child in new HtmlParser().ParseFragment(html, context).ToArray()) staging.AppendChild(child);
+        CheckInsert(parent, staging);
+        return AccountNode(staging, includeRoot: false);
     }
 
     private void SetOuterHtml(IElement element, string html)
@@ -194,14 +156,7 @@ internal sealed partial class HtmlScriptHost
         if (element.Parent is not { } parent) return;
         if (parent is IDocument)
             throw new JsException(JsValue.From(new JsError("NoModificationAllowedError", "Cannot replace an element whose parent is the document")));
-        CheckDomText(html, "Markup", checkUtf8: true);
-
-        // A fragment parent uses an HTML body as its parsing context, not the replaced element.
-        var context = parent as IElement ?? element.Owner!.CreateElement("body");
-        var staging = element.Owner!.CreateDocumentFragment();
-        foreach (var child in new HtmlParser().ParseFragment(html, context).ToArray()) staging.AppendChild(child);
-        CheckInsert(parent, staging);
-        AccountNode(staging, includeRoot: false);
+        var staging = StageMarkup(parent, html);
         var changes = CustomCandidates(element, staging);
         parent.ReplaceChild(staging, element);
         ReactToTreeChange(changes);

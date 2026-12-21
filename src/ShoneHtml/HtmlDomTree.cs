@@ -23,14 +23,45 @@ internal sealed partial class HtmlScriptHost
             CheckDomText(value, "Comment");
             return Wrap(AccountNode(_page.Document.CreateComment(value)));
         }, _commentPrototype);
-        Accessor(character, "data", e => NullableString(Node(e).NodeValue), (e, v) =>
+        Accessor(character, "data", e => JsValue.From(CharacterData(e).Data), (e, v) =>
         {
+            var node = CharacterData(e);
             var value = v.Type == JsType.Null ? "" : v.ToJsString();
             CheckDomText(value, "Character data");
-            Node(e).NodeValue = value;
-            MarkDomDirty(Node(e));
+            node.Data = value;
+            MarkDomDirty(node);
         });
-        Accessor(character, "length", e => JsValue.From((double)(Node(e).NodeValue?.Length ?? 0)));
+        Accessor(character, "length", e => JsValue.From((double)CharacterData(e).Length));
+        Accessor(character, "previousElementSibling", e => Wrap(CharacterData(e).PreviousElementSibling));
+        Accessor(character, "nextElementSibling", e => Wrap(CharacterData(e).NextElementSibling));
+        Method(character, "substringData", 2, (e, a) => EditCharacterData(CharacterData(e), a, DataOperation.Substring));
+        Method(character, "appendData", 1, (e, a) => EditCharacterData(CharacterData(e), a, DataOperation.Append));
+        Method(character, "insertData", 2, (e, a) => EditCharacterData(CharacterData(e), a, DataOperation.Insert));
+        Method(character, "deleteData", 2, (e, a) => EditCharacterData(CharacterData(e), a, DataOperation.Delete));
+        Method(character, "replaceData", 3, (e, a) => EditCharacterData(CharacterData(e), a, DataOperation.Replace));
+        Accessor(_textPrototype, "wholeText", e => JsValue.From(TextNode(e).Text));
+        Method(_textPrototype, "splitText", 1, (e, a) =>
+        {
+            var text = TextNode(e);
+            if (a.Length == 0) throw TypeError("Expected a text offset");
+            var offset = CharacterOffset(text, a[0]);
+            var rest = CreateText(text.Data[offset..], text.Owner);
+            if (text.Parent is { } parent)
+            {
+                CheckInsert(parent, rest);
+                parent.InsertBefore(rest, text.NextSibling);
+            }
+            text.Data = text.Data[..offset];
+            MarkDomDirty(text.Parent ?? text);
+            return Wrap(rest);
+        });
+        Method(_nodePrototype, "normalize", 0, (e, _) =>
+        {
+            var node = Node(e);
+            node.Normalize();
+            MarkDomDirty(node);
+            return JsValue.Undefined;
+        });
         Constructor("Document", 0, _ => throw TypeError("Illegal constructor"), _documentPrototype);
         Constructor("DocumentFragment", 0, _ => Wrap(AccountNode(_page.Document.CreateDocumentFragment())), _fragmentPrototype);
 
@@ -41,34 +72,23 @@ internal sealed partial class HtmlScriptHost
             var matches = Fragment(e).QuerySelectorAll(Arg(a, 0).ToJsString()).ToArray();
             return NodeList(() => matches);
         });
-        foreach (var prototype in new[] { _elementPrototype, _fragmentPrototype })
+        foreach (var prototype in new[] { _elementPrototype, _fragmentPrototype, _documentPrototype })
         {
-            Method(prototype, "prepend", 0, (e, a) => InsertChildren(Node(e), a, prepend: true));
-            Method(prototype, "append", 0, (e, a) => InsertChildren(Node(e), a, prepend: false));
+            Method(prototype, "prepend", 0, (e, a) => MutateChildren(Node(e), a, ChildMutation.Prepend));
+            Method(prototype, "append", 0, (e, a) => MutateChildren(Node(e), a, ChildMutation.Append));
+            Method(prototype, "replaceChildren", 0, (e, a) => MutateChildren(Node(e), a, ChildMutation.ReplaceChildren));
+        }
+        foreach (var prototype in new[] { _elementPrototype, character, _documentTypePrototype })
+        {
+            Method(prototype, "before", 0, (e, a) => MutateChildren(Node(e), a, ChildMutation.Before));
+            Method(prototype, "after", 0, (e, a) => MutateChildren(Node(e), a, ChildMutation.After));
+            Method(prototype, "replaceWith", 0, (e, a) => MutateChildren(Node(e), a, ChildMutation.ReplaceWith));
+            Method(prototype, "remove", 0, (e, _) => MutateChildren(Node(e), [], ChildMutation.ReplaceWith));
         }
         Method(_elementPrototype, "getHTML", 0, (e, _) => JsValue.From(Element(e).InnerHtml));
-        Method(_elementPrototype, "insertAdjacentElement", 2, (e, args) =>
-        {
-            var target = Element(e);
-            var child = Element(Arg(args, 1));
-            (INode? parent, INode? before) = Arg(args, 0).ToJsString().ToLowerInvariant() switch
-            {
-                "beforebegin" => (target.Parent, target),
-                "afterbegin" => (target, target.FirstChild),
-                "beforeend" => (target, null),
-                "afterend" => (target.Parent, target.NextSibling),
-                _ => throw new JsException(Error("SyntaxError", "Invalid insertion position"))
-            };
-            if (parent is null) return JsValue.Null;
-            CheckInsert(parent, child);
-            var previous = child.Parent;
-            var changes = CustomCandidates(child);
-            parent.InsertBefore(child, before);
-            ReactToTreeChange(changes);
-            MarkDomDirty(previous);
-            MarkDomDirty(parent);
-            return Wrap(child);
-        });
+        Method(_elementPrototype, "insertAdjacentElement", 2, (e, a) => InsertAdjacent(Element(e), a, AdjacentKind.Element));
+        Method(_elementPrototype, "insertAdjacentText", 2, (e, a) => InsertAdjacent(Element(e), a, AdjacentKind.Text));
+        Method(_elementPrototype, "insertAdjacentHTML", 2, (e, a) => InsertAdjacent(Element(e), a, AdjacentKind.Html));
         Method(_elementPrototype, "toggleAttribute", 1, (e, a) =>
         {
             var element = Element(e);
@@ -80,14 +100,78 @@ internal sealed partial class HtmlScriptHost
             var force = a.Length == 1 ? !had : a[1].ToBoolean();
             if (force == had) return JsValue.From(had);
             if (force) element.SetAttribute(name, ""); else element.RemoveAttribute(name);
-            ResetCanvasDimension(element, name);
-            if (element is AngleSharp.Html.Dom.IHtmlImageElement image && name.Equals("src", StringComparison.OrdinalIgnoreCase))
-                UpdateImageSource(image);
+            OnPlainAttributeChanged(element, name, removed: !force);
             MarkDomDirty(element, name);
             return JsValue.From(force);
         });
         BindTraversal();
         BindDomSerialization();
+    }
+
+    private static ICharacterData CharacterData(JsValue value) => Node(value) as ICharacterData ?? throw TypeError("Expected character data");
+    private static IText TextNode(JsValue value) => Node(value) as IText ?? throw TypeError("Expected a text node");
+
+    private int CharacterOffset(ICharacterData node, JsValue value)
+    {
+        var offset = DomUnsignedLong(value);
+        if (offset > node.Length) throw new JsException(NewDomException("IndexSizeError", "Offset exceeds the length of the data"));
+        return (int)offset;
+    }
+
+    private enum DataOperation { Substring, Append, Insert, Delete, Replace }
+
+    private JsValue EditCharacterData(ICharacterData node, JsValue[] args, DataOperation operation)
+    {
+        var required = operation switch { DataOperation.Append => 1, DataOperation.Replace => 3, _ => 2 };
+        if (args.Length < required) throw TypeError("Missing character data arguments");
+        var start = operation == DataOperation.Append ? node.Length : CharacterOffset(node, args[0]);
+        var count = operation is DataOperation.Append or DataOperation.Insert
+            ? 0 : (int)Math.Min(DomUnsignedLong(args[1]), (uint)(node.Length - start));
+        if (operation == DataOperation.Substring) return JsValue.From(node.Data.Substring(start, count));
+        var value = operation == DataOperation.Delete ? "" : args[required - 1].ToJsString();
+        var result = string.Concat(node.Data.AsSpan(0, start), value, node.Data.AsSpan(start + count));
+        CheckDomText(result, "Character data");
+        node.Data = result;
+        MarkDomDirty(node);
+        return JsValue.Undefined;
+    }
+
+    private enum AdjacentKind { Element, Text, Html }
+
+    private JsValue InsertAdjacent(IElement target, JsValue[] args, AdjacentKind kind)
+    {
+        if (args.Length < 2) throw TypeError("Expected an insertion position and content");
+        var position = args[0].ToJsString();
+        var element = kind == AdjacentKind.Element ? Element(args[1]) : null;
+        var text = element is null ? args[1].ToJsString() : "";
+        (INode? parent, INode? before) = position.ToLowerInvariant() switch
+        {
+            "beforebegin" => (target.Parent, target),
+            "afterbegin" => (target, target.FirstChild),
+            "beforeend" => (target, null),
+            "afterend" => (target.Parent, target.NextSibling),
+            _ => throw new JsException(NewDomException("SyntaxError", "Invalid insertion position"))
+        };
+        if (kind == AdjacentKind.Html && parent is null or IDocument)
+            throw new JsException(NewDomException("NoModificationAllowedError", "Cannot insert markup without a non-document parent"));
+        if (parent is null) return element is null ? JsValue.Undefined : JsValue.Null;
+        if (parent is IDocument)
+            throw new JsException(NewDomException("HierarchyRequestError", "Cannot insert text or a second document element"));
+
+        INode child;
+        if (kind == AdjacentKind.Html) child = StageMarkup(parent, text, adjacent: true);
+        else
+        {
+            child = element ?? CreateText(text, target.Owner);
+            CheckInsert(parent, child);
+        }
+        var previous = child.Parent;
+        var changes = CustomCandidates(child);
+        parent.InsertBefore(child, ReferenceEquals(before, child) ? child.NextSibling : before);
+        ReactToTreeChange(changes);
+        if (previous is not null && previous != parent) MarkDomDirty(previous);
+        MarkDomDirty(parent);
+        return element is null ? JsValue.Undefined : Wrap(element);
     }
 
     private static bool IsDomName(string text)
@@ -98,31 +182,88 @@ internal sealed partial class HtmlScriptHost
 
     private static IDocumentFragment Fragment(JsValue value) => Node(value) as IDocumentFragment ?? throw TypeError("Expected a document fragment");
 
-    private JsValue InsertChildren(INode parent, JsValue[] args, bool prepend)
+    private enum ChildMutation { Prepend, Append, ReplaceChildren, Before, After, ReplaceWith }
+
+    private JsValue MutateChildren(INode target, JsValue[] args, ChildMutation operation)
     {
-        if (parent is not (IDocumentFragment or IElement)) throw TypeError("Expected a parent node");
-        if (args.Length == 0) return JsValue.Undefined;
-        var children = args.Select(arg => arg.Data is NodeObject node ? node.Node : CreateText(arg.ToJsString(), parent.Owner)).ToArray();
-        foreach (var child in children)
+        var sibling = operation is ChildMutation.Before or ChildMutation.After or ChildMutation.ReplaceWith;
+        if (sibling && target is not (IElement or ICharacterData or IDocumentType)) throw TypeError("Expected a child node");
+        if (!sibling && target is not IParentNode) throw TypeError("Expected a parent node");
+        var owner = target as IDocument ?? target.Owner!;
+        var children = new INode[args.Length];
+        for (var i = 0; i < args.Length; i++)
+            children[i] = args[i].Data is NodeObject node ? node.Node : CreateText(args[i].ToJsString(), owner);
+        var parent = sibling ? target.Parent : target;
+        if (parent is null) return JsValue.Undefined;
+        var replaceAll = operation == ChildMutation.ReplaceChildren;
+        var replace = operation == ChildMutation.ReplaceWith;
+        if (children.Length == 0 && !replaceAll)
         {
-            if (child is IDocument or IDocumentType) throw TypeError("Invalid child node");
-            for (INode? ancestor = parent; ancestor is not null; ancestor = ancestor.Parent)
-                if (ReferenceEquals(ancestor, child)) throw TypeError("A child cannot contain its parent");
+            if (replace)
+            {
+                parent.RemoveChild(target);
+                ReactToTreeChange(CustomCandidates(target));
+                MarkDomDirty(parent);
+            }
+            return JsValue.Undefined;
+        }
+
+        var moving = new HashSet<INode>(children, ReferenceEqualityComparer.Instance);
+        HashSet<INode>? oldParents = null;
+        foreach (var child in moving)
+        {
+            if (child is IDocument or IAttr || child is IDocumentType && (parent is not IDocument || children.Length != 1))
+                throw new JsException(NewDomException("HierarchyRequestError", "Invalid child node"));
+            if (replace && child.Contains(parent)) throw TypeError("A replacement cannot contain its parent");
             CheckInsert(parent, child);
+            if (child.Parent is { } previousParent && previousParent != parent)
+                (oldParents ??= new(ReferenceEqualityComparer.Instance)).Add(previousParent);
         }
-        // Convert the arguments to a single node first, so moving an existing first child
-        // does not change which nodes come after the inserted sequence.
-        var changes = CustomCandidates(children);
-        var fragment = parent.Owner!.CreateDocumentFragment();
-        foreach (var child in children)
+        // Find the first surviving reference node before moving any arguments.
+        var before = operation switch
         {
-            MarkDomDirty(child.Parent);
-            fragment.AppendChild(child);
+            ChildMutation.Prepend => parent.FirstChild,
+            ChildMutation.Before => target,
+            ChildMutation.After or ChildMutation.ReplaceWith => target.NextSibling,
+            _ => null
+        };
+        while (before is not null && moving.Contains(before)) before = before.NextSibling;
+        if (parent is IDocument document)
+            ValidateDocumentChildren(document, children, before, replaceAll, replace ? target : null);
+
+        var previous = replaceAll ? CustomChildren(parent) : replace ? CustomCandidates(target) : null;
+        var changes = CustomCandidates(children);
+        INode? insertion = null;
+        if (children.Length == 1) insertion = children[0];
+        else if (children.Length > 1)
+        {
+            insertion = owner.CreateDocumentFragment();
+            foreach (var child in children) insertion.AppendChild(child);
         }
-        parent.InsertBefore(fragment, prepend ? parent.FirstChild : null);
+        if (replaceAll)
+        {
+            foreach (var child in parent.ChildNodes.ToArray()) parent.RemoveChild(child);
+        }
+        else if (replace && target.Parent == parent) parent.RemoveChild(target);
+        if (insertion is not null) parent.InsertBefore(insertion, before);
+        ReactToTreeChange(previous);
         ReactToTreeChange(changes);
+        if (oldParents is not null)
+            foreach (var oldParent in oldParents) MarkDomDirty(oldParent);
         MarkDomDirty(parent);
         return JsValue.Undefined;
+    }
+
+    private void ValidateDocumentChildren(IDocument document, INode[] children, INode? before, bool replaceAll, INode? replaced)
+    {
+        // Check the final document order before detaching anything from the live tree.
+        var inserted = children.SelectMany(node => node is IDocumentFragment ? node.ChildNodes.AsEnumerable() : [node])
+            .Distinct<INode>(ReferenceEqualityComparer.Instance).ToArray();
+        var result = document.ChildNodes.Where(node => !replaceAll && node != replaced && !inserted.Contains(node)).ToList();
+        result.InsertRange(before is null ? result.Count : result.IndexOf(before), inserted);
+        if (result.Any(node => node is IText) || result.Count(node => node is IElement) > 1 ||
+            result.Count(node => node is IDocumentType) > 1 || result.SkipWhile(node => node is not IElement).Any(node => node is IDocumentType))
+            throw new JsException(NewDomException("HierarchyRequestError", "Invalid document children"));
     }
 
     private void BindTraversal()
