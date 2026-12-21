@@ -175,7 +175,7 @@ internal sealed partial class HtmlStyles
     private IElement? _focused;
     private IElement? _hovered;
     private IElement? _active;
-    private bool _dark, _reducedMotion, _groupOpacity;
+    private bool _dark, _reducedMotion, _groupOpacity, _scriptingEnabled;
 
     internal void BeginLayout(double width, double height, IElement? focused, IElement? hovered, IElement? active, bool dark = true,
         HtmlViewportRange viewportRange = default, bool reducedMotion = false, bool groupOpacity = false)
@@ -204,8 +204,9 @@ internal sealed partial class HtmlStyles
         _focused = _hovered = _active = null;
     }
 
-    internal void Update(IDocument document, Func<IElement, string?>? externalStyleSheet)
+    internal void Update(IDocument document, Func<IElement, string?>? externalStyleSheet, bool scriptingEnabled = false)
     {
+        _scriptingEnabled = scriptingEnabled;
         _shadowStyles.Clear();
         // Equal sheet sequences share a rule index. Match caches key on actual DOM nodes,
         // so one constructed sheet adopted by many roots need not be parsed per component.
@@ -232,7 +233,7 @@ internal sealed partial class HtmlStyles
             {
                 if (!indexes.TryGetValue(sources, out var scoped))
                 {
-                    scoped = new HtmlStyles();
+                    scoped = new HtmlStyles { _scriptingEnabled = _scriptingEnabled };
                     scoped.UpdateRules(sources);
                     indexes.Add(sources, scoped);
                 }
@@ -308,6 +309,9 @@ internal sealed partial class HtmlStyles
         if (parentStyle.UnpaintedTextColor is { } inheritedColor)
             parentStyle.Text = parentStyle.Text with { Color = inheritedColor };
         var style = DefaultStyle(element, parentStyle, _dark, pseudo is not null);
+        // The HTML user-agent stylesheet hides <noscript> when scripting is enabled.
+        // Treat this as the initial style so author CSS can still explicitly override it.
+        if (_scriptingEnabled && pseudo is null && element.LocalName == "noscript") style.Display = HtmlDisplay.None;
         _matching.Clear();
         _matchingHost.Clear();
         if (_rules.Count > 0)

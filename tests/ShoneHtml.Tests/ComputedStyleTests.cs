@@ -8,6 +8,21 @@ namespace ShoneHtml.Tests;
 public sealed class ComputedStyleTests
 {
     [Fact]
+    public void NoscriptFallbackIsHiddenOnlyWhenScriptsAreEnabledAndCanBeOverridden()
+    {
+        const string markup = "<style>noscript.force-visible { display: block }</style><noscript id='fallback'>JavaScript required</noscript><script>document.title='ready'</script>";
+        using var scripted = HtmlPage.Parse(markup, new HtmlPageOptions { EnableScripts = true });
+        using var staticPage = HtmlPage.Parse(markup, new HtmlPageOptions { EnableScripts = false });
+
+        var fallback = scripted.Document.GetElementById("fallback")!;
+        Assert.Equal("none", scripted.GetComputedStyle(fallback)["display"]);
+        Assert.Equal("inline", staticPage.GetComputedStyle(staticPage.Document.GetElementById("fallback")!)["display"]);
+
+        fallback.ClassName = "force-visible";
+        Assert.Equal("block", scripted.GetComputedStyle(fallback)["display"]);
+    }
+
+    [Fact]
     public void UsesUntransformedBorderBoxAndContainingBlockForBothPaddingAxes()
     {
         using var page = HtmlPage.Parse("""

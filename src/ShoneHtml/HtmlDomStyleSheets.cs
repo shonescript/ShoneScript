@@ -30,7 +30,7 @@ public sealed partial class HtmlPage
         var styles = _computedStyles ??= new HtmlStyles();
         if (_styleSourcesDirty)
         {
-            styles.Update(Document, GetExternalStyle);
+            styles.Update(Document, GetExternalStyle, scriptingEnabled: ScriptHost is not null);
             _styleSourcesDirty = false;
         }
         styles.BeginLayout(metrics.Width, metrics.Height, FocusedElement, null, null, viewportRange: metrics.ViewportRange,
