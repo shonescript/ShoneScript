@@ -142,6 +142,7 @@ internal static class Program
     {
         var stopwatch = Stopwatch.StartNew();
         var errors = new List<HtmlScriptError>();
+        var consoleMessages = new ConcurrentQueue<string>();
         double? domContentLoadedMs = null;
         using var context = new PumpContext();
         var completion = new TaskCompletionSource<SiteMetrics>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -175,6 +176,7 @@ internal static class Program
                         MaximumExecutionSteps = options.MaximumExecutionSteps,
                         MaximumLoopIterations = options.MaximumLoopIterations,
                         OnDomContentLoaded = () => domContentLoadedMs = stopwatch.Elapsed.TotalMilliseconds,
+                        OnConsoleOutput = (level, message) => consoleMessages.Enqueue($"{level}: {message}"),
                         OnScriptError = error => { lock (errors) errors.Add(error); }
                     },
                     GetLayoutMetrics = static () => new HtmlLayoutMetrics(ViewportWidth, ViewportHeight)
@@ -192,7 +194,16 @@ internal static class Program
                 var navigationMs = stopwatch.Elapsed.TotalMilliseconds;
 
                 await frames.SettleAsync(root, view, options.SettleMilliseconds);
+                if (site.Key == "hainan-tax" && browser.Page is { } diagnosticPage)
+                {
+                    var host = typeof(HtmlPage).GetField("_scripts", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.GetValue(diagnosticPage);
+                    var diagnostic = diagnosticPage.Document.CreateElement("script");
+                    host?.GetType().GetMethod("RunInlineScript", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic)
+                        ?.Invoke(host, [diagnostic, "const root=document.querySelector('[data-v-560f18fa]');const vm=root?.__vue__;try{const pv=vm?.$children?.[0]?.$children?.[0];const vn=pv?._render();document.body.setAttribute('data-render-probe',String(vn?.tag||vn?.text||'null'))}catch(e){document.body.setAttribute('data-render-probe-error',String(e))}const chain=[];let cur=vm;for(let i=0;i<5&&cur;i++){chain.push({n:cur.$options?.name||null,el:cur.$el?.outerHTML?.slice(0,80),count:cur.$children?.length});cur=cur.$children?.[0]}try{const Vue=vm?.$options?._base;if(Vue)Vue.config.errorHandler=(e,v,info)=>document.body.setAttribute('data-vue-error',String(e)+' | '+info);vm?.$forceUpdate();vm?.$children?.[0]?.$forceUpdate();vm?.$children?.[0]?.$children?.[0]?.$forceUpdate()}catch(e){document.body.setAttribute('data-debug-error',String(e))}document.body.setAttribute('data-debug', JSON.stringify({chunk:typeof window.webpackJsonp_txdemo,isArray:Array.isArray(window.webpackJsonp_txdemo),push:typeof window.webpackJsonp_txdemo?.push,pushIsNative:window.webpackJsonp_txdemo?.push===Array.prototype.push,ownPush:Object.hasOwn(window.webpackJsonp_txdemo,'push'),chunkLength:window.webpackJsonp_txdemo?.length,config:!!window.STATIC_ENV_CONFIG,root:!!root,vue:typeof root?.__vue__,route:root?.__vue__?.$route?.fullPath,children:root?.__vue__?.$children?.length,childName:root?.__vue__?.$children?.[0]?.$options?.name,childChildren:root?.__vue__?.$children?.[0]?.$children?.length,grandName:root?.__vue__?.$children?.[0]?.$children?.[0]?.$options?.name,grandHtml:root?.__vue__?.$children?.[0]?.$children?.[0]?.$el?.outerHTML,matched:root?.__vue__?.$router?.history?.current?.matched?.length,componentType:typeof root?.__vue__?.$router?.history?.current?.matched?.[0]?.components?.default,componentKeys:Object.keys(root?.__vue__?.$router?.history?.current?.matched?.[0]?.components?.default||{}),resolved:!!root?.__vue__?.$router?.history?.current?.matched?.[0]?.components?.default?.resolved,chain,html:root?.innerHTML,scripts:Array.from(document.scripts).map(s=>s.src)}));", 999, false]);
+                    Console.WriteLine("Hainan script diagnostics: " + diagnosticPage.Document.Body?.GetAttribute("data-debug") + " | Render=" + diagnosticPage.Document.Body?.GetAttribute("data-render-probe") + " | RenderError=" + diagnosticPage.Document.Body?.GetAttribute("data-render-probe-error") + " | VueError=" + diagnosticPage.Document.Body?.GetAttribute("data-vue-error") + " | DebugError=" + diagnosticPage.Document.Body?.GetAttribute("data-debug-error"));
+                }
 
+                if (site.Key == "hainan-tax") Console.WriteLine("Hainan console: " + string.Join(" || ", consoleMessages));
                 HtmlScriptError[] snapshot;
                 lock (errors) snapshot = [.. errors];
                 var metrics = Measure(site, engine, browser, view, snapshot, stopwatch);

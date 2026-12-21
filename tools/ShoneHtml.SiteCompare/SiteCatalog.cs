@@ -24,6 +24,7 @@ internal static class SiteCatalog
         new("sohu", "搜狐", "门户", "https://www.sohu.com/"),
         new("ifeng", "凤凰网", "门户", "https://www.ifeng.com/"),
         new("gov", "中国政府网", "政务", "https://www.gov.cn/"),
+        new("hainan-tax", "海南电子税务局", "政务", "https://etax.hainan.chinatax.gov.cn:8443/"),
         new("taobao", "淘宝", "电商", "https://www.taobao.com/"),
         new("jd", "京东", "电商", "https://www.jd.com/"),
         new("tmall", "天猫", "电商", "https://www.tmall.com/"),
@@ -46,6 +47,7 @@ internal static class SiteCatalog
         new("juejin", "掘金", "技术", "https://juejin.cn/"),
         new("cnblogs", "博客园", "技术", "https://www.cnblogs.com/"),
         new("gitee", "Gitee", "技术", "https://gitee.com/"),
-        new("aliyun", "阿里云", "云服务", "https://www.aliyun.com/")
+        new("aliyun", "阿里云", "云服务", "https://www.aliyun.com/"),
+        new("etax", "海南电子税务局", "政务", "http://127.0.0.1:8899/")
     ];
 }
