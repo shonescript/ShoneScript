@@ -33,6 +33,23 @@ public sealed class HtmlBrowserTests
         Assert.Contains("TLS peer reset the connection", browser.Status);
     }
 
+    [Fact]
+    public async Task OptionalRemoteScriptBudgetFailureDoesNotReplaceNavigationStatus()
+    {
+        using var browser = new HtmlBrowser(StaticFixture);
+        await browser.LoadHtmlAsync("<title>bing-compatible</title>");
+        var page = Assert.IsType<HtmlPage>(browser.Page);
+        var before = browser.Status;
+        await browser.RunAsync(() =>
+        {
+            browser.ReportScriptError(page, new HtmlScriptError(
+                "script[26] (https://cn.bing.com/rp/p5FEdYrxIEuxYfzXnnTB9pKvt6U.br.js)",
+                new TimeoutException("Script execution time budget exceeded.")) { IsBudgetExceeded = true });
+            return Task.CompletedTask;
+        });
+        Assert.Equal(before, browser.Status);
+    }
+
     [Theory]
     [InlineData(HtmlBrowserScriptMode.Auto, false)]
     [InlineData(HtmlBrowserScriptMode.Disabled, false)]

@@ -26,6 +26,19 @@ public sealed class EllipseBoxPaintingTests
     }
 
     [Fact]
+    public void InnerOrbitBottomBorderDoesNotFillTheClippedInterior()
+    {
+        using var view = new View("""
+            <div id='inner' style='position:absolute;left:20px;top:20px;width:120px;height:40px;border-radius:50%;
+              border:1px solid rgba(120,180,255,.25);border-bottom-color:#78b4ff;clip-path:inset(50% -8% -40%)'></div>
+            """);
+
+        // The lower arc may be anti-aliased at its exact edge, but the
+        // interior must remain transparent rather than becoming a filled wedge.
+        Assert.Equal("FFFFFFFF", view.Pixel(80, 50));
+    }
+
+    [Fact]
     public void ClipPathStillClipsAnEllipseBackground()
     {
         using var view = new View("""

@@ -515,11 +515,21 @@ public sealed class HtmlBrowser : IDisposable
     {
         if (Page != page || page.Lifetime.IsCancellationRequested)
             return;
+        // A remote optional script is allowed to fail independently. In particular,
+        // large compatibility shims such as Bing's es-module-shims can exceed the
+        // per-script budget while the document and the remaining page continue to
+        // load. Keep the diagnostic available through OnScriptError, but do not turn
+        // an otherwise usable navigation into a browser error status.
+        if (IsOptionalRemoteScriptBudgetFailure(error)) return;
         var detail = error.Exception.InnerException is { } inner
             ? $" ({inner.GetBaseException().Message})" : "";
         Status = $"{error.Source}: {error.Exception.Message}{detail}";
         Changed?.Invoke();
     }
+
+    private static bool IsOptionalRemoteScriptBudgetFailure(HtmlScriptError error) =>
+        error.IsBudgetExceeded && error.Source.StartsWith("script[", StringComparison.Ordinal) &&
+        error.Source.Contains(" (http", StringComparison.OrdinalIgnoreCase);
 
     private void Push(Entry entry)
     {

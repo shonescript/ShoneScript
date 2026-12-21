@@ -115,26 +115,16 @@ public sealed partial class HtmlAwAUILayoutSurface
             dc.StrokeRoundRect(oval, ToUiColor(colors.Top ?? item.TextStyle.Color), BorderStroke(styles.Top, borderWidth));
             if (bottom > 0 && colors.Bottom != colors.Top)
             {
-                var outerRx = rect.Width / 2;
-                var outerRy = rect.Height / 2;
-                var inset = (float)bottom;
-                var innerRect = new UiRect(rect.X + inset, rect.Y + inset, rect.Width - 2 * inset, rect.Height - 2 * inset);
-                var innerRx = innerRect.Width / 2;
-                var innerRy = innerRect.Height / 2;
-                const float k = .55228475f;
-                var cx = rect.X + outerRx;
-                var cy = rect.Y + outerRy;
-                var outerBottom = new UiPoint(cx, rect.Bottom);
-                var innerCy = innerRect.Y + innerRy;
-                var bottomRing = new PathBuilder()
-                    .MoveTo(rect.X, cy)
-                    .CubicTo(new UiPoint(rect.X, cy + outerRy * k), new UiPoint(cx - outerRx * k, rect.Bottom), outerBottom)
-                    .CubicTo(new UiPoint(cx + outerRx * k, rect.Bottom), new UiPoint(rect.Right, cy + outerRy * k), new UiPoint(rect.Right, cy))
-                    .LineTo(innerRect.Right, innerCy)
-                    .CubicTo(new UiPoint(cx + innerRx * k, innerCy + innerRy * k), new UiPoint(cx + innerRx * k, innerRect.Bottom), new UiPoint(cx, innerRect.Bottom))
-                    .CubicTo(new UiPoint(cx - innerRx * k, innerRect.Bottom), new UiPoint(innerRect.X, innerCy + innerRy * k), new UiPoint(innerRect.X, innerCy))
-                    .Close().ToPath();
-                dc.FillPath(bottomRing, ToUiColor(colors.Bottom ?? item.TextStyle.Color));
+                // Overdraw only the lower half of the stroke. Filling a closed
+                // outer/inner path is renderer-dependent and can turn the inner
+                // orbit into a solid wedge when clip-path is applied afterwards.
+                dc.Save();
+                try
+                {
+                    dc.ClipRect(new UiRect(rect.X, rect.Y + rect.Height / 2, rect.Width, rect.Height / 2));
+                    dc.StrokeRoundRect(oval, ToUiColor(colors.Bottom ?? item.TextStyle.Color), BorderStroke(styles.Bottom, (float)bottom));
+                }
+                finally { dc.Restore(); }
             }
         }
 
