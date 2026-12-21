@@ -10,6 +10,9 @@ internal sealed partial class HtmlScriptHost
     private readonly HashSet<GeometryObserver> _geometryObservers = [];
     private readonly long _geometryOrigin = Stopwatch.GetTimestamp();
     private bool _geometryQueued;
+    private bool _lazyCheckPending;
+    private long _sampledLayoutRevision = -1;
+    private HtmlLayoutMetrics _sampledMetrics;
 
     private sealed class GeometryObserver(JsFunction callback, bool resize) : JsObject
     {
@@ -135,19 +138,35 @@ internal sealed partial class HtmlScriptHost
         return JsValue.From(records);
     }
 
+    private void PollGeometryChanges()
+    {
+        if (_geometryQueued || (!HasLazyImages && _geometryObservers.Count == 0) || _page.Lifetime.IsCancellationRequested) return;
+        // Host metrics can change without a DOM write. Custom rectangles also have no
+        // revision, so keep polling live observers without rescanning every lazy image.
+        var changed = _sampledLayoutRevision != _page.LayoutRevision || _sampledMetrics != _page.GetLayoutMetrics();
+        if (changed || (_geometryObservers.Count != 0 && _page.HasHostRects)) ScheduleGeometryObservation(changed);
+    }
+
     internal void QueueGeometryObservation()
     {
         _dedicatedJs?.QueueGeometryObservation();
-        if (_geometryQueued || (_geometryObservers.Count == 0 && !HasLazyImages) || _page.Lifetime.IsCancellationRequested) return;
+        ScheduleGeometryObservation(checkLazy: true);
+    }
+
+    private void ScheduleGeometryObservation(bool checkLazy)
+    {
+        if (_page.Lifetime.IsCancellationRequested) return;
+        _lazyCheckPending |= checkLazy && HasLazyImages;
+        if (_geometryQueued || (_geometryObservers.Count == 0 && !_lazyCheckPending)) return;
         _geometryQueued = true;
         if (!PostTask("layout observers", () =>
         {
             GeometryObserver[] pending;
             try
             {
-                CheckDeferredImages();
-                pending = _geometryObservers.ToArray();
                 var metrics = _page.GetLayoutMetrics();
+                if (_lazyCheckPending) CheckDeferredImages(metrics);
+                pending = _geometryObservers.ToArray();
                 foreach (var observer in pending)
                 {
                     var root = observer.Root is { } element ? ElementRect(element) : new HtmlDomRect(0, 0, metrics.Width, metrics.Height);
@@ -160,8 +179,14 @@ internal sealed partial class HtmlScriptHost
                         if (entry != null) observer.Records.Add(JsValue.From(entry));
                     }
                 }
+                _sampledLayoutRevision = _page.LayoutRevision;
+                _sampledMetrics = metrics;
             }
-            finally { _geometryQueued = false; }
+            finally
+            {
+                _geometryQueued = false;
+                _lazyCheckPending = false;
+            }
 
             // Coalesce layout publications during sampling, not DOM edits during delivery.
             // An observer can insert a lazy image after the current promotion pass.

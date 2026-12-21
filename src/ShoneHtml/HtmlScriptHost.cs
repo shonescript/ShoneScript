@@ -290,7 +290,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     public void PumpTasks()
     {
         ThrowIfRendererFailed();
-        QueueGeometryObservation();
+        PollGeometryChanges();
         _tasks.Pump();
         _dedicatedJs?.PumpTasks();
     }

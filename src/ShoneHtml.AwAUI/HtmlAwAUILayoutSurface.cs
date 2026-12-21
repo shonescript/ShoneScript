@@ -41,6 +41,7 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
     private HtmlScrollFrame? _paintedFrame;
     private UiSize _frameSize;
     private TextEngine? _textEngine;
+    private Func<string, HtmlTextStyle, LayoutSize>? _measureText;
     private float _width;
     private float _height;
     private HtmlViewportRange _viewportRange;
@@ -190,6 +191,7 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
 
     public void InvalidateLayout()
     {
+        _layout.InvalidateResult();
         LayoutVersion++;
         PaintVersion++;
         _result = null;
@@ -239,7 +241,14 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
 
         var frame = _frame;
         frame.NeedsAnimationFrame = false;
+        var previousTime = frame.AnimationTime;
         frame.AnimationTime = DocumentAnimationTime(start: true);
+        // Animated transforms can move a sampled box without publishing a layout.
+        if (_movingBoxRead && frame.AnimationTime != previousTime)
+        {
+            _movingBoxRead = false;
+            _page.ScriptHost?.QueueGeometryObservation();
+        }
         var dc = context.DrawingContext;
         dc.Save();
         try
@@ -463,16 +472,21 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
             Math.Abs(_height - viewportHeight) < 0.01f && _result is not null)
             return;
 
-        if (_textEngine is null || !ReferenceEquals(_textEngine, textEngine) || _layoutRevision != _page.LayoutRevision)
+        // A new surface can inherit the engine before it has its own measurement delegate.
+        // HtmlLayout also uses delegate equality to invalidate its inner measurement cache.
+        if (_measureText is null || !ReferenceEquals(_textEngine, textEngine))
+        {
             ClearTextCaches();
-        _textEngine = textEngine;
+            _textEngine = textEngine;
+            _measureText = CreateMeasureDelegate(textEngine);
+        }
         _width = Math.Max(1, width);
         _height = viewportHeight;
         _viewportRange = viewport.ViewportRange;
         _layoutRevision = _page.LayoutRevision;
         _reducedMotion = reducedMotion;
         _result = _layout.Get(_page.Document, _layoutRevision, _width,
-            (text, style) => MeasureText(text, style, textEngine), _height,
+            _measureText, _height,
             externalStyleSheet: _page.GetExternalStyle,
             imageSize: element => GetImageSize(element),
             focusedElement: _page.FocusedElement,
@@ -511,6 +525,9 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         _page.UsedLayout = result.UsedLayout;
         ReportViewport();
     }
+
+    private Func<string, HtmlTextStyle, LayoutSize> CreateMeasureDelegate(TextEngine engine) =>
+        (text, style) => MeasureText(text, style, engine);
 
     private LayoutSize MeasureText(string text, HtmlTextStyle htmlStyle, TextEngine engine)
     {

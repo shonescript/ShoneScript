@@ -433,6 +433,9 @@ public sealed partial class HtmlLayout
         return _styles;
     }
 
+    // Explicit host invalidation can follow a direct DOM edit without a page version change.
+    internal void InvalidateResult() => _result = null;
+
     public void Clear()
     {
         _styles = new();

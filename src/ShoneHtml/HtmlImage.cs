@@ -208,7 +208,7 @@ internal sealed partial class HtmlScriptHost
         if (HasLazyImages) QueueGeometryObservation();
     }
 
-    internal void CheckDeferredImages()
+    private void CheckDeferredImages(HtmlLayoutMetrics metrics)
     {
         foreach (var element in _loadingLazyImages.ToArray())
             CancelDetachedLazyImage(element, _page.ImageState(element));
@@ -219,7 +219,7 @@ internal sealed partial class HtmlScriptHost
                 _deferredImages.Remove(element);
                 continue;
             }
-            if (IsLazy(element) && !IsNearViewport(element)) continue;
+            if (IsLazy(element) && !IsNearViewport(element, metrics)) continue;
             var state = _page.ImageState(element);
             var address = state.DeferredAddress;
             state.DeferredAddress = null;
@@ -244,9 +244,8 @@ internal sealed partial class HtmlScriptHost
     private static bool IsLazy(IHtmlImageElement element) =>
         string.Equals(element.GetAttribute("loading")?.Trim(), "lazy", StringComparison.OrdinalIgnoreCase);
 
-    private bool IsNearViewport(IElement element)
+    private bool IsNearViewport(IElement element, HtmlLayoutMetrics metrics)
     {
-        var metrics = _page.GetLayoutMetrics();
         if (metrics.Width <= 0 || metrics.Height <= 0) return false;
         if (_page.GetLazyImageRect(element, metrics) is not { } rect) return false;
         const double threshold = 300;

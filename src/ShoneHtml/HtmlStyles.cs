@@ -163,6 +163,8 @@ internal sealed partial class HtmlStyles
     private readonly List<Rule> _matching = [];
     private readonly List<Rule> _matchingHost = [];
     private readonly Dictionary<Rule, Dictionary<(IElement Element, int Part, IElement? Host), bool>> _matches = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<string, Rule?[]> _selectorListCache = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (char Relation, Rule? Rule)[]> _relativeSelectorListCache = new(StringComparer.Ordinal);
     private readonly Stack<(IElement Element, int Part, bool Expanded)> _selectorStack = new();
     private bool _matchingHas;
     private List<(string Text, string Media)> _sources = [];
@@ -260,6 +262,8 @@ internal sealed partial class HtmlStyles
         _sources = sources;
         _rules.Clear();
         _keyframes.Clear();
+        _selectorListCache.Clear();
+        _relativeSelectorListCache.Clear();
         var order = 0;
         foreach (var source in sources)
             ReadSheet(source.Text, ref order, string.IsNullOrWhiteSpace(source.Media) ? [] : [source.Media]);
@@ -539,26 +543,47 @@ internal sealed partial class HtmlStyles
         ? null : relation is ' ' or '>' ? element.ParentElement ?? (element.Parent is IShadowRoot ? scopeHost : null)
         : element.PreviousElementSibling;
 
-    private bool MatchesSelectorList(IElement element, string selectors, IElement? scopeHost, bool negate)
+    private bool MatchesSelectorList(IElement element, string pseudo, IElement? scopeHost)
     {
-        var matched = false;
-        foreach (var selector in SplitSelectorList(selectors))
-        {
-            if (!Rule.TryParse(selector, [], [], 0, out var rule)) continue;
-            if (Matches(rule, element, scopeHost)) { matched = true; break; }
-        }
-        return negate ? !matched : matched;
+        foreach (var rule in ParsedSelectorList(pseudo))
+            if (rule is not null && Matches(rule, element, scopeHost)) return true;
+        return false;
     }
 
-    private bool MatchesHasSelector(IElement element, string selectors, IElement? scopeHost)
+    // Keep syntax (including invalid alternatives) with the stylesheet, never DOM match results.
+    // Use the existing pseudo string so a cache hit doesn't allocate a substring per element.
+    private Rule?[] ParsedSelectorList(string pseudo)
+    {
+        if (_selectorListCache.TryGetValue(pseudo, out var cached)) return cached;
+        var parsed = SplitSelectorList(pseudo[(pseudo.IndexOf('(') + 1)..^1])
+            .Select(static selector => Rule.TryParse(selector, [], [], 0, out var rule) ? rule : null)
+            .ToArray();
+        // Bound stylesheet-controlled cache growth; parsing remains correct after the cap.
+        if (_selectorListCache.Count < 4096) _selectorListCache[pseudo] = parsed;
+        return parsed;
+    }
+
+    private (char Relation, Rule? Rule)[] ParsedRelativeSelectorList(string pseudo)
+    {
+        if (_relativeSelectorListCache.TryGetValue(pseudo, out var cached)) return cached;
+        var parsed = SplitSelectorList(pseudo[4..^1]).Select(static selector =>
+        {
+            var valid = TryRelativeSelector(selector, out var relation, out var rule);
+            return (relation, valid ? rule : null);
+        }).ToArray();
+        if (_relativeSelectorListCache.Count < 4096) _relativeSelectorListCache[pseudo] = parsed;
+        return parsed;
+    }
+
+    private bool MatchesHasSelector(IElement element, string pseudo, IElement? scopeHost)
     {
         if (_matchingHas) return false; // :has() cannot be nested.
         _matchingHas = true;
         try
         {
-            foreach (var selector in SplitSelectorList(selectors))
+            foreach (var (relation, rule) in ParsedRelativeSelectorList(pseudo))
             {
-                if (!TryRelativeSelector(selector, out var relation, out var rule)) continue;
+                if (rule is null) continue;
                 // Each step starts at the previous compound, with the anchor itself as
                 // the initial input. A leading '>' constrains the first, not the last, match.
                 HashSet<IElement> current = new(ReferenceEqualityComparer.Instance) { element };
@@ -665,11 +690,11 @@ internal sealed partial class HtmlStyles
         "root" => element.Parent is IDocument,
         _ when pseudo.StartsWith("state(", StringComparison.Ordinal) => HtmlScriptHost.HasCustomState(element, pseudo[6..^1]),
         _ when pseudo.StartsWith("is(", StringComparison.Ordinal) || pseudo.StartsWith("where(", StringComparison.Ordinal)
-            => MatchesSelectorList(element, pseudo.StartsWith("is(", StringComparison.Ordinal) ? pseudo[3..^1] : pseudo[6..^1], scopeHost, negate: false),
+            => MatchesSelectorList(element, pseudo, scopeHost),
         _ when pseudo.StartsWith("not(", StringComparison.Ordinal)
-            => MatchesSelectorList(element, pseudo[4..^1], scopeHost, negate: true),
+            => !MatchesSelectorList(element, pseudo, scopeHost),
         _ when pseudo.StartsWith("has(", StringComparison.Ordinal)
-            => MatchesHasSelector(element, pseudo[4..^1], scopeHost),
+            => MatchesHasSelector(element, pseudo, scopeHost),
         "first-child" => element.PreviousElementSibling is null,
         "last-child" => element.NextElementSibling is null,
         "only-child" => element.PreviousElementSibling is null && element.NextElementSibling is null,

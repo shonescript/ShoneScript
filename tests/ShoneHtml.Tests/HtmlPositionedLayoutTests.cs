@@ -72,6 +72,39 @@ public sealed class HtmlPositionedLayoutTests
         Assert.Equal(54, Box(layout, "match").Top);
     }
 
+    [Fact]
+    public void RepeatedLayoutsReuseTextButReevaluateFunctionalSelectors()
+    {
+        using var page = HtmlPage.Parse("""
+            <style>
+              .card { width: 80px; }
+              .card:is(.shown, .other):where(.shown):not(.hidden):has(> .entry, + .selected) { width: 125px; }
+            </style>
+            <div id='panel' class='card shown'><span id='entry' class='entry'>abc</span></div><div id='next'></div>
+            """);
+        var layout = new HtmlLayout();
+        var measured = 0;
+        Size Measure(string text, HtmlTextStyle style)
+        {
+            measured++;
+            return new Size(text.Length * style.FontSize / 2, style.FontSize);
+        }
+        double Width(int revision) => Box(layout.Get(page.Document, revision, 400, Measure, 300), "panel").Width;
+        Assert.Equal(125, Width(1));
+        var initial = measured;
+        Assert.True(initial > 0);
+        page.Document.GetElementById("entry")!.RemoveAttribute("class");
+        Assert.Equal(80, Width(2));
+        page.Document.GetElementById("next")!.SetAttribute("class", "selected");
+        Assert.Equal(125, Width(3));
+        Assert.Equal(initial, measured);
+        var panel = page.Document.GetElementById("panel")!;
+        panel.SetAttribute("class", "card shown hidden");
+        panel.SetAttribute("style", "font-size: 30px");
+        Assert.Equal(80, Width(4));
+        Assert.True(measured > initial);
+    }
+
     private static HtmlLayoutResult LayoutPage(HtmlPage page) => new HtmlLayout().Get(page.Document, page.Version,
         400, static (text, style) => new Size(text.Length * style.FontSize / 2, style.FontSize), viewportHeight: 300);
 

@@ -364,6 +364,8 @@ public sealed partial class HtmlPage : IDisposable
         return LayoutBoxes;
     }
 
+    internal bool HasHostRects => Browser?.Options.GetBoundingClientRect is not null || _pageOptions?.GetBoundingClientRect is not null;
+
     internal HtmlDomRect? GetLazyImageRect(IElement element, HtmlLayoutMetrics metrics)
     {
         var host = Browser?.Options.GetBoundingClientRect?.Invoke(element) ?? _pageOptions?.GetBoundingClientRect?.Invoke(element);

@@ -246,6 +246,7 @@ public sealed class HtmlImageAnimationTests
     {
         var eagerRequests = 0;
         var lazyRequests = 0;
+        var farRectRequests = 0;
         var pixel = Convert.FromBase64String(HtmlRasterTests.Webp);
         await using var server = new BrowserHttpFixture(request => request.Target switch
         {
@@ -263,12 +264,29 @@ public sealed class HtmlImageAnimationTests
             ScriptMode = HtmlBrowserScriptMode.TrustedInProcess,
             MaximumPageResources = 4,
             GetLayoutMetrics = () => new(100, 100, ScrollY: scrollY),
-            GetBoundingClientRect = element => element.Id == "near" ? new(0, 10, 10, 10) : new(0, 500 - scrollY, 10, 10)
+            GetBoundingClientRect = element =>
+            {
+                if (element.Id == "near") return new(0, 10, 10, 10);
+                Interlocked.Increment(ref farRectRequests);
+                return new(0, 500 - scrollY, 10, 10);
+            }
         });
         await browser.NavigateAsync(server.Root);
         Assert.Equal(1, Volatile.Read(ref eagerRequests));
         Assert.Equal(0, Volatile.Read(ref lazyRequests));
         var page = browser.Page!;
+        await browser.RunAsync(() =>
+        {
+            page.PumpFrame();
+            return Task.CompletedTask;
+        });
+        var checksAfterLoad = Volatile.Read(ref farRectRequests);
+        await browser.RunAsync(() =>
+        {
+            for (var i = 0; i < 20; i++) page.PumpFrame();
+            return Task.CompletedTask;
+        });
+        Assert.Equal(checksAfterLoad, Volatile.Read(ref farRectRequests));
         await browser.RunAsync(() =>
         {
             scrollY = 450;

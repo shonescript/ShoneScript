@@ -11,6 +11,7 @@ public sealed partial class HtmlAwAUILayoutSurface
     private readonly Dictionary<IElement, LayoutPoint> _nestedOffsets = new(ReferenceEqualityComparer.Instance);
 
     private LayoutPoint _viewportScroll;
+    private bool _movingBoxRead;
     internal Func<ScrollController?>? ViewportController { get; init; }
     private LayoutPoint PageOffset => _scrollOffset + _viewportScroll;
 
@@ -55,6 +56,7 @@ public sealed partial class HtmlAwAUILayoutSurface
     private HtmlDomRect PlaceBox(IElement element, HtmlDomRect box)
     {
         if (!_boxItems.TryGetValue(element, out var item)) return box;
+        _movingBoxRead |= item.Geometry?.Motion is not null || item.ScrollParent is { MovesWithMotion: true };
         if (_frame is { } frame)
         {
             var placed = frame.Place(item).Bounds;
