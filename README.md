@@ -8,6 +8,7 @@ ShoneScript 是基于 .NET 11 和 C# 编写的脚本解释器，支持 ShoneJs�
 
 ## ShoneBrowser
 为了验证ShoneHtml能力，本项目增加了ShoneBrowser示例，支持切换WebView与轻量化两大模式，同时在轻量化模式中还支持切换 ClearScriptV8、Jaunt、ShoneJs三种javascript引擎，用于验证轻量化浏览器的开发。
+<img width="1381" height="857" alt="image" src="https://github.com/user-attachments/assets/4b2d0b2d-f442-4163-9968-d0dba0a84a3f" />
 
 ## 快速开始 JavaScript
 
