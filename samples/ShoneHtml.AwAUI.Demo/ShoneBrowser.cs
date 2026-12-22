@@ -1,7 +1,6 @@
 using System;
 using AwAUI;
 using AwAUI.Platform;
-using AwAUI.Threading;
 using ShoneHtml.SiteCompare;
 using AwAUI.UI;
 using AwAUI.WebView;
@@ -12,22 +11,13 @@ using UiText = AwAUI.UI.Text;
 
 namespace ShoneBrowser;
 
-public sealed class ShoneBrowser : Component
+public sealed class ShoneBrowser : HtmlViewer
 {
-    private readonly HtmlBrowser _browser;
-    private readonly HtmlBrowserView _view;
-    private readonly AwAUIContext _browserContext = new();
     private readonly WebViewController _webViewController;
-    private readonly Action _browserChangedHandler;
     private readonly Action<WebViewStateChangedEventArgs> _webViewStateHandler;
     private readonly Action<WebViewInitializationFailedEventArgs> _webViewInitializationFailedHandler;
     private readonly Action<WebNavigationStartingEventArgs> _webViewNavigationStartingHandler;
     private readonly Action<WebNavigationCompletedEventArgs> _webViewNavigationCompletedHandler;
-    private SynchronizationContext? _previousSynchronizationContext;
-    private Timer? _framePump;
-    private IReducedMotionPreference? _reducedMotionPreference;
-    private bool _mounted;
-    private bool _lightContextInstalled;
 
     private Uri? _lastCommittedAddress;
     private readonly State<string> _address;
@@ -121,29 +111,15 @@ public sealed class ShoneBrowser : Component
 
     /// <summary>Creates the browser shell with an optional start address, script engine and kernel.</summary>
     public ShoneBrowser(string? startUrl, JsEngineEnum engine, bool systemKernel)
+        : base(engine, allowTrustedCrossOriginRequests: true, handleWindowOpen: true)
     {
         _address = new State<string>(string.IsNullOrWhiteSpace(startUrl) ? SiteCatalog.Default.Url : startUrl);
         _useSystemKernel = new State<bool>(systemKernel);
-        _browser = new HtmlBrowser(new HtmlBrowserOptions
-        {
-            ScriptMode = HtmlBrowserScriptMode.TrustedInProcess,
-            AllowTrustedCrossOriginRequests = true,
-            ScriptOptions = new HtmlPageOptions { ScriptEngine = engine },
-            OpenWindow = OpenWindow,
-            GetLayoutMetrics = GetViewportMetrics
-        }, _browserContext);
-        _view = new HtmlBrowserView(_browser)
-        {
-            // Keep the shared layout surface as the lightweight renderer path.
-            UseLayoutSurface = true,
-            EnableSameOriginFrames = true
-        };
 
         _webViewController = new WebViewController(new WebViewCreationOptions
         {
             DetachPolicy = WebViewDetachPolicy.KeepAlive
         });
-        _browserChangedHandler = OnBrowserChanged;
         _webViewStateHandler = e => _status.Value = $"系统内核：{e.CurrentState}";
         _webViewInitializationFailedHandler = e => _status.Value = $"系统内核初始化失败：{e.Message}";
         _webViewNavigationStartingHandler = e =>
@@ -160,14 +136,6 @@ public sealed class ShoneBrowser : Component
         _webViewController.NavigationStarting += _webViewNavigationStartingHandler;
         _webViewController.NavigationCompleted += _webViewNavigationCompletedHandler;
     }
-
-    private readonly Ref<Element> _contentHost = new();
-    private HtmlLayoutMetrics GetViewportMetrics() =>
-        _contentHost.Current?.GetBoundingClientRect() is { Width: > 0, Height: > 0 } bounds
-            ? new(bounds.Width, bounds.Height) : default;
-
-    public HtmlPage Page => _view.Page;
-    public HtmlBrowserView View => _view;
 
     protected override Node Build()
     {
@@ -197,7 +165,7 @@ public sealed class ShoneBrowser : Component
                 OnInitializationFailed = _webViewInitializationFailedHandler,
                 Style = "flex: 1; width: 100%; min-height: 0;"
             }
-            : _view;
+            : base.Build();
 
         return new Div
         {
@@ -220,29 +188,25 @@ public sealed class ShoneBrowser : Component
                 },
                 // The HTML view owns its scroll controller. Scrolling this shell instead
                 // hides the new offset from DOM geometry and IntersectionObserver.
-                new Div { Ref = _contentHost, Style = "flex: 1; display: flex; flex-direction: column; min-height: 0; overflow: hidden;", Children = [content] }
+                new Div { Style = "flex: 1; display: flex; flex-direction: column; min-height: 0; overflow: hidden;", Children = [content] }
             ]
         };
     }
 
-    private void OpenWindow(HtmlWindowOpenRequest request)
+    protected override void OnOpenWindow(HtmlWindowOpenRequest request)
     {
-        // Create the second host after the current DOM event has finished dispatching.
-        _browserContext.Post(_ =>
+        if (_useSystemKernel.Peek()) return;
+        if (HostWindow is null)
         {
-            if (!_mounted || _useSystemKernel.Peek()) return;
-            if (HostWindow is null)
-            {
-                _address.Value = request.Address.AbsoluteUri;
-                Navigate();
-                return;
-            }
-            var child = new Window(new WindowOptions { Title = "ShoneBrowser", Size = new Size(1200, 800) })
-            {
-                Content = new ShoneBrowser(request.Address.AbsoluteUri, _browser.ScriptEngine, false)
-            };
-            child.Show();
-        }, null);
+            _address.Value = request.Address.AbsoluteUri;
+            Navigate();
+            return;
+        }
+        var child = new Window(new WindowOptions { Title = "ShoneBrowser", Size = new Size(1200, 800) })
+        {
+            Content = new ShoneBrowser(request.Address.AbsoluteUri, Browser.ScriptEngine, false)
+        };
+        child.Show();
     }
 
     private void Navigate()
@@ -264,7 +228,7 @@ public sealed class ShoneBrowser : Component
         }
         else
         {
-            _ = RunNavigationAsync(() => requested == "about:blank" ? _browser.LoadHtmlAsync("") : _browser.NavigateAsync(requested));
+            _ = RunNavigationAsync(() => NavigateLightweightAsync(requested));
         }
     }
 
@@ -277,14 +241,14 @@ public sealed class ShoneBrowser : Component
         }
         else
         {
-            _ = RunNavigationAsync(delta < 0 ? _browser.GoBackAsync : _browser.GoForwardAsync);
+            _ = RunNavigationAsync(delta < 0 ? Browser.GoBackAsync : Browser.GoForwardAsync);
         }
     }
 
     private void Reload()
     {
         if (_useSystemKernel.Peek()) _webViewController.Reload();
-        else _ = RunNavigationAsync(_browser.RefreshAsync);
+        else _ = RunNavigationAsync(Browser.RefreshAsync);
     }
 
     private void SwitchWebEngine()
@@ -293,27 +257,21 @@ public sealed class ShoneBrowser : Component
         _useSystemKernel.Value = useSystemKernel;
         if (useSystemKernel)
         {
-            StopFramePump();
-            _browser.Stop();
-            RestoreLightweightContext();
-            Navigate();
+            Browser.Stop();
+            DeactivateViewer();
         }
-        else
-        {
-            InstallLightweightContext();
-            StartFramePump();
-            Navigate();
-        }
+        else ActivateViewer();
+        Navigate();
     }
 
     private void SwitchScriptEngine(JsEngineEnum engine) =>
-        _ = RunNavigationAsync(() => _view.SwitchScriptEngineAsync(engine));
+        _ = RunNavigationAsync(() => View.SwitchScriptEngineAsync(engine));
 
     private void LoadStartHtml() =>
-        _ = RunNavigationAsync(() => _browser.LoadHtmlAsync(StartHtml));
+        _ = RunNavigationAsync(() => Browser.LoadHtmlAsync(StartHtml));
 
     private void LoadDocumentNodes() =>
-        _ = RunNavigationAsync(() => _browser.LoadHtmlAsync(DocumentNodeSource));
+        _ = RunNavigationAsync(() => Browser.LoadHtmlAsync(DocumentNodeSource));
 
     private async Task RunNavigationAsync(Func<Task> navigate)
     {
@@ -330,145 +288,30 @@ public sealed class ShoneBrowser : Component
     private void OnBrowserChanged()
     {
         if (_useSystemKernel.Peek()) return;
-        var hint = !_browser.IsLoading && _browser.Page?.WebGlRequested == true
+        var hint = !Browser.IsLoading && Browser.Page?.WebGlRequested == true
             ? " · 轻量引擎不支持 WebGL，如显示异常请切换系统引擎" : "";
-        _status.Value = $"{_browser.ScriptEngine}：{(_browser.Status is { Length: > 0 } status ? status : "Ready")}{hint}";
-        if (!_browser.IsLoading && _browser.Address is { } address && address != _lastCommittedAddress)
+        _status.Value = $"{Browser.ScriptEngine}：{(Browser.Status is { Length: > 0 } status ? status : "Ready")}{hint}";
+        if (!Browser.IsLoading && Browser.Address is { } address && address != _lastCommittedAddress)
         {
             _lastCommittedAddress = address;
             _address.Value = address.AbsoluteUri;
         }
     }
 
-    private void InstallLightweightContext()
+    protected override void OnViewerReady()
     {
-        if (_lightContextInstalled) return;
-        _previousSynchronizationContext = SynchronizationContext.Current;
-        SynchronizationContext.SetSynchronizationContext(_browserContext);
-        _lightContextInstalled = true;
+        Browser.Changed += OnBrowserChanged;
+        if (!_useSystemKernel.Peek()) ActivateViewer();
+        Navigate();
     }
-
-    private void RestoreLightweightContext()
-    {
-        if (!_lightContextInstalled) return;
-        if (ReferenceEquals(SynchronizationContext.Current, _browserContext))
-            SynchronizationContext.SetSynchronizationContext(_previousSynchronizationContext);
-        _lightContextInstalled = false;
-    }
-
-    private void StartFramePump()
-    {
-        if (!_mounted || _framePump is not null) return;
-        _framePump = new Timer(_ =>
-        {
-            try
-            {
-                _browserContext.Post(_ =>
-                {
-                    if (_mounted && !_useSystemKernel.Peek()) _view.Page.PumpTasks();
-                }, null);
-            }
-            catch (ObjectDisposedException) { }
-        }, null, 16, 16);
-    }
-
-    private void StopFramePump()
-    {
-        _framePump?.Dispose();
-        _framePump = null;
-    }
-
-    protected override void OnMount()
-    {
-        // Disposal also dispatches through the browser context, even if the native view was never switched.
-        _browserContext.Attach();
-        _browser.Changed += _browserChangedHandler;
-        _mounted = true;
-        // Publish the preference before navigation can run any inline matchMedia queries.
-        _reducedMotionPreference = Root?.Host?.Window.GetFeature<IReducedMotionPreference>();
-        if (_reducedMotionPreference is { } preference)
-        {
-            preference.PrefersReducedMotionChanged += OnReducedMotionChanged;
-            _browser.PrefersReducedMotion = preference.PrefersReducedMotion;
-        }
-        else if (Root?.Pipeline is RenderPipeline pipeline)
-            _browser.PrefersReducedMotion = pipeline.StyleEngine.Environment.Media.PrefersReducedMotion;
-        if (_useSystemKernel.Peek()) Navigate();
-        else
-        {
-            InstallLightweightContext();
-            StartFramePump();
-            Navigate();
-        }
-    }
-
-    private void OnReducedMotionChanged(bool value) => _browserContext.Post(_ =>
-    {
-        if (_mounted) _browser.PrefersReducedMotion = value;
-    }, null);
 
     protected override void OnUnmount()
     {
-        _mounted = false;
-        if (_reducedMotionPreference is { } preference)
-            preference.PrefersReducedMotionChanged -= OnReducedMotionChanged;
-        _reducedMotionPreference = null;
-        StopFramePump();
-        _browser.Changed -= _browserChangedHandler;
-        RestoreLightweightContext();
+        Browser.Changed -= OnBrowserChanged;
         _webViewController.StateChanged -= _webViewStateHandler;
         _webViewController.NavigationStarting -= _webViewNavigationStartingHandler;
         _webViewController.NavigationCompleted -= _webViewNavigationCompletedHandler;
         _webViewController.Dispose();
-        _browser.Dispose();
-        if (ReferenceEquals(SynchronizationContext.Current, _browserContext))
-            SynchronizationContext.SetSynchronizationContext(_previousSynchronizationContext);
-    }
-
-    private sealed class AwAUIContext : SynchronizationContext
-    {
-        private IDispatcher? _dispatcher;
-
-        internal void Attach() => _dispatcher = Reactive.CurrentThreadDispatcher ??
-            throw new InvalidOperationException("AwAUI UI dispatcher is not available.");
-
-        public override void Post(SendOrPostCallback callback, object? state)
-        {
-            var dispatcher = _dispatcher ?? throw new InvalidOperationException("AwAUI UI dispatcher is not attached.");
-            dispatcher.Post(() => Invoke(callback, state));
-        }
-
-        public override void Send(SendOrPostCallback callback, object? state)
-        {
-            var dispatcher = _dispatcher ?? throw new InvalidOperationException("AwAUI UI dispatcher is not attached.");
-            if (dispatcher.CheckAccess())
-            {
-                Invoke(callback, state);
-                return;
-            }
-
-            var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            dispatcher.Post(() =>
-            {
-                try
-                {
-                    Invoke(callback, state);
-                    completion.SetResult();
-                }
-                catch (Exception error)
-                {
-                    completion.SetException(error);
-                }
-            });
-            completion.Task.GetAwaiter().GetResult();
-        }
-
-        private void Invoke(SendOrPostCallback callback, object? state)
-        {
-            var previous = Current;
-            SetSynchronizationContext(this);
-            try { callback(state); }
-            finally { SetSynchronizationContext(previous); }
-        }
+        base.OnUnmount();
     }
 }
