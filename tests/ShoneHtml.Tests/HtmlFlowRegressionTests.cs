@@ -37,6 +37,42 @@ public sealed class HtmlFlowRegressionTests
     }
 
     [Fact]
+    public void PopupWrapsBetweenNoWrapItemsButEllipsizesInsideEachItem()
+    {
+        using var page = HtmlPage.Parse("""
+            <style>
+              #menu { position:absolute; width:310px; padding:10px; font-size:14px }
+              a { display:inline-block; width:90px; margin-right:10px; line-height:30px;
+                  white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+            </style>
+            <div id='menu'><a id='first'>One</a><a>Two</a><a id='third'>Three</a><a id='fourth'>Long menu item label</a></div>
+            """);
+        var layout = LayoutPage(page);
+        var first = Box(layout, "first");
+        var fourth = Box(layout, "fourth");
+        Assert.Equal(first.Top, Box(layout, "third").Top);
+        Assert.Equal(first.Left, fourth.Left);
+        Assert.True(fourth.Top >= first.Bottom);
+        Assert.True(fourth.Bottom <= Box(layout, "menu").Bottom);
+        Assert.EndsWith("…", Assert.Single(layout.Items, i => i.Element.Id == "fourth" && i.Text is not null).Text);
+        Assert.Equal("fourth", layout.HitTest(fourth.Left + 1, fourth.Top + 1)?.Id);
+    }
+
+    [Fact]
+    public void NoWrapInlineParentKeepsAtomicChildrenTogetherEvenWhenTheirTextCanWrap()
+    {
+        using var page = HtmlPage.Parse("""
+            <style>div { width:120px } a { display:inline-block; width:80px; white-space:normal }</style>
+            <div><span style='white-space:nowrap'><a id='one'>One</a> <a id='two'>Two</a></span></div>
+            """);
+        var layout = LayoutPage(page);
+        var one = Box(layout, "one");
+        var two = Box(layout, "two");
+        Assert.Equal(one.Top, two.Top);
+        Assert.True(two.Left > one.Right);
+    }
+
+    [Fact]
     public void FloatConstrainsLineRatherThanBlockAndClearUsesMarginBox()
     {
         using var page = HtmlPage.Parse("""

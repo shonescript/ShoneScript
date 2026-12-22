@@ -886,7 +886,8 @@ public sealed partial class HtmlLayout
             if (!isolated && columns is null && !IsContainer(style.Display)) content.InheritFloats(flow);
             if (style.Display == HtmlDisplay.ListItem) content.PlaceMarker(element);
             frame = new(element, first, style, flow, content, item, new(x, y, outerWidth, 0), margin, insets, null,
-                isolated, isAtomic, border, forceWidth is null && preferred is null, OnlyChild: closed, Floating: floating);
+                isolated, isAtomic, border, forceWidth is null && preferred is null, OnlyChild: closed, Floating: floating,
+                WrapBefore: isAtomic && CanWrap(parent.WhiteSpace));
             if (style.Pseudo is not null)
             {
                 if (style.GeneratedContent is { Length: > 0 } text) content.AddText(text, element, style);
@@ -1037,7 +1038,9 @@ public sealed partial class HtmlLayout
             else if (frame.IsAtomic)
             {
                 var totalWidth = width + frame.Margin.Horizontal;
-                var wrap = !_maxContentProbe && CanWrap(frame.Style.WhiteSpace);
+                // The parent controls breaks between atomic inlines. The box's own
+                // white-space only governs its contents (e.g. a single-line menu label).
+                var wrap = !_maxContentProbe && frame.WrapBefore;
                 flow.PlacePendingSpace(totalWidth, wrap);
                 if (wrap && flow.HasLineContent && !flow.FitsLine(totalWidth))
                     flow.FlushLine();
@@ -1989,7 +1992,7 @@ public sealed partial class HtmlLayout
 
         private readonly record struct Frame(IElement Element, INode? Next, HtmlStyle Style, Flow Flow, Flow Content,
             int Item, Rect Box, Edges Margin, Edges Insets, SpanBox? Span, bool Isolated = false, bool IsAtomic = false,
-            double Border = 0, bool ShrinkWidth = false, bool OnlyChild = false, bool Floating = false);
+            double Border = 0, bool ShrinkWidth = false, bool OnlyChild = false, bool Floating = false, bool WrapBefore = false);
 
         private sealed class Plane
         {
