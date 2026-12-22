@@ -87,13 +87,9 @@ public sealed class ShoneBrowser : WebViewer
         }
         """;
 
-    public ShoneBrowser() : this(null, JsEngineEnum.Jaunt, false, SiteCatalog.AllSites)
-    {
-    }
-
     /// <summary>Creates the browser shell with an optional start address, script engine and kernel.</summary>
     public ShoneBrowser(string? startUrl, JsEngineEnum engine, bool systemKernel, Site[]? sites = null)
-        : base(startUrl, engine, systemKernel, sites)
+        : base(startUrl, engine, systemKernel, true, sites)
     {
     }
 

@@ -15,6 +15,7 @@ public class WebViewer : HtmlViewer
     protected readonly Action<WebNavigationStartingEventArgs> _webViewNavigationStartingHandler;
     protected readonly Action<WebNavigationCompletedEventArgs> _webViewNavigationCompletedHandler;
 
+    protected bool _hasToolBars;
     protected Uri? _lastCommittedAddress;
     protected readonly State<string> _address;
     protected readonly State<string> _status = new("准备中");
@@ -23,17 +24,18 @@ public class WebViewer : HtmlViewer
 
     public NodeList ToolbarChildren => buttons;
 
-    public WebViewer() : this(null, JsEngineEnum.Jaunt, false)
+    public WebViewer(bool hasToolBars) : this(null, JsEngineEnum.Jaunt, false, hasToolBars)
     {
     }
 
     /// <summary>Creates the browser shell with an optional start address, script engine and kernel.</summary>
-    public WebViewer(string? startUrl, JsEngineEnum engine, bool systemKernel, Site[]? sites = null)
+    public WebViewer(string? startUrl, JsEngineEnum engine = JsEngineEnum.Jaunt, bool systemKernel = false, bool hasToolBars = true, Site[]? sites = null)
         : base(engine, true, true)
     {
+        _hasToolBars = hasToolBars;
         _address = new State<string>(startUrl ?? "https://www.cnblogs.com/");
         _useSystemKernel = new State<bool>(systemKernel);
-        InitUiButtons(sites ?? []);
+        if (_hasToolBars) InitUiButtons(sites ?? []);
 
         _webViewController = new WebViewController(new WebViewCreationOptions
         {
@@ -58,6 +60,7 @@ public class WebViewer : HtmlViewer
 
     protected virtual void InitUiButtons(params Site[] sites)
     {
+        if (!_hasToolBars) return;
         buttons.Add(new UiButton("←") { OnClick = _ => NavigateHistory(-1) });
         buttons.Add(new UiButton("→") { OnClick = _ => NavigateHistory(1) });
         buttons.Add(new UiButton("◎") { OnClick = _ => Reload() });
@@ -113,7 +116,7 @@ public class WebViewer : HtmlViewer
         }
         var child = new Window(new WindowOptions { Title = "WebViewer", Size = new Size(1200, 800) })
         {
-            Content = new WebViewer(request.Address.AbsoluteUri, Browser.ScriptEngine, false)
+            Content = new WebViewer(request.Address.AbsoluteUri, Browser.ScriptEngine, false, false)
         };
         child.Show();
     }
