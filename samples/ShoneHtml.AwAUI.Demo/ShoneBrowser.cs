@@ -1,29 +1,11 @@
-using System;
-using AwAUI;
-using AwAUI.Platform;
-using ShoneHtml.SiteCompare;
-using AwAUI.UI;
-using AwAUI.WebView;
 using ShoneHtml;
 using ShoneHtml.AwAUI;
 using UiButton = AwAUI.UI.Button;
-using UiText = AwAUI.UI.Text;
 
 namespace ShoneBrowser;
 
-public sealed class ShoneBrowser : HtmlViewer
+public sealed class ShoneBrowser : WebViewer
 {
-    private readonly WebViewController _webViewController;
-    private readonly Action<WebViewStateChangedEventArgs> _webViewStateHandler;
-    private readonly Action<WebViewInitializationFailedEventArgs> _webViewInitializationFailedHandler;
-    private readonly Action<WebNavigationStartingEventArgs> _webViewNavigationStartingHandler;
-    private readonly Action<WebNavigationCompletedEventArgs> _webViewNavigationCompletedHandler;
-
-    private Uri? _lastCommittedAddress;
-    private readonly State<string> _address;
-    private readonly State<string> _status = new("ShoneHtml轻量模式准备中");
-    private readonly State<bool> _useSystemKernel;
-
     private const string StartHtml = """
     <!doctype html>
     <html lang="zh-CN">
@@ -105,213 +87,35 @@ public sealed class ShoneBrowser : HtmlViewer
         }
         """;
 
-    public ShoneBrowser() : this(null, JsEngineEnum.ClearScriptV8, false)
+    public ShoneBrowser() : this(null, JsEngineEnum.Jaunt, false, SiteCatalog.AllSites)
     {
     }
 
     /// <summary>Creates the browser shell with an optional start address, script engine and kernel.</summary>
-    public ShoneBrowser(string? startUrl, JsEngineEnum engine, bool systemKernel)
-        : base(engine, allowTrustedCrossOriginRequests: true, handleWindowOpen: true)
+    public ShoneBrowser(string? startUrl, JsEngineEnum engine, bool systemKernel, Site[]? sites = null)
+        : base(startUrl, engine, systemKernel, sites)
     {
-        _address = new State<string>(string.IsNullOrWhiteSpace(startUrl) ? SiteCatalog.Default.Url : startUrl);
-        _useSystemKernel = new State<bool>(systemKernel);
-
-        _webViewController = new WebViewController(new WebViewCreationOptions
-        {
-            DetachPolicy = WebViewDetachPolicy.KeepAlive
-        });
-        _webViewStateHandler = e => _status.Value = $"系统内核：{e.CurrentState}";
-        _webViewInitializationFailedHandler = e => _status.Value = $"系统内核初始化失败：{e.Message}";
-        _webViewNavigationStartingHandler = e =>
-        {
-            _address.Value = e.Uri.AbsoluteUri;
-            _status.Value = $"正在加载：{e.Uri}";
-        };
-        _webViewNavigationCompletedHandler = e =>
-        {
-            _address.Value = e.Uri.AbsoluteUri;
-            _status.Value = e.IsSuccess ? $"已加载：{e.Uri}" : $"加载失败：{e.ErrorMessage}";
-        };
-        _webViewController.StateChanged += _webViewStateHandler;
-        _webViewController.NavigationStarting += _webViewNavigationStartingHandler;
-        _webViewController.NavigationCompleted += _webViewNavigationCompletedHandler;
     }
 
-    protected override Node Build()
+    protected override void InitUiButtons(params Site[] sites)
     {
+        base.InitUiButtons(sites);
         var nativeMode = _useSystemKernel.Value;
-        var toolbarChildren = new NodeList
-        {
-            new UiButton("←") { OnClick = _ => NavigateHistory(-1) },
-            new UiButton("→") { OnClick = _ => NavigateHistory(1) },
-            new UiButton("◎") { OnClick = _ => Reload() },
-            new AddressBar { Address = _address, Navigate = Navigate },
-            new UiButton("»") { OnClick = _ => Navigate() },
-            new UiButton(nativeMode ? "轻量" : "系统") { OnClick = _ => SwitchWebEngine() }
-        };
+        buttons.Add(new UiButton(nativeMode ? "ShoneHtml»" : "WebView»") { OnClick = _ => SwitchWebEngine() });
         if (!nativeMode)
         {
-            toolbarChildren.Add(new UiButton("开始页") { OnClick = _ => LoadStartHtml() });
-            toolbarChildren.Add(new UiButton("文档节点") { OnClick = _ => LoadDocumentNodes() });
-            toolbarChildren.Add(new UiButton("V8") { OnClick = _ => SwitchScriptEngine(JsEngineEnum.ClearScriptV8) });
-            toolbarChildren.Add(new UiButton("Jaunt") { OnClick = _ => SwitchScriptEngine(JsEngineEnum.Jaunt) });
-            toolbarChildren.Add(new UiButton("ShoneJs") { OnClick = _ => SwitchScriptEngine(JsEngineEnum.ShoneJs) });
-        }
+            buttons.Add(new UiButton("开始页") { OnClick = async _ => LoadStartHtml() });
+            buttons.Add(new UiButton("文档节点") { OnClick = async _ => LoadDocumentNodes() });
 
-        Node content = nativeMode
-            ? new WebView
-            {
-                Controller = _webViewController,
-                OnInitializationFailed = _webViewInitializationFailedHandler,
-                Style = "flex: 1; width: 100%; min-height: 0;"
-            }
-            : base.Build();
-
-        return new Div
-        {
-            Class = "shone-browser-shell",
-            Style = "width: 100%; height: 100%; display: flex; flex-direction: column; min-height: 0;",
-            Children =
-            [
-                new Div
-                {
-                    Class = "shone-browser-toolbar",
-                    Style = "position: relative; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;",
-                    Children = toolbarChildren
-                },
-                new Div
-                {
-                    Class = "shone-browser-status",
-                    Children = nativeMode
-                        ? [new UiText(_status.Value), new UiText("系统内核直接联网，不经过 ShoneHtml HtmlPublicNetwork transport")]
-                        : [new UiText(_status.Value), new UiText("轻量模式允许跨域请求，仅打开可信网页")]
-                },
-                // The HTML view owns its scroll controller. Scrolling this shell instead
-                // hides the new offset from DOM geometry and IntersectionObserver.
-                new Div { Style = "flex: 1; display: flex; flex-direction: column; min-height: 0; overflow: hidden;", Children = [content] }
-            ]
-        };
-    }
-
-    protected override void OnOpenWindow(HtmlWindowOpenRequest request)
-    {
-        if (_useSystemKernel.Peek()) return;
-        if (HostWindow is null)
-        {
-            _address.Value = request.Address.AbsoluteUri;
-            Navigate();
-            return;
-        }
-        var child = new Window(new WindowOptions { Title = "ShoneBrowser", Size = new Size(1200, 800) })
-        {
-            Content = new ShoneBrowser(request.Address.AbsoluteUri, Browser.ScriptEngine, false)
-        };
-        child.Show();
-    }
-
-    private void Navigate()
-    {
-        var requested = _address.Peek().Trim();
-        if (requested.Length == 0) return;
-
-        if (_useSystemKernel.Peek())
-        {
-            if (!requested.Contains("://", StringComparison.Ordinal))
-                requested = "https://" + requested;
-            if (!Uri.TryCreate(requested, UriKind.Absolute, out var uri))
-            {
-                _status.Value = "网址格式无效";
-                return;
-            }
-            _address.Value = uri.AbsoluteUri;
-            _webViewController.Navigate(uri);
-        }
-        else
-        {
-            _ = RunNavigationAsync(() => NavigateLightweightAsync(requested));
+            buttons.Add(new UiButton("V8") { OnClick = _ => SwitchScriptEngine(JsEngineEnum.ClearScriptV8) });
+            buttons.Add(new UiButton("Jaunt") { OnClick = _ => SwitchScriptEngine(JsEngineEnum.Jaunt) });
+            buttons.Add(new UiButton("ShoneJs") { OnClick = _ => SwitchScriptEngine(JsEngineEnum.ShoneJs) });
         }
     }
 
-    private void NavigateHistory(int delta)
-    {
-        if (_useSystemKernel.Peek())
-        {
-            if (delta < 0) _webViewController.GoBack();
-            else _webViewController.GoForward();
-        }
-        else
-        {
-            _ = RunNavigationAsync(delta < 0 ? Browser.GoBackAsync : Browser.GoForwardAsync);
-        }
-    }
+    async void LoadStartHtml() =>
+        await RunNavigationAsync(() => Browser.LoadHtmlAsync(StartHtml));
 
-    private void Reload()
-    {
-        if (_useSystemKernel.Peek()) _webViewController.Reload();
-        else _ = RunNavigationAsync(Browser.RefreshAsync);
-    }
-
-    private void SwitchWebEngine()
-    {
-        bool useSystemKernel = !_useSystemKernel.Peek();
-        _useSystemKernel.Value = useSystemKernel;
-        if (useSystemKernel)
-        {
-            Browser.Stop();
-            DeactivateViewer();
-        }
-        else ActivateViewer();
-        Navigate();
-    }
-
-    private void SwitchScriptEngine(JsEngineEnum engine) =>
-        _ = RunNavigationAsync(() => View.SwitchScriptEngineAsync(engine));
-
-    private void LoadStartHtml() =>
-        _ = RunNavigationAsync(() => Browser.LoadHtmlAsync(StartHtml));
-
-    private void LoadDocumentNodes() =>
-        _ = RunNavigationAsync(() => Browser.LoadHtmlAsync(DocumentNodeSource));
-
-    private async Task RunNavigationAsync(Func<Task> navigate)
-    {
-        try
-        {
-            await navigate();
-        }
-        catch (Exception error)
-        {
-            if (IsMounted && !_useSystemKernel.Peek()) _status.Value = error.Message;
-        }
-    }
-
-    private void OnBrowserChanged()
-    {
-        if (_useSystemKernel.Peek()) return;
-        var hint = !Browser.IsLoading && Browser.Page?.WebGlRequested == true
-            ? " · 轻量引擎不支持 WebGL，如显示异常请切换系统引擎" : "";
-        _status.Value = $"{Browser.ScriptEngine}：{(Browser.Status is { Length: > 0 } status ? status : "Ready")}{hint}";
-        if (!Browser.IsLoading && Browser.Address is { } address && address != _lastCommittedAddress)
-        {
-            _lastCommittedAddress = address;
-            _address.Value = address.AbsoluteUri;
-        }
-    }
-
-    protected override void OnViewerReady()
-    {
-        Browser.Changed += OnBrowserChanged;
-        if (!_useSystemKernel.Peek()) ActivateViewer();
-        Navigate();
-    }
-
-    protected override void OnUnmount()
-    {
-        Browser.Changed -= OnBrowserChanged;
-        _webViewController.StateChanged -= _webViewStateHandler;
-        _webViewController.NavigationStarting -= _webViewNavigationStartingHandler;
-        _webViewController.NavigationCompleted -= _webViewNavigationCompletedHandler;
-        _webViewController.Dispose();
-        base.OnUnmount();
-    }
+    async void LoadDocumentNodes() =>
+        await RunNavigationAsync(() => Browser.LoadHtmlAsync(DocumentNodeSource));
 }

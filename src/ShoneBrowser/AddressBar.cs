@@ -1,13 +1,18 @@
 using AwAUI.UI;
-using ShoneHtml.SiteCompare;
 using ComboBox = AwAUI.Controls.ComboBox;
 
-namespace ShoneBrowser;
+namespace ShoneHtml.AwAUI;
 
 internal sealed partial class AddressBar : Component
 {
+    static Site[] Sites = [new("cnblogs", "博客园", "技术", "https://www.cnblogs.com/")];
     public State<string> Address { get; set; } = null!;
     public Action Navigate { get; set; } = null!;
+
+    internal AddressBar(params Site[] sites)
+    {
+        Sites = sites;
+    }
 
     protected override Node Build()
     {
@@ -29,9 +34,9 @@ internal sealed partial class AddressBar : Component
                 new ComboBox
                 {
                     Id = "common-sites",
-                    ItemsSource = SiteCatalog.Sites,
+                    ItemsSource = Sites,
                     ItemText = static item => ((Site)item!).Name,
-                    SelectedIndex = Array.FindIndex(SiteCatalog.Sites, site => site.Url == address),
+                    SelectedIndex = Array.FindIndex(Sites, site => site.Url == address),
                     Placeholder = "常用网站",
                     Style = "width: 148px;",
                     SelectedIndexChanged = SelectSite
@@ -42,8 +47,8 @@ internal sealed partial class AddressBar : Component
 
     private void SelectSite(int index)
     {
-        if ((uint)index >= (uint)SiteCatalog.Sites.Length) return;
-        Address.Value = SiteCatalog.Sites[index].Url;
+        if ((uint)index >= (uint)Sites.Length) return;
+        Address.Value = Sites[index].Url;
         Navigate();
     }
 }

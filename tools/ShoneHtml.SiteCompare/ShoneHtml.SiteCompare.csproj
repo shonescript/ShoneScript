@@ -10,6 +10,9 @@
     <InvariantGlobalization>false</InvariantGlobalization>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="..\..\samples\ShoneHtml.AwAUI.Demo\SiteCatalog.cs" Link="SiteCatalog.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../../src/ShoneHtml.AwAUI/ShoneHtml.AwAUI.csproj" />
     <PackageReference Include="AwAUI.Headless" Version="0.2.25" />
     <PackageReference Include="Microsoft.ClearScript.V8.Native.$(V8RuntimeIdentifier)" Version="7.5.1.1" />

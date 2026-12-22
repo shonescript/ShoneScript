@@ -16,6 +16,7 @@
     <Project Path="samples/ShoneScript.Cli/ShoneScript.Cli.csproj" />
   </Folder>
   <Folder Name="/src/">
+    <Project Path="src/ShoneBrowser/ShoneHtml.Win.csproj" />
     <Project Path="src/ShoneHtml.AwAUI/ShoneHtml.AwAUI.csproj" />
     <Project Path="src/ShoneHtml.Layout/ShoneHtml.Layout.csproj" />
     <Project Path="src/ShoneHtml.Worker/ShoneHtml.Worker.csproj" />

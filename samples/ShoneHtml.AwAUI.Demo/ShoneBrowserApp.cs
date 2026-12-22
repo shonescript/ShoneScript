@@ -16,7 +16,7 @@ public sealed class ShoneBrowserApp : Application
 
     public override void OnFrameworkInitializationCompleted()
     {
-        var shell = new ShoneBrowser(StartupUrl, StartupEngine, StartupSystemKernel);
+        var shell = new ShoneBrowser(StartupUrl, StartupEngine, StartupSystemKernel, SiteCatalog.AllSites);
         switch (Lifetime)
         {
             case DesktopApplicationLifetime desktop:
