@@ -17,11 +17,12 @@ public sealed partial class HtmlLayout
             private double? _lastBaseline;
             internal double BottomMargin;
             internal double? AlignWidth;
-            internal double FloatBottom => _floats?.Max(f => f.Bounds.Bottom) ?? Top;
+            internal double FloatBottom => _floats is { Count: > 0 } ? _floats.Max(f => f.Bounds.Bottom) : Top;
             internal double LineRight => FloatEdges(Y).Right;
             private double LineLeft => FloatEdges(Y).Left;
 
-            internal void InheritFloats(Flow parent) => _floats = parent._floats;
+            // A descendant may place the first float in this formatting context.
+            internal void InheritFloats(Flow parent) => _floats = parent._floats ??= [];
 
             private (double Left, double Right, double Next) FloatEdges(double top)
             {

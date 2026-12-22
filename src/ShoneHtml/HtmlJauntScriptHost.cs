@@ -188,6 +188,11 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
                 for (int i = 0; i < args.Length; i++) args[i] = Import(current[i + 3]);
                 return Export(op == "new" ? _constructors[fn](args) : fn.Call(Import(current[2]), args));
             }
+            if (op == "styleProperties" && target is HtmlScriptHost.DeferredComputedStyle)
+            {
+                DefineProperties(target, current[2]);
+                return default;
+            }
             var key = current[2].AsString();
             return op switch
             {
@@ -331,6 +336,7 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
         {
             JsFunction fn => Bridge("callable", id, _constructors.ContainsKey(fn), ReferenceEquals(fn, Window.Get("HTMLElement").Data)),
             JsArray => Bridge("array"),
+            HtmlScriptHost.DeferredComputedStyle => Bridge("computedStyle", id),
             JsError error => Bridge("error", error.Name, error.Message),
             TypedArrayBuiltins.ViewObject pixels => ExportPixels(pixels.GetClampedBytes()),
             _ => Bridge("object", id, obj.Prototype is { } p ? ExportObject(p) : Value.Null,
@@ -347,7 +353,8 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
         var strong = NeedsStableWrapper(obj);
         _bindings.AddOrUpdate(obj, new(strong ? result : remembered, Weak: !strong));
         if (obj is JsFunction { Prototype: JsFunction parent }) Bridge("setPrototype", result, ExportObject(parent));
-        if (obj is not (TypedArrayBuiltins.ViewObject or JsError or ILiveScriptObject)) DefineProperties(obj, result);
+        if (obj is not (TypedArrayBuiltins.ViewObject or JsError or ILiveScriptObject or HtmlScriptHost.DeferredComputedStyle))
+            DefineProperties(obj, result);
         if (!obj.IsExtensible) Bridge("preventExtensions", result);
         return result;
     }

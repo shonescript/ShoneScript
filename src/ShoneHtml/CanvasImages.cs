@@ -4,6 +4,7 @@ using ShoneJs.Runtime.Builtins;
 using Sdcb.SimdCodecs;
 using Sdcb.SimdCodecs.Abstractions;
 using Sdcb.SimdCodecs.Jpeg;
+using Sdcb.SimdCodecs.Png;
 using Sdcb.SimdCodecs.Webp;
 using Rect = AwAUI.Rect;
 
@@ -59,6 +60,14 @@ internal sealed partial class HtmlScriptHost
         return JsValue.Undefined;
     }
 
+    // toDataURL must return a string in the calling JS turn. Split filtering and deflate
+    // across independent row bands; the codec reduces the count for small canvases.
+    private static readonly PngWriteOptions InteractivePng = new()
+    {
+        CompressionLevel = System.IO.Compression.CompressionLevel.Fastest,
+        ParallelFragments = 4
+    };
+
     private BlobObject? EncodeCanvas(JsValue receiver, JsValue type, JsValue quality)
     {
         var pixels = CanvasSource(receiver);
@@ -85,8 +94,9 @@ internal sealed partial class HtmlScriptHost
             ImageFormat.Webp => "image/webp",
             _ => "image/png"
         };
-        var encoded = ImageCodecs.Encode(pixels.Rgba, pixels.Width, pixels.Height, PixelFormat.Rgba32,
-            format, options: options);
+        var encoded = format == ImageFormat.Png
+            ? PngWriter.Encode(pixels.Rgba, pixels.Width, pixels.Height, InteractivePng)
+            : ImageCodecs.Encode(pixels.Rgba, pixels.Width, pixels.Height, PixelFormat.Rgba32, format, options: options);
         return new BlobObject(encoded, mime) { Prototype = _blobPrototype };
     }
 
@@ -146,7 +156,15 @@ internal sealed partial class HtmlScriptHost
         Method(_canvasPrototype,"toDataURL",0,(e,a) =>
         {
             var blob = EncodeCanvas(e,Arg(a,0),Arg(a,1));
-            return JsValue.From(blob == null ? "data:," : $"data:{blob.Mime};base64,{Convert.ToBase64String(blob.Bytes)}");
+            if (blob is null) return JsValue.From("data:,");
+            var prefix = $"data:{blob.Mime};base64,";
+            return JsValue.From(string.Create(prefix.Length + Base64Length(blob.Bytes.Length), (prefix, blob.Bytes), static (span, data) =>
+            {
+                data.prefix.CopyTo(span);
+                Convert.TryToBase64Chars(data.Bytes, span[data.prefix.Length..], out _);
+            }));
+
+            static int Base64Length(int count) => (count + 2) / 3 * 4;
         });
         Method(_canvasPrototype,"toBlob",1,(e,a) =>
         {

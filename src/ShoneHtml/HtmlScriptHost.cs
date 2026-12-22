@@ -110,7 +110,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             }, options.MaximumExecutionSteps, _report),
             _ => throw new NotSupportedException("Unsupported JavaScript engine for this document.")
         };
-        _tasks = new HtmlTaskQueue(page.Context, page.Lifetime, RunTask);
+        _tasks = new HtmlTaskQueue(page.Context, page.Lifetime, RunTask, options.OnOwnerTaskCompleted);
         var objectPrototype = _engine.Prototype("Object");
         _functionPrototype = _projected is null ? _engine.Prototype("Function") : null;
         _eventTargetPrototype = new JsObject { Prototype = objectPrototype };
@@ -137,7 +137,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             {
                 var array = _engine.Prototype("Array");
                 var iterator = (JsSymbol)((JsObject)_engine.GetGlobal("Symbol").Data!).Get("iterator").Data!;
-                foreach (var proto in new[] { _nodeListPrototype, _collectionPrototype, _tokenListPrototype })
+                foreach (var proto in new[] { _nodeListPrototype, _collectionPrototype, _tokenListPrototype, _styleSheetListPrototype, _cssRuleListPrototype })
                     proto.DefineOwnProperty(iterator, array.GetOwnProperty("values")!);
                 foreach (var name in new[] { "entries", "keys", "values" })
                     _nodeListPrototype.DefineOwnProperty(name, array.GetOwnProperty(name)!);
@@ -478,9 +478,10 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
                 : document.CreateElement(name)));
         });
         Method(_documentPrototype, "createTextNode", 1, (receiver, args) => Wrap(CreateText(Arg(args, 0).ToJsString(), Document(receiver))));
-        // 兼容旧式事件创建：接口名只影响类型归属，这里统一返回可 initEvent 的通用 Event。
-        Method(_documentPrototype, "createEvent", 1, (_, _) =>
-            JsValue.From(NewEvent("", bubbles: false, cancelable: false)));
+        Method(_documentPrototype, "createEvent", 1, (_, args) =>
+            JsValue.From(Arg(args, 0).ToJsString().ToLowerInvariant() is "mouseevent" or "mouseevents"
+                ? new DomMouseEvent("", false, false) { Prototype = _mouseEventPrototype }
+                : NewEvent("", bubbles: false, cancelable: false)));
     }
 
     private void BeginIndependentCheckpoint()
@@ -555,7 +556,9 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             // nested listener would let sibling listeners re-enter the broken engine.
             _report?.Invoke(new HtmlScriptError(source, error)
             {
-                Kind = kind,
+                // Only classify the original DOM rejection, never script-provided names or error text.
+                Kind = source == "load" && error is JsException { Value.Data: DomExceptionObject { IsSelfInsertion: true } }
+                    ? HtmlScriptErrorKind.SiteScriptSelfInsertion : kind,
                 ScriptStack = HtmlJauntScriptHost.GetDiagnosticStack(error),
                 PostMessageReceiverCategory = HtmlJauntScriptHost.GetPostMessageReceiverCategory(error),
                 IsBudgetExceeded = error is TimeoutException or Jaunt.JsLimitExceededException or Jaunt.JsCompileException { Code: "CompileTimeout" } ||

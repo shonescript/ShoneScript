@@ -527,7 +527,7 @@ public sealed class HtmlBrowser : IDisposable
         // per-script budget while the document and the remaining page continue to
         // load. Keep the diagnostic available through OnScriptError, but do not turn
         // an otherwise usable navigation into a browser error status.
-        if (IsOptionalRemoteScriptBudgetFailure(error)) return;
+        if (IsOptionalRemoteScriptBudgetFailure(error) || error.Kind == HtmlScriptErrorKind.SiteScriptSelfInsertion) return;
         var detail = error.Exception.InnerException is { } inner
             ? $" ({inner.GetBaseException().Message})" : "";
         Status = $"{error.Source}: {error.Exception.Message}{detail}";

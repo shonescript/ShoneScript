@@ -32,7 +32,9 @@ internal sealed partial class HtmlScriptHost
         var depth = 0;
         for (INode? ancestor = parent; ancestor is not null; ancestor = ComposedParent(ancestor))
         {
-            if (ReferenceEquals(child, ancestor)) throw new JsException(NewDomException("HierarchyRequestError", "A child cannot contain its parent"));
+            if (ReferenceEquals(child, ancestor))
+                throw new JsException(NewDomException("HierarchyRequestError", "A child cannot contain its parent",
+                    selfInsertion: ReferenceEquals(child, parent)));
             depth++;
         }
         if (BrowserOptions is not { } options) return;

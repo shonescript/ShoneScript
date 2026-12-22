@@ -576,10 +576,13 @@ public sealed partial class HtmlLayout
                 QueuePositioned(frame.Element, generated, frame.Content);
                 return;
             }
-            if (value.Length == 0) return;
-            if (generated.Display == HtmlDisplay.Block) frame.Content.FlushLine();
-            frame.Content.AddText(value, frame.Element, generated);
-            if (generated.Display == HtmlDisplay.Block) frame.Content.FlushLine();
+            if (generated.Display == HtmlDisplay.Block)
+            {
+                // Use normal block layout (including clearance) even for content: ''.
+                Enter(frame.Element, frame.Style, frame.Content, out _, rootStyle: generated);
+                return;
+            }
+            if (value.Length != 0) frame.Content.AddText(value, frame.Element, generated);
         }
 
         private Point Flatten(Plane plane, List<HtmlDrawItem> result, List<HtmlScrollRegion> regions, bool fixedPosition)

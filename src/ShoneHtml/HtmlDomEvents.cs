@@ -10,6 +10,7 @@ internal sealed partial class HtmlScriptHost
     private readonly ConditionalWeakTable<JsObject, Dictionary<string, List<Listener>>> _listeners = new();
     private readonly JsObject _eventTargetPrototype;
     private JsObject _eventPrototype = null!;
+    private JsObject _mouseEventPrototype = null!;
 
     private bool _viewportScrollQueued;
 
@@ -45,6 +46,7 @@ internal sealed partial class HtmlScriptHost
         Accessor(_eventPrototype, "currentTarget", e => Event(e).Current);
         Accessor(_eventPrototype, "bubbles", e => JsValue.From(Event(e).Bubbles));
         Accessor(_eventPrototype, "cancelable", e => JsValue.From(Event(e).Cancelable));
+        Accessor(_eventPrototype, "composed", e => JsValue.From(Event(e).Composed));
         Accessor(_eventPrototype, "isTrusted", e => JsValue.From(Event(e).TrustedUserActivation));
         Accessor(_eventPrototype, "defaultPrevented", e => JsValue.From(Event(e).Prevented));
         Accessor(_eventPrototype, "eventPhase", e => JsValue.From((double)Event(e).Phase));
@@ -64,17 +66,17 @@ internal sealed partial class HtmlScriptHost
             Event(e).Stopped = Event(e).Immediate = true;
             return JsValue.Undefined;
         });
-        Constructor("Event", 1, args => JsValue.From(NewEvent(RequiredEventType(args),
-            Option(Arg(args, 1), "bubbles"), Option(Arg(args, 1), "cancelable"))), _eventPrototype);
+        Constructor("Event", 1, args => JsValue.From(new DomEvent(RequiredEventType(args),
+            Option(Arg(args, 1), "bubbles"), Option(Arg(args, 1), "cancelable"))
+            { Prototype = _eventPrototype, Composed = Option(Arg(args, 1), "composed") }), _eventPrototype);
         Method(_eventPrototype, "initEvent", 3, (receiver, args) =>
         {
             var evt = Event(receiver);
             if (evt.Dispatching) return JsValue.Undefined;
-            evt.Type = Arg(args, 0).ToJsString();
-            evt.Bubbles = Arg(args, 1).ToBoolean();
-            evt.Cancelable = Arg(args, 2).ToBoolean();
+            evt.Initialize(args);
             return JsValue.Undefined;
         });
+        BindMouseEvent();
         BindErrorEvent();
         var customPrototype = new JsObject { Prototype = _eventPrototype };
         Accessor(customPrototype, "detail", e => e.Data is DomEvent { Detail: { } detail } ? detail : throw TypeError("Expected a CustomEvent"));
@@ -105,6 +107,52 @@ internal sealed partial class HtmlScriptHost
                 Source = options?.Get("source") ?? JsValue.Null
             });
         }, togglePrototype);
+    }
+
+    private void BindMouseEvent()
+    {
+        var prototype = _mouseEventPrototype = new JsObject { Prototype = _eventPrototype };
+        static DomMouseEvent Mouse(JsValue value) => value.Data as DomMouseEvent ?? throw TypeError("Expected a MouseEvent");
+        Constructor("MouseEvent", 1, args =>
+        {
+            var type = RequiredEventType(args);
+            var options = Arg(args, 1);
+            if (options.Type is not (JsType.Undefined or JsType.Null) && options.Data is not JsObject)
+                throw TypeError("Expected a MouseEventInit dictionary");
+            var evt = new DomMouseEvent(type, Option(options, "bubbles"), Option(options, "cancelable"))
+            {
+                Prototype = prototype, Composed = Option(options, "composed")
+            };
+            evt.SetMouseFields((name, _) => (options.Data as JsObject)?.Get(name) ?? JsValue.Undefined);
+            return JsValue.From(evt);
+        }, prototype);
+        Method(prototype, "initMouseEvent", 1, (receiver, args) =>
+        {
+            var evt = Mouse(receiver);
+            if (evt.Dispatching) return JsValue.Undefined;
+            evt.Initialize(args);
+            evt.SetMouseFields((_, index) => index < 0 ? JsValue.Undefined : Arg(args, index));
+            return JsValue.Undefined;
+        });
+        Accessor(prototype, "view", e => Mouse(e).View);
+        Accessor(prototype, "detail", e => JsValue.From(Mouse(e).ClickCount));
+        Accessor(prototype, "screenX", e => JsValue.From(Mouse(e).ScreenX));
+        Accessor(prototype, "screenY", e => JsValue.From(Mouse(e).ScreenY));
+        foreach (var key in new[] { "clientX", "x", "pageX" }) Accessor(prototype, key, e => JsValue.From(Mouse(e).ClientX));
+        foreach (var key in new[] { "clientY", "y", "pageY" }) Accessor(prototype, key, e => JsValue.From(Mouse(e).ClientY));
+        Accessor(prototype, "button", e => JsValue.From(Mouse(e).Button));
+        Accessor(prototype, "buttons", e => JsValue.From(Mouse(e).Buttons));
+        Accessor(prototype, "which", e => JsValue.From(Mouse(e).Button + 1));
+        Accessor(prototype, "relatedTarget", e => Mouse(e).RelatedTarget);
+        Accessor(prototype, "ctrlKey", e => JsValue.From(Mouse(e).Ctrl));
+        Accessor(prototype, "altKey", e => JsValue.From(Mouse(e).Alt));
+        Accessor(prototype, "shiftKey", e => JsValue.From(Mouse(e).Shift));
+        Accessor(prototype, "metaKey", e => JsValue.From(Mouse(e).Meta));
+        Method(prototype, "getModifierState", 1, (e, args) => JsValue.From(Arg(args, 0).ToJsString() switch
+        {
+            "Control" => Mouse(e).Ctrl, "Alt" => Mouse(e).Alt, "Shift" => Mouse(e).Shift, "Meta" => Mouse(e).Meta,
+            _ => false
+        }));
     }
 
     private void BindErrorEvent()
@@ -189,10 +237,10 @@ internal sealed partial class HtmlScriptHost
     public void DispatchMouseBoundary(IElement target, string type, IElement? relatedTarget, double x, double y)
     {
         var bubbles = type is "mouseout" or "mouseover";
-        var evt = NewEvent(type, bubbles, cancelable: bubbles);
-        evt.DefineOwnProperty("relatedTarget", PropertyDescriptor.Data(relatedTarget is null ? JsValue.Null : JsValue.From(GetWrapper(relatedTarget))));
-        evt.DefineOwnProperty("clientX", PropertyDescriptor.Data(JsValue.From(x)));
-        evt.DefineOwnProperty("clientY", PropertyDescriptor.Data(JsValue.From(y)));
+        var evt = new DomMouseEvent(type, bubbles, cancelable: bubbles)
+        {
+            Prototype = _mouseEventPrototype, RelatedTarget = Wrap(relatedTarget), ClientX = x, ClientY = y
+        };
         DispatchHostEvent(GetWrapper(target), evt);
         _dedicatedJs?.DispatchMouseBoundary(target, type, relatedTarget, x, y);
     }
@@ -317,6 +365,35 @@ internal sealed partial class HtmlScriptHost
         public bool Removed { get; set; }
     }
 
+    private sealed class DomMouseEvent(string type, bool bubbles, bool cancelable) : DomEvent(type, bubbles, cancelable)
+    {
+        public override string HostObjectTag => "MouseEvent";
+        public JsValue View = JsValue.Null, RelatedTarget = JsValue.Null;
+        public double ClickCount, Button, Buttons;
+        public double ScreenX, ScreenY, ClientX, ClientY;
+        public bool Ctrl, Alt, Shift, Meta;
+
+        // Both APIs use the same conversions. The index is the legacy initMouseEvent argument position.
+        public void SetMouseFields(Func<string, int, JsValue> read)
+        {
+            static JsValue OrNull(JsValue value) => value.Type == JsType.Undefined ? JsValue.Null : value;
+            static int Integer(JsValue value) => unchecked((int)DomUnsignedLong(value));
+            View = OrNull(read("view", 3));
+            ClickCount = Integer(read("detail", 4));
+            ScreenX = Integer(read("screenX", 5));
+            ScreenY = Integer(read("screenY", 6));
+            ClientX = Integer(read("clientX", 7));
+            ClientY = Integer(read("clientY", 8));
+            Ctrl = read("ctrlKey", 9).ToBoolean();
+            Alt = read("altKey", 10).ToBoolean();
+            Shift = read("shiftKey", 11).ToBoolean();
+            Meta = read("metaKey", 12).ToBoolean();
+            Button = unchecked((short)Integer(read("button", 13)));
+            RelatedTarget = OrNull(read("relatedTarget", 14));
+            Buttons = unchecked((ushort)Integer(read("buttons", -1)));
+        }
+    }
+
     private sealed class DomErrorEvent(string type, bool bubbles, bool cancelable) : DomEvent(type, bubbles, cancelable)
     {
         public required string Message { get; init; }
@@ -332,6 +409,17 @@ internal sealed partial class HtmlScriptHost
         public string Type { get; internal set; } = type;
         public bool Bubbles { get; internal set; } = bubbles;
         public bool Cancelable { get; internal set; } = cancelable;
+        public bool Composed { get; init; }
+
+        public void Initialize(JsValue[] args)
+        {
+            Type = RequiredEventType(args);
+            Bubbles = Arg(args, 1).ToBoolean();
+            Cancelable = Arg(args, 2).ToBoolean();
+            Target = JsValue.Null;
+            Stopped = Immediate = Prevented = TrustedUserActivation = false;
+        }
+
         public JsValue? Detail { get; init; }
         public JsValue OldState { get; init; } = JsValue.From("");
         public JsValue NewState { get; init; } = JsValue.From("");

@@ -69,6 +69,7 @@ public sealed class HtmlAwAUILayoutTests
     [Theory]
     [InlineData(JsEngineEnum.ShoneJs)]
     [InlineData(JsEngineEnum.ClearScriptV8)]
+    [InlineData(JsEngineEnum.Jaunt)]
     public void InlineBlockMenuShrinksAroundBlockLinksAndTracksMouseBoundaries(JsEngineEnum engine)
     {
         using var page = HtmlPage.Parse("""
@@ -118,6 +119,12 @@ public sealed class HtmlAwAUILayoutTests
             Assert.NotNull(surface.GetElementRect(popup));
             surface.HoverAt(second.X + 3, second.Y + 5);
             root.RunFrame();
+            Assert.Null(surface.GetElementRect(popup));
+            // No intervening paint: opening the popup invalidates the current frame.
+            surface.HoverAt(first.X + 3, first.Y + 5);
+            surface.HoverAt(second.X + 3, second.Y + 5);
+            root.RunFrame();
+            Assert.Equal("2", menu.GetAttribute("count"));
             Assert.Null(surface.GetElementRect(popup));
         }
         finally { root.Unmount(); }
@@ -179,9 +186,12 @@ public sealed class HtmlAwAUILayoutTests
     [InlineData("contain", false, false)]
     [InlineData("cover", true, true)]
     [InlineData("contain", false, true)]
-    public async Task DynamicCssLoadsOneRelativeBackgroundAndRepaints(string sizing, bool fillsCorner, bool shorthand)
+    [InlineData("contain", false, false, true)]
+    public async Task DynamicCssLoadsOneRelativeBackgroundAndRepaints(string sizing, bool fillsCorner, bool shorthand, bool embedded = false)
     {
-        var image = shorthand ? $"background:url(\"/wall.svg\") center/{sizing} no-repeat" : "background-image:url(\"/wall.svg\")";
+        var url = embedded ? "data:image/png;base64," + Convert.ToBase64String(
+            Sdcb.SimdCodecs.Png.PngWriter.Encode([255, 0, 0, 255, 255, 0, 0, 255], 2, 1)) : "/wall.svg";
+        var image = shorthand ? $"background:url(\"{url}\") center/{sizing} no-repeat" : $"background-image:url(\"{url}\")";
         var longhands = shorthand ? "" : $"background-size:{sizing};background-position:center;background-repeat:no-repeat";
         await using var server = new StaticHtmlServer($$"""
             <style>body{margin:0;background:white} .tile{width:80px;height:80px;{{longhands}}}</style>
@@ -205,10 +215,10 @@ public sealed class HtmlAwAUILayoutTests
             for (var i = 0; i < 100; i++)
             {
                 root.RunFrame();
-                if (server.ImageRequests > 0 && Pixel(40, 40) == "FF0000FF") break;
+                if ((embedded || server.ImageRequests > 0) && Pixel(40, 40) == "FF0000FF") break;
                 await Task.Delay(20);
             }
-            Assert.Equal(1, server.ImageRequests);
+            Assert.Equal(embedded ? 0 : 1, server.ImageRequests);
             Assert.Equal("FF0000FF", Pixel(40, 40));
             Assert.Equal("FF0000FF", Pixel(40, 120));
             Assert.Equal(fillsCorner ? "FF0000FF" : "FFFFFFFF", Pixel(5, 5));

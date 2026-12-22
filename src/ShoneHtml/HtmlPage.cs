@@ -28,6 +28,8 @@ public sealed class HtmlPageOptions
     /// HTTP(S) pages use this fallback; set false to require standard SyntaxError behavior.</summary>
     public bool? AllowMissingPerformanceMarks { get; init; }
     public Action<HtmlScriptError>? OnScriptError { get; init; }
+    /// <summary>Optional owner-thread diagnostics for queued tasks, including their microtask checkpoint and change publication.</summary>
+    public Action<HtmlOwnerTaskTiming>? OnOwnerTaskCompleted { get; init; }
     /// <summary>Attaches bounded ShoneJs depth information to in-process guard exceptions.</summary>
     public bool CaptureShoneJsDepthDiagnostics { get; init; }
     /// <summary>Receives the level (log, info, warn, error) and message from in-process page scripts.</summary>
@@ -80,6 +82,9 @@ public readonly record struct HtmlDomRect(double X, double Y, double Width, doub
     public double Left => X;
 }
 
+/// <summary>Queue depth at submission (including this task), wait time and execution time on the page owner.</summary>
+public readonly record struct HtmlOwnerTaskTiming(string Source, int QueueDepth, TimeSpan QueueDelay, TimeSpan Duration);
+
 /// <summary>A failure in an inline script, event listener, or Promise job.</summary>
 public sealed record HtmlScriptError(string Source, Exception Exception)
 {
@@ -91,13 +96,15 @@ public sealed record HtmlScriptError(string Source, Exception Exception)
     public string? PostMessageReceiverCategory { get; init; }
 }
 
-/// <summary>Distinguishes a microtask checkpoint from a message listener.</summary>
+/// <summary>Classifies script failures without changing the exception delivered to the page.</summary>
 public enum HtmlScriptErrorKind
 {
     Other,
     PromiseCheckpoint,
     WindowMessageListener,
-    MessagePortListener
+    MessagePortListener,
+    /// <summary>A load listener tried to insert a node into itself, not a failed resource load.</summary>
+    SiteScriptSelfInsertion
 }
 
 /// <summary>The category of a failed page resource request or decode.</summary>
@@ -274,7 +281,7 @@ public sealed partial class HtmlPage : IDisposable
         for (var current = element; current is not null; current = current.ParentElement)
         {
             if (current.HasAttribute("hidden")) return false;
-            var style = GetComputedStyle(current);
+            var style = GetScriptStyle(current);
             if (style.GetValueOrDefault("display") == "none" || style.GetValueOrDefault("visibility") is "hidden" or "collapse" ||
                 style.GetValueOrDefault("pointer-events") == "none") return false;
         }
@@ -282,18 +289,18 @@ public sealed partial class HtmlPage : IDisposable
     }
 
     internal double ClientBorder(IElement element, bool horizontal) => element.Owner != Document || !element.IsConnected() ? 0 :
-        Math.Round(CssPixels(GetComputedStyle(element), horizontal ? "border-left-width" : "border-top-width"));
+        Math.Round(CssPixels(GetScriptStyle(element), horizontal ? "border-left-width" : "border-top-width"));
 
     internal IElement? OffsetParent(IElement element)
     {
         if (element.Owner != Document || !element.IsConnected() || element == Document.Body || element == Document.DocumentElement) return null;
-        var style = GetComputedStyle(element);
+        var style = GetScriptStyle(element);
         if (UsedLayout is not null && LayoutBoxes?.ContainsKey(element) != true) return null;
         if (style.GetValueOrDefault("display") == "none" || style.GetValueOrDefault("position") == "fixed") return null;
         var isStatic = style.GetValueOrDefault("position") is null or "static";
         for (var parent = element.ParentElement; parent is not null; parent = parent.ParentElement)
         {
-            var ancestor = GetComputedStyle(parent);
+            var ancestor = GetScriptStyle(parent);
             if (ancestor.GetValueOrDefault("display") == "none") return null;
             if (ancestor.GetValueOrDefault("display") == "contents") continue;
             if (parent == Document.Body || ancestor.GetValueOrDefault("position") is "relative" or "absolute" or "fixed" or "sticky" ||
@@ -343,6 +350,29 @@ public sealed partial class HtmlPage : IDisposable
         var width = CssPixels(style, "width");
         var height = CssPixels(style, "height");
         return new(x, y, width, height);
+    }
+
+    // Popper-style positioning repeatedly reads the same ancestors for offsetParent,
+    // borders and CSS properties. Share values only within one completed layout snapshot.
+    private readonly Dictionary<IElement, IReadOnlyDictionary<string, string>> _scriptStyles = new(ReferenceEqualityComparer.Instance);
+    private long _scriptStyleRevision = -1;
+    private HtmlLayoutMetrics _scriptStyleMetrics;
+
+    internal IReadOnlyDictionary<string, string> GetScriptStyle(IElement element)
+    {
+        if (Browser?.Options.GetComputedStyle is not null || _pageOptions?.GetComputedStyle is not null || UsedLayout is null)
+            return GetComputedStyle(element);
+        var metrics = GetLayoutMetrics();
+        if (_scriptStyleRevision != StyleRevision || _scriptStyleMetrics != metrics)
+        {
+            _scriptStyles.Clear();
+            _scriptStyleRevision = StyleRevision;
+            _scriptStyleMetrics = metrics;
+        }
+        if (_scriptStyles.TryGetValue(element, out var style)) return style;
+        style = GetComputedStyle(element);
+        if (_scriptStyleRevision == StyleRevision && _scriptStyles.Count < 32) _scriptStyles[element] = style;
+        return style;
     }
 
     /// <summary>Returns host computed style values or cascaded declarations without a layout host.</summary>
@@ -749,7 +779,8 @@ public sealed partial class HtmlPage : IDisposable
                         $"Expected image content type, received '{mediaType ?? "none"}'."));
                     continue;
                 }
-                using var image = OpenPageImage(result, token, out var exceededPixelBudget);
+                var decoded = await OpenPageImageAsync(result, token);
+                using var image = decoded.Image;
                 if (image is not null)
                 {
                     RememberImage(sample.Key.Reference!, image.Pixels);
@@ -757,7 +788,7 @@ public sealed partial class HtmlPage : IDisposable
                     foreach (var asset in item)
                         ImageState(asset.Element).Load(result.Bytes, image.Pixels, sample.Key.Reference!, playback);
                 }
-                else if (exceededPixelBudget)
+                else if (decoded.ExceededPixelBudget)
                     diagnostics.Add(new(sample.Address, sample.KindName, HtmlResourceFailureCategory.Budget,
                         "Page image pixel limit was exceeded."));
                 else
@@ -832,20 +863,46 @@ public sealed partial class HtmlPage : IDisposable
             ? contentType.Split(';', 2)[0].Trim().StartsWith("image/", StringComparison.OrdinalIgnoreCase)
             : _publicScope is null && RendererContext is null;
 
-    internal HtmlDecodedImage? OpenPageImage(HtmlResource resource, CancellationToken token, out bool exceededPixelBudget)
+    // Decoders and animation playback share one page budget. Never hold a lock during codec work.
+    private bool ReserveImagePixels(long pixels, out long remaining)
+    {
+        lock (_resourceByteGate)
+        {
+            remaining = MaximumPageImagePixels - _pageImagePixels;
+            if (remaining <= 0 || pixels > remaining) return false;
+            _pageImagePixels += pixels;
+            return true;
+        }
+    }
+
+    internal Task<(HtmlDecodedImage? Image, bool ExceededPixelBudget)> OpenPageImageAsync(HtmlResource resource, CancellationToken token,
+        int maximumPixels = HtmlRaster.MaximumImagePixels) =>
+        Task.Run(() =>
+        {
+            var image = OpenPageImage(resource, token, out var exceeded, maximumPixels);
+            return (image, exceeded);
+        }, token);
+
+    private HtmlDecodedImage? OpenPageImage(HtmlResource resource, CancellationToken token, out bool exceededPixelBudget,
+        int maximumPixels = HtmlRaster.MaximumImagePixels)
     {
         exceededPixelBudget = false;
         if (!HasValidImageContentType(resource)) return null;
-        var remaining = MaximumPageImagePixels - _pageImagePixels;
-        var rasterPixels = remaining > 0 ? HtmlRaster.GetPixelCount(resource.Bytes) : 0;
-        exceededPixelBudget = remaining <= 0 || rasterPixels > remaining;
-        if (exceededPixelBudget) return null;
-
         // Charge raster sizes before decoding, even if the rest of the file is invalid.
-        _pageImagePixels += rasterPixels;
-        var image = HtmlImageDecoder.Open(resource.Bytes, token, resource.ContentType, remaining, out exceededPixelBudget);
-        if (rasterPixels == 0 && image is not null)
-            _pageImagePixels += (long)image.Pixels.Width * image.Pixels.Height;
+        var rasterPixels = HtmlRaster.GetPixelCount(resource.Bytes);
+        if (rasterPixels > maximumPixels || !ReserveImagePixels(rasterPixels, out var remaining))
+        {
+            exceededPixelBudget = true;
+            return null;
+        }
+        var image = HtmlImageDecoder.Open(resource.Bytes, token, resource.ContentType, Math.Min(remaining, maximumPixels), out exceededPixelBudget);
+        // SVG dimensions are only known after parsing; another decoder may have reserved pixels meanwhile.
+        if (rasterPixels == 0 && image is not null && !ReserveImagePixels((long)image.Pixels.Width * image.Pixels.Height, out _))
+        {
+            image.Dispose();
+            exceededPixelBudget = true;
+            return null;
+        }
         return image;
     }
 
@@ -854,7 +911,7 @@ public sealed partial class HtmlPage : IDisposable
         token.ThrowIfCancellationRequested();
         if (reference is null) return null;
         if (reference.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
-            return DecodeEmbeddedImage(reference, limit);
+            return await Task.Run(() => DecodeEmbeddedImage(reference, limit), token).ConfigureAwait(false);
         if (_publicScope is { } scope)
             return await scope.LoadAsync(new Uri(reference), token, HtmlPublicRequestKind.Image).ConfigureAwait(false);
         if (RendererContext is { } renderer)
@@ -928,6 +985,7 @@ public sealed partial class HtmlPage : IDisposable
             AllowMissingPerformanceMarks = options.AllowMissingPerformanceMarks,
             OnDomContentLoaded = options.OnDomContentLoaded,
             OnConsoleOutput = options.OnConsoleOutput,
+            OnOwnerTaskCompleted = options.OnOwnerTaskCompleted,
             CaptureShoneJsDepthDiagnostics = options.CaptureShoneJsDepthDiagnostics,
             OnScriptError = error =>
             {
@@ -1215,6 +1273,7 @@ public sealed partial class HtmlPage : IDisposable
     internal void MarkDirty()
     {
         _canvasOnlyDirty = false;
+        _scriptStyles.Clear();
         LayoutRevision++;
         LayoutBoxes = null;
         UsedLayout = null;

@@ -83,6 +83,10 @@ internal sealed partial class HtmlStyles
 internal sealed partial class HtmlScriptHost
 {
     private readonly ConditionalWeakTable<IElement, CssSheet> _sheets = new();
+    private readonly ConditionalWeakTable<HtmlPage.StyleLink, CssSheet> _linkedSheets = new();
+    private readonly ConditionalWeakTable<IDocument, CssList> _sheetLists = new();
+    private readonly JsObject _styleSheetListPrototype = new();
+    private readonly JsObject _cssRuleListPrototype = new();
     // Layout has only the AngleSharp tree. Keep adoption on the scope rather than on a layout or script instance.
     private static readonly ConditionalWeakTable<INode, AdoptedSheetState> Adopted = new();
 
@@ -166,14 +170,42 @@ internal sealed partial class HtmlScriptHost
     {
         var prototype = NewObject();
         Constructor("CSSStyleSheet", 0, _ => JsValue.From(new CssSheet(this, prototype, null)), prototype);
-        Accessor(_htmlPrototypes["style"], "sheet", e =>
+        foreach (var (name, listPrototype) in new[] { ("StyleSheetList", _styleSheetListPrototype), ("CSSRuleList", _cssRuleListPrototype) })
         {
-            var style = Element(e);
-            if (TreeRoot(style, true) is not IDocument) return JsValue.Null;
-            return JsValue.From(_sheets.GetValue(style, s => new CssSheet(this, prototype, s)));
-        });
+            listPrototype.Prototype = _engine.Prototype("Object");
+            Constructor(name, 0, _ => throw TypeError("Illegal constructor"), listPrototype);
+            static CssList List(JsValue e) => e.Data as CssList ?? throw TypeError("Expected a CSS list");
+            Accessor(listPrototype, "length", e => JsValue.From((double)List(e).Count));
+            Method(listPrototype, "item", 1, (e, a) => List(e).Item(DomUnsignedLong(Arg(a, 0))));
+        }
+
+        bool HasSheet(IElement owner) => owner.LocalName switch
+        {
+            "style" => owner.GetAttribute("type") is not { Length: > 0 } type || type.Equals("text/css", StringComparison.OrdinalIgnoreCase),
+            "link" => HtmlPage.IsStylesheetLink(owner) && _page.GetExternalStyle(owner) is not null,
+            _ => false
+        };
+        JsValue OwnedSheet(IElement owner) => _page.CurrentStyleLink(owner) is { } link
+            ? JsValue.From(_linkedSheets.GetValue(link, generation => new CssSheet(this, prototype, owner, generation)))
+            : JsValue.From(_sheets.GetValue(owner, s => new CssSheet(this, prototype, s)));
+        foreach (var tag in new[] { "style", "link" })
+            Accessor(_htmlPrototypes[tag], "sheet", e =>
+            {
+                var owner = Element(e);
+                return HasSheet(owner) && TreeRoot(owner, true) is IDocument ? OwnedSheet(owner) : JsValue.Null;
+            });
+        Accessor(_documentPrototype, "styleSheets", e => JsValue.From(_sheetLists.GetValue(Document(e), document =>
+        {
+            // Walk the light tree on access, not when the collection is first requested.
+            IEnumerable<IElement> Owners() => document.Descendants().OfType<IElement>().Where(HasSheet);
+            return new CssList("StyleSheetList", () => Owners().Count(), index =>
+                index <= int.MaxValue && Owners().ElementAtOrDefault((int)index) is { } owner ? OwnedSheet(owner) : JsValue.Null)
+                { Prototype = _styleSheetListPrototype };
+        })));
         static CssSheet Sheet(JsValue e) => e.Data as CssSheet ?? throw TypeError("Expected a CSSStyleSheet");
         Accessor(prototype, "ownerNode", e => Wrap(Sheet(e).Owner));
+        Accessor(prototype, "href", e => NullableString(Sheet(e).Link?.Key));
+        Accessor(prototype, "type", _ => JsValue.From("text/css"));
         Accessor(prototype, "cssRules", e => JsValue.From(Sheet(e).List));
         Accessor(prototype, "rules", e => JsValue.From(Sheet(e).List));
         Method(prototype, "insertRule", 1, (e, a) =>
@@ -228,26 +260,36 @@ internal sealed partial class HtmlScriptHost
 
         private List<RuleEntry> _rules = [];
         public IElement? Owner { get; }
-        public CssRuleList List { get; }
+        public HtmlPage.StyleLink? Link { get; }
+        private readonly CssList _list;
+        public CssList List { get { CheckOrigin(); return _list; } }
         public IDocument Document => _host._page.Document;
         public string CssText => _source ?? "";
         public override string HostObjectTag => "CSSStyleSheet";
 
-        public CssSheet(HtmlScriptHost host, JsObject prototype, IElement? owner)
+        public CssSheet(HtmlScriptHost host, JsObject prototype, IElement? owner, HtmlPage.StyleLink? link = null)
         {
             _host = host;
             Owner = owner;
+            Link = link;
             Prototype = prototype;
-            List = new(this) { Prototype = host._engine.Prototype("Object") };
-            host.Accessor(List, "length", _ => JsValue.From((double)Rules.Count));
-            host.Method(List, "item", 1, (_, a) => Item(DomUnsignedLong(Arg(a, 0))));
+            _list = new("CSSRuleList", () => Rules.Count, Item) { Prototype = host._cssRuleListPrototype };
+        }
+
+        private void CheckOrigin()
+        {
+            if (Link is not null && !_host._page.CanReadStyleRules(Link))
+                throw new JsException(Error("SecurityError", "Cannot access cross-origin stylesheet rules"));
         }
 
         private List<RuleEntry> Rules
         {
             get
             {
-                if (Owner is not null && HtmlStyles.SheetText(Owner) is var text && text != _source)
+                if (Owner is null) return _rules;
+                var text = Link is null ? HtmlStyles.SheetText(Owner) :
+                    _host._page.CurrentStyleLink(Owner) == Link ? _host._page.GetExternalStyle(Owner) : null;
+                if (text is not null && text != _source)
                 {
                     Interpreter.ChargeNativeWork(text.Length);
                     _rules = HtmlStyles.SplitSheet(text).Select(rule => new RuleEntry(rule)).ToList();
@@ -337,9 +379,12 @@ internal sealed partial class HtmlScriptHost
         {
             var css = string.Join('\n', next.Select(entry => entry.Text));
             _host.CheckDomText(css, "Stylesheet", checkUtf8: true);
+            if (Link is not null && _host.Renderer is not null && !HtmlRendererProjection.FitsDynamicStylesheet(_host._page, Owner!, css))
+                throw new JsException(Error("QuotaExceededError", "Stylesheet projection limit exceeded"));
             _source = css;
             _rules = next;
             if (Owner is null) _host._page.MarkDirty();
+            else if (Link is not null) _host._page.SetStyleRules(Owner, Link, css);
             else
             {
                 HtmlStyles.SetSheetText(Owner, css);
@@ -349,6 +394,7 @@ internal sealed partial class HtmlScriptHost
 
         public void Change(uint index, string? rule)
         {
+            CheckOrigin();
             var rules = Rules;
             if (index > rules.Count || rule is null && index == rules.Count)
                 throw new JsException(Error("IndexSizeError", "CSS rule index out of range"));
@@ -365,15 +411,24 @@ internal sealed partial class HtmlScriptHost
         }
     }
 
-    private sealed class CssRuleList(CssSheet sheet) : JsObject, ILiveScriptObject
+    private sealed class CssList(string tag, Func<int> count, Func<uint, JsValue> item) : JsObject, ILiveScriptObject
     {
-        public override string HostObjectTag => "CSSRuleList";
+        public override string HostObjectTag => tag;
+        public int Count => count();
+        public JsValue Item(uint index) => item(index);
+
         public override PropertyDescriptor? GetOwnProperty(string key)
         {
-            if (!uint.TryParse(key, NumberStyles.None, CultureInfo.InvariantCulture, out var index) || key.Length > 1 && key[0] == '0')
-                return base.GetOwnProperty(key);
-            var rule = sheet.Item(index);
-            return rule.Type == JsType.Null ? null : PropertyDescriptor.Data(rule, enumerable: true, configurable: true);
+            if (!DomCollection.IsIndex(key, out var index)) return base.GetOwnProperty(key);
+            var value = Item(index);
+            return value.Type == JsType.Null ? null : PropertyDescriptor.Data(value, enumerable: true, configurable: true);
+        }
+
+        public override IEnumerable<string> OwnPropertyKeys()
+        {
+            var length = Count;
+            for (var i = 0; i < length; i++) yield return i.ToString(CultureInfo.InvariantCulture);
+            foreach (var key in base.OwnPropertyKeys()) yield return key;
         }
     }
 

@@ -322,7 +322,8 @@ internal static class BrowserScriptBindings
             const bindings = new WeakMap(), failures = new WeakSet();
             const lookup = bindings.get.bind(bindings), track = bindings.set.bind(bindings);
             const define = Object.defineProperty, apply = Reflect.apply, create = Object.create;
-            const setPrototype = Object.setPrototypeOf;
+            const setPrototype = Object.setPrototypeOf, NativeProxy = Proxy;
+            const {get, set, ownKeys, getOwnPropertyDescriptor, defineProperty, deleteProperty, preventExtensions} = Reflect;
             const NativePromise = Promise, Weak = WeakRef, Bytes = Uint8ClampedArray, Uint8 = Uint8Array;
             const errors = {TypeError, RangeError, SyntaxError, Error};
             function call(host, op, receiver, args) {
@@ -404,7 +405,7 @@ internal static class BrowserScriptBindings
                 installIterators() {
                     define(URLSearchParams.prototype, Symbol.iterator, {value: URLSearchParams.prototype.entries, writable: true, configurable: true});
                     define(Headers.prototype, Symbol.iterator, {value: Headers.prototype.entries, writable: true, configurable: true});
-                    for (const proto of [NodeList.prototype, HTMLCollection.prototype, DOMTokenList.prototype])
+                    for (const proto of [NodeList.prototype, HTMLCollection.prototype, DOMTokenList.prototype, StyleSheetList.prototype, CSSRuleList.prototype])
                         define(proto, Symbol.iterator, {value: Array.prototype.values, writable: true, configurable: true});
                     for (const name of ['entries', 'keys', 'values'])
                         define(NodeList.prototype, name, {value: Array.prototype[name], writable: true, configurable: true});
@@ -418,6 +419,32 @@ internal static class BrowserScriptBindings
                 setPrototypeOf: (obj, prototype) => Reflect.setPrototypeOf(obj, prototype),
                 ownKeys: obj => Object.getOwnPropertyNames(obj),
                 defineProperty: (obj, key, descriptor) => Reflect.defineProperty(obj, key, descriptor),
+                // Jaunt: simple reads do not need thousands of getters. Before reflection
+                // or mutation, put the original descriptors on the actual proxy target.
+                computedStyle(host) {
+                    const obj = {};
+                    let ready = false;
+                    function materialize() {
+                        if (!ready) { call(host, 'styleProperties', obj, []); ready = true; }
+                        return obj;
+                    }
+                    return new NativeProxy(obj, {
+                        get(o, k, receiver) {
+                            if (!ready && typeof k === 'string') {
+                                const value = call(host, 'get', k, []);
+                                if (value !== undefined) return value;
+                            }
+                            return get(o, k, receiver);
+                        },
+                        has: (o, k) => k in materialize(),
+                        ownKeys: () => ownKeys(materialize()),
+                        getOwnPropertyDescriptor: (o, k) => getOwnPropertyDescriptor(materialize(), k),
+                        defineProperty: (o, k, d) => defineProperty(materialize(), k, d),
+                        set: (o, k, v, r) => set(materialize(), k, v, r),
+                        deleteProperty: (o, k) => deleteProperty(materialize(), k),
+                        preventExtensions: () => preventExtensions(materialize())
+                    });
+                },
                 object(host, prototype, live, tag) {
                     const obj = create(prototype ?? Object.prototype);
                     if (tag) define(obj, Symbol.toStringTag, {value: tag, configurable: true});
@@ -440,8 +467,10 @@ internal static class BrowserScriptBindings
                             getOwnPropertyDescriptor: descriptor
                         });
                     }
+                    const indexed = tag === 'NodeList' || tag === 'HTMLCollection' || tag === 'DOMTokenList' ||
+                        tag === 'StyleSheetList' || tag === 'CSSRuleList';
                     return new Proxy(obj, {
-                        get: (o, k, receiver) => typeof k !== 'string' || ((tag === 'NodeList' || tag === 'HTMLCollection' || tag === 'DOMTokenList') && k in o)
+                        get: (o, k, receiver) => typeof k !== 'string' || (indexed && k in o)
                             ? Reflect.get(o, k, receiver) : call(host, 'get', k, []),
                         set: (o, k, v) => typeof k === 'string' && call(host, 'set', k, [v]),
                         deleteProperty: (o, k) => typeof k !== 'string' || call(host, 'delete', k, []),

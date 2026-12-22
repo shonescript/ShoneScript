@@ -337,11 +337,12 @@ internal sealed partial class HtmlScriptHost
     {
         public string Name { get; } = name;
         public string Message { get; } = message;
+        internal bool IsSelfInsertion { get; init; }
         public override string HostObjectTag => "DOMException";
     }
 
-    private JsValue NewDomException(string name, string message) =>
-        JsValue.From(new DomExceptionObject(name, message) { Prototype = _domExceptionPrototype });
+    private JsValue NewDomException(string name, string message, bool selfInsertion = false) =>
+        JsValue.From(new DomExceptionObject(name, message) { Prototype = _domExceptionPrototype, IsSelfInsertion = selfInsertion });
 
     private void BindDomExceptionAndPlugins()
     {

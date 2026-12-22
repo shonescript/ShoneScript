@@ -93,7 +93,7 @@ internal static class Program
                               $"svgImg(decoded={metrics.SvgImageDecoded}/{metrics.SvgImageCount}) | " +
                               $"canvas(candidates={metrics.CanvasCandidates},samples={metrics.CanvasComparableSamples},changedPixels={metrics.CanvasChangedPixels}) | " +
                               $"video(dom={metrics.VideoCount},posterAttr={metrics.PostersWithAttribute},posterRequestAttempts={metrics.PosterRequestAttempts},posterDecoded={metrics.PostersDecoded},posterPainted={metrics.PostersPainted},frameReady={metrics.VideoFramesReady},framePainted={metrics.VideoFramesPainted}) | jsErr={metrics.ScriptErrors} " +
-                              $"(nonBudget={metrics.ScriptNonBudgetErrors}, budget={metrics.ScriptBudgetExceeded}) | " +
+                              $"(nonBudget={metrics.ScriptNonBudgetErrors}, budget={metrics.ScriptBudgetExceeded}, site={metrics.SiteScriptErrors}) | " +
                               $"attempts={metrics.BudgetAttempts} | resFail={metrics.ResourceFailures} " +
                               $"(budget={metrics.ResourceBudgetFailures}, imageBudget={metrics.ImageBudgetFailures}) | " +
                               $"{metrics.ElapsedMs.ToString("F0", CultureInfo.InvariantCulture)}ms");
@@ -371,9 +371,11 @@ internal static class Program
             FinalAddress = browser.Address?.AbsoluteUri,
             ElapsedMs = stopwatch.Elapsed.TotalMilliseconds,
             ScriptErrors = errors.Length,
+            SiteScriptErrors = errors.Count(error => error.Kind == HtmlScriptErrorKind.SiteScriptSelfInsertion),
             ScriptBudgetExceeded = errors.Count(error => error.IsBudgetExceeded),
             ScriptNonBudgetErrors = errors.Count(error => !error.IsBudgetExceeded),
             ScriptErrorSamples = errors.OrderByDescending(error => error.IsBudgetExceeded).Take(24).Select(error =>
+                (error.Kind == HtmlScriptErrorKind.SiteScriptSelfInsertion ? "[site: self-insertion] " : "") +
                 $"{error.Source}: {error.Exception.GetType().Name}: {OneLine(error.Exception.Message)}").ToArray(),
             ScriptErrorLocations = errors.Where(error => error.ScriptStack is not null || error.PostMessageReceiverCategory is not null)
                 .Take(12).Select(error => new ScriptErrorLocation(Truncate(error.Source, 120), Truncate(ErrorSignature(error), 180),
@@ -518,10 +520,10 @@ internal static class Program
              title == "Sina Visitor System" && final.AbsolutePath.StartsWith("/visitor/", StringComparison.OrdinalIgnoreCase)))
             return "RESTRICTED";
         if (metrics.DomNodes < 20) return "EMPTY";
-        if (metrics.ScriptErrors > 0 && metrics.LayoutItems == 0) return "BROKEN";
+        if (metrics.ScriptErrors > metrics.SiteScriptErrors && metrics.LayoutItems == 0) return "BROKEN";
         if (metrics.LayoutItems == 0) return "NOLAYOUT";
         if (metrics.ResourceBudgetFailures > 0 || metrics.LayoutItems < 10) return "RESOURCE-LIMITED";
-        if (metrics.ScriptErrors > 0) return "PARTIAL";
+        if (metrics.ScriptErrors > metrics.SiteScriptErrors) return "PARTIAL";
         return "OK";
     }
 
@@ -541,6 +543,10 @@ internal static class Program
         var healthyPage = new SiteMetrics { DomNodes = 100, LayoutItems = 20 };
         if (Verdict(healthyPage) != "OK")
             throw new InvalidOperationException("A healthy page with layout and no errors should remain OK.");
+        var siteError = new SiteMetrics { DomNodes = 100, LayoutItems = 20, ScriptErrors = 1, SiteScriptErrors = 1 };
+        if (Verdict(siteError) != "OK") throw new InvalidOperationException("A self-insertion should not downgrade the engine verdict.");
+        siteError.ScriptErrors++;
+        if (Verdict(siteError) != "PARTIAL") throw new InvalidOperationException("Other script errors must remain visible.");
         if (!RetryLostPage(healthyPage, new SiteMetrics { Verdict = "EMPTY" }) ||
             RetryLostPage(healthyPage, new SiteMetrics { Verdict = "PARTIAL", LayoutItems = 30 }))
             throw new InvalidOperationException("Budget retry must keep prior layout if the retry produces no page.");
@@ -966,6 +972,7 @@ internal sealed class SiteMetrics
 
     public int ScriptCount { get; set; }
     public int ScriptErrors { get; set; }
+    public int SiteScriptErrors { get; set; }
     public int ScriptErrorDistinct { get; set; }
     public Dictionary<string, int> ScriptErrorGroups { get; set; } = [];
     public Dictionary<string, int> ScriptErrorSources { get; set; } = [];

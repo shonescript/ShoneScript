@@ -20,7 +20,12 @@ public sealed partial class HtmlPage
         // In addition to frame zero, reserve the decoder canvas, current frame
         // and a single frame in flight. If either page budget is full, retain the still.
         var extra = 3L * image.Pixels.Width * image.Pixels.Height;
-        if (extra > MaximumPageImagePixels - _pageImagePixels || !TryReserveImagePlayback()) return null;
+        if (!TryReserveImagePlayback()) return null;
+        if (!ReserveImagePixels(extra, out _))
+        {
+            ReleaseImagePlaybackSlot(null);
+            return null;
+        }
         var animation = image.TakeAnimation();
         if (animation is null)
         {
@@ -29,7 +34,6 @@ public sealed partial class HtmlPage
         }
         try
         {
-            _pageImagePixels += extra;
             var playback = new ImagePlayback(this, Context, image.Pixels, animation);
             lock (_imagePlaybackGate)
             {

@@ -28,7 +28,18 @@ public sealed partial class HtmlPage
         internal int QueueRejected;
     }
 
-    internal readonly record struct StylesheetResult(string? Css, HtmlResourceFailure? Failure);
+    internal readonly record struct StylesheetResult(string? Css, HtmlResourceFailure? Failure, bool OriginClean = false);
+
+    internal bool CanReadStyleRules(StyleLink link) => _styleDownloads.TryGetValue(link.Key, out var download) &&
+        download.IsCompletedSuccessfully && download.Result.OriginClean;
+
+    internal void SetStyleRules(IElement owner, StyleLink link, string css)
+    {
+        // A retained CSSStyleSheet must not update the replacement after an href change.
+        if (CurrentStyleLink(owner) != link) return;
+        _styles[owner] = css;
+        MarkDirty();
+    }
 
     internal StyleLink? CurrentStyleLink(IElement link) => _styleLinks.TryGetValue(link, out var state) ? state : null;
 
@@ -90,7 +101,10 @@ public sealed partial class HtmlPage
         if (!(mediaType is null && _publicScope is null && RendererContext is null) &&
             !string.Equals(mediaType, "text/css", StringComparison.OrdinalIgnoreCase))
             return Failure(HtmlResourceFailureCategory.ContentType, $"Expected text/css content type, received '{mediaType ?? "none"}'.");
-        try { return new(resource.DecodeText(), null); }
+        // A cross-origin sheet can participate in the cascade without exposing its rules to scripts.
+        var originClean = Address is { } origin && HtmlResources.SameOrigin(origin, address) &&
+            HtmlResources.SameOrigin(origin, resource.Address);
+        try { return new(resource.DecodeText(), null, originClean); }
         catch (DecoderFallbackException) { return Failure(HtmlResourceFailureCategory.Decode, "Stylesheet text could not be decoded."); }
 
         StylesheetResult Failure(HtmlResourceFailureCategory category, string message) => new(null, new(address, "stylesheet", category, message));

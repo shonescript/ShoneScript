@@ -327,6 +327,12 @@ internal sealed partial class HtmlScriptHost
                 }
                 if (Volatile.Read(ref state.Revision) != revision) return;
 
+                var byteLimit = resource is { IsSuccess: true } && (resource.Bytes.Length > limit ||
+                    !_page.CountResourceBytes(resource.Bytes.Length, BrowserOptions?.MaximumPageResourceBytes ?? DefaultImagePageLimit));
+                var decoded = !byteLimit && resource is { IsSuccess: true }
+                    ? await _page.OpenPageImageAsync(resource, lifetime).ConfigureAwait(false) : default;
+                using var image = decoded.Image;
+                lifetime.ThrowIfCancellationRequested();
                 // Keep the slot until the owner consumes the response so queued buffers stay bounded too.
                 var consumed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 if (PostTask("image response", () =>
@@ -343,7 +349,14 @@ internal sealed partial class HtmlScriptHost
                         else if (!resource.IsSuccess)
                             _page.RecordResourceFailure(resource.Address, "image", HtmlResourceFailureCategory.HttpStatus,
                                 $"HTTP {(int)resource.Status} {resource.Status}.");
-                        FinishImage(element, state, revision, address, resource);
+                        else if (byteLimit)
+                            _page.RecordResourceFailure(resource.Address, "image", HtmlResourceFailureCategory.Budget,
+                                "Page resource byte limit was exceeded.");
+                        else if (image is null)
+                            _page.RecordResourceFailure(resource.Address, "image",
+                                decoded.ExceededPixelBudget ? HtmlResourceFailureCategory.Budget : HtmlResourceFailureCategory.Decode,
+                                decoded.ExceededPixelBudget ? "Page image pixel limit was exceeded." : "Image data could not be decoded.");
+                        FinishImage(element, state, revision, address, resource, image);
                     }
                     finally { consumed.TrySetResult(); }
                 }))
@@ -354,32 +367,18 @@ internal sealed partial class HtmlScriptHost
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
     }
 
-    private void FinishImage(IHtmlImageElement element, HtmlImage state, long revision, string? address, HtmlResource? resource)
+    private void FinishImage(IHtmlImageElement element, HtmlImage state, long revision, string? address, HtmlResource? resource,
+        HtmlDecodedImage? image = null)
     {
         if (state.Revision != revision || _page.Lifetime.IsCancellationRequested || CancelDetachedLazyImage(element, state)) return;
         _loadingLazyImages.Remove(element);
         state.Request = null;
         state.RequestAddress = null;
         state.Pending = false;
-        if (resource is { IsSuccess: true })
+        if (image is not null && resource is not null && address is not null)
         {
-            if (resource.Bytes.Length > (BrowserOptions?.MaximumResponseBytes ?? DefaultImageResponseLimit) ||
-                !_page.CountResourceBytes(resource.Bytes.Length, BrowserOptions?.MaximumPageResourceBytes ?? DefaultImagePageLimit))
-                _page.RecordResourceFailure(Uri.TryCreate(address, UriKind.Absolute, out var failedAddress) ? failedAddress : null,
-                    "image", HtmlResourceFailureCategory.Budget, "Page resource byte limit was exceeded.");
-            else
-            {
-                using var image = _page.OpenPageImage(resource, _page.Lifetime, out var exceededPixelBudget);
-                if (image is not null)
-                {
-                    state.Load(resource.Bytes, image.Pixels, address!, _page.StartImagePlayback(image));
-                    _page.RememberImage(address!, image.Pixels);
-                }
-                else
-                    _page.RecordResourceFailure(resource.Address, "image",
-                        exceededPixelBudget ? HtmlResourceFailureCategory.Budget : HtmlResourceFailureCategory.Decode,
-                        exceededPixelBudget ? "Page image pixel limit was exceeded." : "Image data could not be decoded.");
-            }
+            state.Load(resource.Bytes, image.Pixels, address, _page.StartImagePlayback(image));
+            _page.RememberImage(address, image.Pixels);
         }
         _page.MarkDirty();
         DispatchImageEvent(element, state.Bytes is not null);

@@ -7,6 +7,7 @@ public sealed partial class HtmlPage
     // Owner-thread state. A null value also suppresses duplicate requests during paint
     // and prevents failed URLs being retried on every animation frame.
     private readonly Dictionary<string, HtmlRendererPixels?> _backgroundPixels = new(StringComparer.Ordinal);
+    private int _embeddedBackgrounds;
     internal event Action? BackgroundReady;
 
     internal void RememberImage(string reference, HtmlRendererPixels pixels)
@@ -22,18 +23,21 @@ public sealed partial class HtmlPage
     {
         if (_disposed || Lifetime.IsCancellationRequested || IsRendererMirror || Browser is null || Context is null) return null;
         if (_backgroundPixels.TryGetValue(url, out var pixels)) return pixels;
+        var embedded = url.StartsWith("data:", StringComparison.OrdinalIgnoreCase);
+        if (embedded && _embeddedBackgrounds >= 32) return null;
         if (!ReserveImageRequest(Browser.Options.MaximumPageResources))
         {
-            RecordResourceFailure(Uri.TryCreate(url, UriKind.Absolute, out var address) ? address : null,
+            RecordResourceFailure(!embedded && Uri.TryCreate(url, UriKind.Absolute, out var address) ? address : null,
                 "background image", HtmlResourceFailureCategory.Budget, "Page resource count limit was exceeded.");
             return null;
         }
+        if (embedded) _embeddedBackgrounds++;
         _backgroundPixels.Add(url, null);
-        _ = DownloadBackgroundAsync(url, Browser.Options, Context);
+        _ = DownloadBackgroundAsync(url, Browser.Options, Context, embedded);
         return null;
     }
 
-    private async Task DownloadBackgroundAsync(string url, HtmlBrowserOptions options, SynchronizationContext owner)
+    private async Task DownloadBackgroundAsync(string url, HtmlBrowserOptions options, SynchronizationContext owner, bool embedded)
     {
         try
         {
@@ -42,20 +46,23 @@ public sealed partial class HtmlPage
             {
                 var resource = await LoadImageResourceAsync(url, options.MaximumResponseBytes, Lifetime).ConfigureAwait(false);
                 if (resource is not { IsSuccess: true } || Lifetime.IsCancellationRequested) return;
+                var byteLimit = resource.Bytes.Length > options.MaximumResponseBytes ||
+                    !CountResourceBytes(resource.Bytes.Length, options.MaximumPageResourceBytes);
+                var decoded = byteLimit ? default : await OpenPageImageAsync(resource, Lifetime,
+                    embedded ? 262144 : HtmlRaster.MaximumImagePixels).ConfigureAwait(false);
+                using var image = decoded.Image;
                 var consumed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 owner.Post(_ =>
                 {
                     try
                     {
                         if (Lifetime.IsCancellationRequested || _backgroundPixels[url] is not null) return;
-                        if (resource.Bytes.Length > options.MaximumResponseBytes ||
-                            !CountResourceBytes(resource.Bytes.Length, options.MaximumPageResourceBytes))
+                        if (byteLimit)
                         {
                             RecordResourceFailure(resource.Address, "background image", HtmlResourceFailureCategory.Budget,
                                 "Page resource byte limit was exceeded.");
                             return;
                         }
-                        using var image = OpenPageImage(resource, Lifetime, out var exceededPixelBudget);
                         if (image is not null)
                         {
                             _backgroundPixels[url] = image.Pixels;
@@ -63,8 +70,8 @@ public sealed partial class HtmlPage
                         }
                         else
                             RecordResourceFailure(resource.Address, "background image",
-                                exceededPixelBudget ? HtmlResourceFailureCategory.Budget : HtmlResourceFailureCategory.Decode,
-                                exceededPixelBudget ? "Page image pixel limit was exceeded." : "Image data could not be decoded.");
+                                decoded.ExceededPixelBudget ? HtmlResourceFailureCategory.Budget : HtmlResourceFailureCategory.Decode,
+                                decoded.ExceededPixelBudget ? "Page image pixel limit was exceeded." : "Image data could not be decoded.");
                     }
                     catch (OperationCanceledException) when (Lifetime.IsCancellationRequested) { }
                     finally { consumed.TrySetResult(); }

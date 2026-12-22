@@ -197,37 +197,85 @@ internal sealed partial class HtmlScriptHost
 
     private JsObject ComputedStyleObject(IElement element)
     {
-        var values = _page.GetComputedStyle(element);
+        var values = _page.GetScriptStyle(element);
         var revision = _page.StyleRevision;
         IReadOnlyDictionary<string, string> Current()
         {
             if (revision != _page.StyleRevision)
             {
-                values = _page.GetComputedStyle(element);
+                values = _page.GetScriptStyle(element);
                 revision = _page.StyleRevision;
             }
             return values;
         }
         JsValue Read(string name) => JsValue.From(Current().GetValueOrDefault(name, ""));
+        // Keep the original property names even when a live read refreshes the values.
+        var initial = values;
+        if (_engine is HtmlJauntScriptHost)
+            return new DeferredComputedStyle(initial, Read, Bind) { Prototype = _engine.Prototype("Object") };
         var result = NewObject();
-        foreach (var key in values.Keys)
-        {
-            var name = key.Trim().ToLowerInvariant();
-            if (name.Length == 0) continue;
-            Accessor(result, name, _ => Read(name));
-            var camel = string.Concat(name.Split('-').Select((part, index) => index == 0 ? part : part.Length == 0 ? "" : char.ToUpperInvariant(part[0]) + part[1..]));
-            if (camel != name) Accessor(result, camel, _ => Read(name));
-        }
-        Method(result, "getPropertyValue", 1, (_, args) => Read(Arg(args, 0).ToJsString()));
-        Method(result, "getPropertyPriority", 1, (_, _) => JsValue.From(""));
-        Method(result, "item", 1, (_, args) =>
-        {
-            var index = (int)Arg(args, 0).ToNumber();
-            var current = Current();
-            return index >= 0 && index < current.Count ? JsValue.From(current.Keys.ElementAt(index)) : JsValue.From("");
-        });
-        Accessor(result, "length", _ => JsValue.From((double)Current().Count));
+        Bind(result);
         return result;
+
+        void Bind(JsObject result)
+        {
+            foreach (var key in initial.Keys)
+            {
+                var name = key.Trim().ToLowerInvariant();
+                if (name.Length == 0) continue;
+                Accessor(result, name, _ => Read(name));
+                var camel = string.Concat(name.Split('-').Select((part, index) => index == 0 ? part : part.Length == 0 ? "" : char.ToUpperInvariant(part[0]) + part[1..]));
+                if (camel != name) Accessor(result, camel, _ => Read(name));
+            }
+            Method(result, "getPropertyValue", 1, (_, args) => Read(Arg(args, 0).ToJsString()));
+            Method(result, "getPropertyPriority", 1, (_, _) => JsValue.From(""));
+            Method(result, "item", 1, (_, args) =>
+            {
+                var index = (int)Arg(args, 0).ToNumber();
+                var current = Current();
+                return index >= 0 && index < current.Count ? JsValue.From(current.Keys.ElementAt(index)) : JsValue.From("");
+            });
+            Accessor(result, "length", _ => JsValue.From((double)Current().Count));
+        }
+    }
+
+    // A fresh weakly projected record, not an ILiveScriptObject (those keep stable wrappers).
+    internal sealed class DeferredComputedStyle(IReadOnlyDictionary<string, string> initial,
+        Func<string, JsValue> read, Action<JsObject> bind) : JsObject
+    {
+        public override JsValue Get(string key, JsValue receiver)
+        {
+            if (key.Length != 0 && key == key.Trim())
+            {
+                if (initial.ContainsKey(key) && key == key.ToLowerInvariant()) return read(key);
+                if (char.IsAsciiLetterLower(key[0]) && !key.Contains('-'))
+                {
+                    var property = Keb(key);
+                    if (initial.ContainsKey(property)) return read(property);
+                }
+            }
+            return base.Get(key, receiver);
+        }
+
+        private void EnsureBound()
+        {
+            if (_bound) return;
+            bind(this);
+            _bound = true;
+        }
+
+        private bool _bound;
+        public override PropertyDescriptor? GetOwnProperty(string key)
+        {
+            EnsureBound();
+            return base.GetOwnProperty(key);
+        }
+
+        public override IEnumerable<string> OwnPropertyKeys()
+        {
+            EnsureBound();
+            return base.OwnPropertyKeys();
+        }
     }
 
     private void Global(string name, int arity, Func<JsValue, JsValue[], JsValue> call) => _engine.SetGlobal(name, HostFunction(call, arity));

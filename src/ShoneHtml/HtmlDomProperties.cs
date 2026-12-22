@@ -149,7 +149,7 @@ internal sealed partial class HtmlScriptHost
             SetInnerHtml(Element(e), v.Type == JsType.Null ? "" : v.ToJsString());
             ReactToReplacement(Element(e), previous);
             MarkDomDirty(Element(e));
-        });
+        }, configurable: true);
         Accessor(_elementPrototype, "outerHTML", e => JsValue.From(Element(e).OuterHtml),
             (e, v) => SetOuterHtml(Element(e), v.Type == JsType.Null ? "" : v.ToJsString()));
         Accessor(_elementPrototype, "hidden", e => JsValue.From(Element(e).HasAttribute("hidden")),
@@ -169,7 +169,7 @@ internal sealed partial class HtmlScriptHost
             var element = Element(e);
             var rects = NewArray();
             if (_page.Document.Contains(element) && !element.HasAttribute("hidden") &&
-                _page.GetComputedStyle(element).GetValueOrDefault("display") != "none")
+                _page.GetScriptStyle(element).GetValueOrDefault("display") != "none")
                 rects.Add(JsValue.From(RectObject(ElementRect(element))));
             Method(rects, "item", 1, (_, args) => Arg(args, 0).ToNumber() == 0 && rects.Length > 0
                 ? rects.Get("0") : JsValue.Null);
@@ -433,8 +433,9 @@ internal sealed partial class HtmlScriptHost
             OnAuthorStyleSet(element, value);
             return;
         }
+        if (element.GetAttribute("style") == value) return;
         element.SetAttribute("style", value);
-        MarkDomDirty(element);
+        MarkDomDirty(element, "style");
     }
 
     private sealed record ElementProperties(JsObject Classes, JsObject Dataset, JsObject Style);

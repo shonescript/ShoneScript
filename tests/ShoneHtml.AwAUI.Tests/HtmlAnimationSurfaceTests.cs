@@ -80,15 +80,21 @@ public sealed class HtmlAnimationSurfaceTests
                 page.PumpTasks();
                 var near = page.Document.QuerySelector("#first img")!;
                 var far = page.Document.QuerySelector("#second img")!;
+                // Decode runs off-thread. This page has no dispatcher, so pump the response explicitly.
+                void WaitForImage(AngleSharp.Dom.IElement image) => Assert.True(SpinWait.SpinUntil(() =>
+                {
+                    if (page.HasPendingTasks) page.PumpTasks();
+                    return page.GetImageSnapshot(image) is not null;
+                }, TimeSpan.FromSeconds(3)));
+                WaitForImage(near);
                 Assert.InRange(page.GetBoundingClientRect(near).Top, 0, 59);
                 Assert.False(page.IsImageDeferred(near));
-                Assert.NotNull(page.GetImageSnapshot(near));
                 Assert.True(page.IsImageDeferred(far));
                 Assert.Null(page.GetImageSnapshot(far));
                 page.ScrollNested!(page.Document.GetElementById("port")!, 0, 440);
                 page.PumpTasks();
                 Assert.False(page.IsImageDeferred(far));
-                Assert.NotNull(page.GetImageSnapshot(far));
+                WaitForImage(far);
             }
             finally { root.Unmount(); }
         }

@@ -780,8 +780,13 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
     /// <summary>Moves the mouse to a surface-local CSS-pixel point, dispatching DOM boundary events.</summary>
     public void HoverAt(float x, float y)
     {
-        // A DOM mutation may have invalidated the frame between pointer moves.
-        if (_frame is not null) _page.SetHoverTarget(HitTest(x, y), x - _viewportScroll.X, y - _viewportScroll.Y);
+        // An enter listener may have dirtied layout since the previous move. As for
+        // clicks, use the last painted frame rather than dropping the matching leave.
+        if ((_frame ?? _paintedFrame) is not { } frame) return;
+        var point = new LayoutPoint(x, y) - _viewportScroll;
+        var target = frame.HitTest(point)?.Element;
+        if (target is not null && (target.Owner != _page.Document || !target.IsConnected())) target = null;
+        _page.SetHoverTarget(target, point.X, point.Y);
     }
 
     private void OnSurfacePointerMove(PointerEvent e)

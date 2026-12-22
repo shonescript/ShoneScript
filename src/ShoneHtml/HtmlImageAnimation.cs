@@ -8,13 +8,9 @@ namespace ShoneHtml;
 internal sealed class HtmlDecodedImage(HtmlRendererPixels pixels, HtmlImageAnimation? animation = null) : IDisposable
 {
     internal HtmlRendererPixels Pixels { get; } = pixels;
-    internal bool HasAnimation => animation is not null;
-    internal HtmlImageAnimation? TakeAnimation()
-    {
-        var result = animation;
-        animation = null;
-        return result;
-    }
+    // Lifetime cancellation can release an in-flight decode while the owner starts playback.
+    internal bool HasAnimation => Volatile.Read(ref animation) is not null;
+    internal HtmlImageAnimation? TakeAnimation() => Interlocked.Exchange(ref animation, null);
 
     public void Dispose() => TakeAnimation()?.Dispose();
 }

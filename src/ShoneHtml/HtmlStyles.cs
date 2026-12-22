@@ -425,8 +425,9 @@ internal sealed partial class HtmlStyles
                 return;
             foreach (var rule in rules)
             {
-                if (!rule.Media.All(MatchesMedia) || !index.Matches(rule, element, host)) continue;
+                if (pseudo is not null && rule.Pseudo != pseudo) continue;
                 if (rule.Starting && (!forPaint || pseudo is not null || rule.Pseudo is not null)) continue;
+                if (rule.Media.Length != 0 && !rule.Media.All(MatchesMedia) || !index.Matches(rule, element, host)) continue;
                 if (rule.Pseudo == pseudo) matching.Add(rule);
                 else if (pseudo is null && rule.Pseudo == "before") style.HasBefore = true;
                 else if (pseudo is null && rule.Pseudo == "after") style.HasAfter = true;

@@ -59,30 +59,34 @@ public sealed partial class HtmlAwAUILayoutSurface
         if (image.StartsWith("url(", StringComparison.OrdinalIgnoreCase) && image.EndsWith(')'))
         {
             var url = image[4..^1].Trim().Trim('\'', '"');
-            if (!url.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase))
+            var embedded = url.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase);
+            if (!embedded)
             {
                 if (url.Length is 0 or > 8192 || url[0] == '#' || _page.ResolveAddress(url) is not { } address) return;
                 url = HtmlResources.WithoutFragment(address).AbsoluteUri;
-                if (!_backgrounds.ContainsKey(url))
-                {
-                    if (_page.GetBackgroundPixels(url) is not { } pixels) return;
-                    var remote = new HtmlBitmapCache();
-                    remote.Update(pixels);
-                    _backgrounds.Add(url, remote);
-                }
             }
             else if (url.Length > 512_000) return;
             if (!_backgrounds.TryGetValue(url, out var cache))
             {
-                var comma = url.IndexOf(',');
-                if (_backgrounds.Count >= 32 || comma < 0 || !url[..comma].EndsWith(";base64", StringComparison.OrdinalIgnoreCase)) return;
-                _backgrounds[url] = cache = new();
-                try
+                var comma = embedded ? url.IndexOf(',') : -1;
+                if (embedded && (_backgrounds.Count >= 32 || comma < 0 || !url.AsSpan(0, comma).EndsWith(";base64", StringComparison.OrdinalIgnoreCase))) return;
+                if (embedded && (_page.Browser is null || _page.IsRendererMirror))
                 {
-                    var data = Convert.FromBase64String(url[(comma + 1)..]);
-                    cache.Update(HtmlImageDecoder.Decode(data, maximumPixels: 262144));
+                    // Standalone snapshots have no browser resource dispatcher to request another paint.
+                    _backgrounds[url] = cache = new();
+                    try
+                    {
+                        var data = Convert.FromBase64String(url[(comma + 1)..]);
+                        cache.Update(HtmlImageDecoder.Decode(data, maximumPixels: 262144));
+                    }
+                    catch (FormatException) { return; }
                 }
-                catch (FormatException) { return; }
+                else
+                {
+                    if (_page.GetBackgroundPixels(url) is not { } pixels) return;
+                    _backgrounds[url] = cache = new();
+                    cache.Update(pixels);
+                }
             }
             if (cache.Bitmap is not { } bitmap) return;
             var size = background.Size?.Split(' ', StringSplitOptions.RemoveEmptyEntries);
