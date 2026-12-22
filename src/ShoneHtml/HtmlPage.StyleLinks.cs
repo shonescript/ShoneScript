@@ -59,7 +59,7 @@ public sealed partial class HtmlPage
         if (_styles.Remove(link)) MarkDirty();
     }
 
-    internal Task<StylesheetResult> FetchStylesheet(string reference, HtmlBrowserOptions options)
+    internal Task<StylesheetResult> FetchStylesheet(string reference, HtmlBrowserOptions options, IElement? link = null)
     {
         // A transport, including an in-flight one, is reusable only within this page.
         // Callers reserve a resource slot even on hit; only accepted transports are cached,
@@ -71,12 +71,12 @@ public sealed partial class HtmlPage
 
         async Task<StylesheetResult> FetchAsync()
         {
-            var (resource, error) = await DownloadStylesheetAsync(reference, Lifetime).ConfigureAwait(false);
+            var (resource, error) = await DownloadStylesheetAsync(reference, Lifetime, ReferrerFor(link)).ConfigureAwait(false);
             return ReadStylesheet(reference, resource, error, options);
         }
     }
 
-    private async Task<(HtmlResource? Resource, Exception? Error)> DownloadStylesheetAsync(string reference, CancellationToken token)
+    private async Task<(HtmlResource? Resource, Exception? Error)> DownloadStylesheetAsync(string reference, CancellationToken token, HtmlReferrer referrer)
     {
         await ResourceTransfers.WaitAsync(token).ConfigureAwait(false);
         try
@@ -88,7 +88,7 @@ public sealed partial class HtmlPage
                     : null, null);
             if (_publicScope is { } scope)
                 return (await scope.LoadAsync(address, token, HtmlPublicRequestKind.Style).ConfigureAwait(false), null);
-            return (await Browser!.Resources.LoadAsync(address, token).ConfigureAwait(false), null);
+            return (await Browser!.Resources.LoadAsync(address, token, referrer: referrer).ConfigureAwait(false), null);
         }
         catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException or ObjectDisposedException)
         {

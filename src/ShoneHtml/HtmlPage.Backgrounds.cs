@@ -41,10 +41,11 @@ public sealed partial class HtmlPage
     {
         try
         {
+            var referrer = ReferrerFor();
             await ResourceTransfers.WaitAsync(Lifetime).ConfigureAwait(false);
             try
             {
-                var resource = await LoadImageResourceAsync(url, options.MaximumResponseBytes, Lifetime).ConfigureAwait(false);
+                var resource = await LoadImageResourceAsync(url, options.MaximumResponseBytes, Lifetime, referrer).ConfigureAwait(false);
                 if (resource is not { IsSuccess: true } || Lifetime.IsCancellationRequested) return;
                 var byteLimit = resource.Bytes.Length > options.MaximumResponseBytes ||
                     !CountResourceBytes(resource.Bytes.Length, options.MaximumPageResourceBytes);

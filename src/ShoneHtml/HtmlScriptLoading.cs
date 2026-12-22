@@ -1,5 +1,8 @@
 using AngleSharp.Dom;
+using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
+using System.Text.Unicode;
 using ShoneJs;
 using ShoneJs.Runtime;
 
@@ -283,6 +286,13 @@ internal sealed partial class HtmlScriptHost
         var source = $"script[{script.Index}]";
         try
         {
+            // Never materialize the payload as a System.Uri (length limit) or a diagnostic source name.
+            if (script.Src.AsSpan().TrimStart().StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+            {
+                var text = ReadDataScript(script);
+                if (!PostLoadingTask(source, () => EvaluateClassic(text, DataScriptAddress))) FailToSchedule();
+                return;
+            }
             var address = script.External ? graph?.Root ?? ScriptAddress(script) : null;
             if (address is not null) source += $" ({address.AbsoluteUri})";
             if (script.Written && script.External && graph is null && _page.Browser is { } browser &&
@@ -300,7 +310,7 @@ internal sealed partial class HtmlScriptHost
             }
             else
             {
-                var resource = await DownloadScriptAsync(address!, module: false).ConfigureAwait(false);
+                var resource = await DownloadScriptAsync(address!, module: false, _page.ReferrerFor(script.Element)).ConfigureAwait(false);
                 source = $"script[{script.Index}] ({resource.Address.AbsoluteUri})";
                 var text = resource.DecodeText();
                 var scriptAddress = resource.Address;
@@ -319,20 +329,8 @@ internal sealed partial class HtmlScriptHost
                     else Evaluate(null, null, default);
                 })) FailToSchedule();
 
-                void Evaluate(Jaunt.JsScript? compiled, Exception? error, TimeSpan compileTime)
-                {
-                    var success = false;
-                    Run(source, () =>
-                    {
-                        if (error is not null) throw error;
-                        if (compiled is not null && compileTime != default) _page.Browser!.ClassicScripts.Add(text, compiled);
-                        ExecuteClassic(script.Element, source, text, parserBlocking: !script.Async && !script.Deferred,
-                            scriptUrl: scriptAddress, compiled: compiled);
-                        success = true;
-                    }, compileTime: compileTime);
-                    DrainJobs(source);
-                    FinishScript(script, done, success);
-                }
+                void Evaluate(Jaunt.JsScript? compiled, Exception? error, TimeSpan compileTime) =>
+                    EvaluateClassic(text, scriptAddress, compiled, error, compileTime);
             }
         }
         catch (OperationCanceledException) when (_page.Lifetime.IsCancellationRequested) { }
@@ -349,6 +347,21 @@ internal sealed partial class HtmlScriptHost
                 _report?.Invoke(new HtmlScriptError(source, error));
                 FinishScript(script, done, success: false);
             })) FailToSchedule();
+        }
+
+        void EvaluateClassic(string text, Uri scriptAddress, Jaunt.JsScript? compiled = null, Exception? error = null, TimeSpan compileTime = default)
+        {
+            var success = false;
+            Run(source, () =>
+            {
+                if (error is not null) throw error;
+                if (compiled is not null && compileTime != default) _page.Browser!.ClassicScripts.Add(text, compiled);
+                ExecuteClassic(script.Element, source, text, parserBlocking: !script.Async && !script.Deferred,
+                    scriptUrl: scriptAddress, compiled: compiled);
+                success = true;
+            }, compileTime: compileTime);
+            DrainJobs(source);
+            FinishScript(script, done, success);
         }
 
         bool CheckWrittenScriptBytes(long bytes)
@@ -428,6 +441,40 @@ internal sealed partial class HtmlScriptHost
         done();
     }
 
+    private static readonly Uri DataScriptAddress = new("data:,");
+    private const int MaximumDataScriptSize = 2 * 1024 * 1024;
+
+    private string ReadDataScript(Script script)
+    {
+        if (!IsTrustedInProcess || script.Module) throw new HttpRequestException("Invalid script URL.");
+        if (script.Src!.Length > MaximumDataScriptSize) throw new HttpRequestException("Data script URL length limit exceeded.");
+        if (!_page.ReserveImageRequest(BrowserOptions?.MaximumPageResources ?? DefaultImageRequestLimit))
+            throw new HttpRequestException("Page resource count limit exceeded for data script.");
+
+        var url = script.Src.AsSpan().TrimStart()[5..];
+        var fragment = url.IndexOf('#');
+        if (fragment >= 0) url = url[..fragment];
+        var comma = url.IndexOf(',');
+        if (comma is <= 0 or > 1024) throw new HttpRequestException("Invalid data script metadata.");
+        var metadata = url[..comma].Trim(" \t\n\f\r");
+        var base64 = metadata.EndsWith(";base64", StringComparison.OrdinalIgnoreCase);
+        if (base64) metadata = metadata[..^7];
+        if (!MediaTypeHeaderValue.TryParse(metadata.ToString(), out var media) || !IsJavaScriptMediaType(media.MediaType) ||
+            media.Parameters.Any(p => p.Value is null || p.Name.Equals("base64", StringComparison.OrdinalIgnoreCase) ||
+                p.Name.Equals("charset", StringComparison.OrdinalIgnoreCase) && !p.Value.Trim('"').Equals("utf-8", StringComparison.OrdinalIgnoreCase)))
+            throw new HttpRequestException("Data script requires a UTF-8 JavaScript media type.");
+
+        var pageLimit = BrowserOptions?.MaximumPageResourceBytes ?? MaximumModuleBytes;
+        var limit = Math.Min(MaximumDataScriptSize, Math.Min(BrowserOptions?.MaximumResponseBytes ?? MaximumDataScriptSize, pageLimit));
+        var payload = url[(comma + 1)..];
+        var decoded = base64 ? HtmlDataUrl.TryDecodeBase64(payload, limit, out var bytes)
+            : HtmlDataUrl.TryDecodePayload(payload, limit, out bytes);
+        if (!decoded || !Utf8.IsValid(bytes)) throw new HttpRequestException("Invalid or oversized data script payload.");
+        if (!_page.CountResourceBytes(bytes.Length, pageLimit))
+            throw new HttpRequestException("Page resource byte limit exceeded for data script.");
+        return Encoding.UTF8.GetString(bytes.AsSpan().StartsWith(Encoding.UTF8.Preamble) ? bytes.AsSpan(3) : bytes);
+    }
+
     private Uri ScriptAddress(Script script)
     {
         var source = script.Src?.Trim();
@@ -439,7 +486,7 @@ internal sealed partial class HtmlScriptHost
         return HtmlResources.WithoutFragment(address);
     }
 
-    private async Task<HtmlResource> DownloadScriptAsync(Uri address, bool module)
+    private async Task<HtmlResource> DownloadScriptAsync(Uri address, bool module, HtmlReferrer referrer)
     {
         var renderer = Renderer;
         var origin = renderer?.Origin ?? _page.Address;
@@ -455,7 +502,8 @@ internal sealed partial class HtmlScriptHost
         var resource = localBlob ? ReadBlobScript(address) : renderer is not null
             ? await renderer.LoadAsync(new(HtmlPublicRequestKind.Script, address.AbsoluteUri, "GET", null, null), _page.Lifetime).ConfigureAwait(false)
             : browser is not null
-                ? await browser.Resources.LoadAsync(address, _page.Lifetime, allowRedirect: (_, next) => trustedCrossOrigin || HtmlResources.SameOrigin(origin!, next)).ConfigureAwait(false)
+                ? await browser.Resources.LoadAsync(address, _page.Lifetime, referrer: referrer,
+                    allowRedirect: (_, next) => trustedCrossOrigin || HtmlResources.SameOrigin(origin!, next)).ConfigureAwait(false)
                 : throw new HttpRequestException("Script loading requires a browser document.");
         if (renderer is not null && !HtmlResources.SameOrigin(renderer.Origin, resource.Address))
             throw new HttpRequestException("Script redirect must stay within the document origin.");
@@ -477,10 +525,10 @@ internal sealed partial class HtmlScriptHost
     private readonly HashSet<Uri> _registeredModules = [];
 
     private Task<ModuleGraph> DownloadGraphAsync(Script root) => root.External
-        ? DownloadGraphAsync(ScriptAddress(root))
-        : DownloadGraphAsync(new Uri($"about:shone-inline-module-{root.Index}"), root.Text);
+        ? DownloadGraphAsync(ScriptAddress(root), referrer: _page.ReferrerFor(root.Element))
+        : DownloadGraphAsync(new Uri($"about:shone-inline-module-{root.Index}"), root.Text, _page.ReferrerFor(root.Element));
 
-    private async Task<ModuleGraph> DownloadGraphAsync(Uri rootRequest, string? inlineText = null)
+    private async Task<ModuleGraph> DownloadGraphAsync(Uri rootRequest, string? inlineText = null, HtmlReferrer? referrer = null)
     {
         var sources = new Dictionary<Uri, ModuleEntry>();
         var requested = new Dictionary<Uri, Uri>();
@@ -514,7 +562,7 @@ internal sealed partial class HtmlScriptHost
             }
             _page.Lifetime.ThrowIfCancellationRequested();
             var source = inline is null
-                ? await GetModuleSourceAsync(url).ConfigureAwait(false)
+                ? await GetModuleSourceAsync(url, referrer).ConfigureAwait(false)
                 : CreateModule(url, inline, inline.Length * 2L);
             requested.Add(url, source.Address);
             if (sources.ContainsKey(source.Address)) return source.Address;
@@ -617,14 +665,14 @@ internal sealed partial class HtmlScriptHost
         return HtmlResources.WithoutFragment(url);
     }
 
-    private Task<ModuleSource> GetModuleSourceAsync(Uri address)
+    private Task<ModuleSource> GetModuleSourceAsync(Uri address, HtmlReferrer? referrer = null)
     {
         Lazy<Task<ModuleSource>> source;
         lock (_moduleSources)
         {
             if (_moduleSources.Count >= MaximumScripts && !_moduleSources.ContainsKey(address))
                 throw new IOException("Module dependency count exceeded.");
-            source = _moduleSources.GetOrAdd(address, uri => new Lazy<Task<ModuleSource>>(() => DownloadModuleAsync(uri)));
+            source = _moduleSources.GetOrAdd(address, uri => new Lazy<Task<ModuleSource>>(() => DownloadModuleAsync(uri, referrer ?? _page.ReferrerFor())));
         }
         return source.Value;
     }
@@ -666,9 +714,9 @@ internal sealed partial class HtmlScriptHost
         return _shoneJs.EvaluateModule(graph.Root, _activeScript);
     }
 
-    private async Task<ModuleSource> DownloadModuleAsync(Uri uri)
+    private async Task<ModuleSource> DownloadModuleAsync(Uri uri, HtmlReferrer referrer)
     {
-        var resource = await DownloadScriptAsync(uri, module: true).ConfigureAwait(false);
+        var resource = await DownloadScriptAsync(uri, module: true, referrer).ConfigureAwait(false);
         return CreateModule(HtmlResources.WithoutFragment(resource.Address), resource.DecodeUtf8(), resource.Bytes.Length);
     }
 

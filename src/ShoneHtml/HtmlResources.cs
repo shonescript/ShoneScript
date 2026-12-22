@@ -62,7 +62,8 @@ internal sealed partial class HtmlResources : IDisposable
     public async Task<HtmlResource> LoadAsync(Uri address, CancellationToken cancellationToken,
         HttpMethod? method = null, byte[]? body = null, string? contentType = null,
         IReadOnlyDictionary<string, string>? headers = null, Func<Uri, Uri, bool>? allowRedirect = null,
-        string? encodedFormQuery = null, CookieContainer? xhrCookies = null, bool includeCookies = true)
+        string? encodedFormQuery = null, CookieContainer? xhrCookies = null, bool includeCookies = true,
+        HtmlReferrer referrer = default)
     {
         if (!IsHttpAddress(address))
             throw new HttpRequestException("Only HTTP(S) addresses without user information are supported.");
@@ -92,10 +93,14 @@ internal sealed partial class HtmlResources : IDisposable
                 {
                     foreach (var (name, value) in headers)
                     {
+                        if (name.Equals("Referer", StringComparison.OrdinalIgnoreCase)) continue;
                         if (!request.Headers.TryAddWithoutValidation(name, value) && request.Content is { } content)
                             content.Headers.TryAddWithoutValidation(name, value);
                     }
                 }
+
+                var sentReferrer = referrer.ForTarget(address);
+                if (sentReferrer is not null) request.Headers.Referrer = sentReferrer;
 
                 // Recompute for the actual path on every hop. Credentialed XHR never follows redirects.
                 if (GetCookieHeader(cookieJar, address) is { Length: > 0 } cookies)
@@ -110,6 +115,10 @@ internal sealed partial class HtmlResources : IDisposable
                         throw new HttpRequestException("Redirect to an unsupported address.");
                     if (allowRedirect is not null && !allowRedirect(address, next))
                         throw new HttpRequestException("Redirect blocked by the request policy.");
+                    // Later hops cannot recover a path or origin already removed by an earlier policy.
+                    var policy = response.Headers.TryGetValues("Referrer-Policy", out var policies)
+                        ? HtmlReferrer.HeaderPolicy(string.Join(',', policies)) : null;
+                    referrer = new(sentReferrer, policy ?? referrer.Policy);
                     if (!SameOrigin(address, next))
                         headers = headers?.Where(pair => !IsCredentialHeader(pair.Key))
                             .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);

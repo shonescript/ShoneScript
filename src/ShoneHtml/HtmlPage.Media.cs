@@ -229,6 +229,7 @@ public sealed partial class HtmlPage
 
         async Task DownloadAsync(Uri url, string[] policies, Uri? origin)
         {
+            var referrer = ReferrerFor();
             bool Redirect(Uri _, Uri next) => AllowsMedia(policies, origin, next, poster);
             try
             {
@@ -241,7 +242,7 @@ public sealed partial class HtmlPage
                         resource = _publicScope is { } scope
                             ? await scope.LoadAsync(url, token, poster ? HtmlPublicRequestKind.Image : HtmlPublicRequestKind.Media,
                                 allowRedirect: Redirect).ConfigureAwait(false)
-                            : await Browser!.Resources.LoadAsync(url, token, allowRedirect: Redirect).ConfigureAwait(false);
+                            : await Browser!.Resources.LoadAsync(url, token, allowRedirect: Redirect, referrer: referrer).ConfigureAwait(false);
                     }
                     catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException or OperationCanceledException)
                     {

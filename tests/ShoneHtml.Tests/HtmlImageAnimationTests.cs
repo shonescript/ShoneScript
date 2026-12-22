@@ -241,6 +241,88 @@ public sealed class HtmlImageAnimationTests
         Assert.Equal(HtmlPage.MaximumActiveImagePlaybacks - 1, page.ActiveImagePlaybackCount);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void PendingImageRequestsSpanQueueTransferAndOwnerDelivery(bool validImage)
+    {
+        var clock = new TestFrameClock();
+        var payload = validImage ? HtmlRasterTests.Webp : "AAAA";
+        using var page = clock.Parse($"""
+            <img id=target><script>
+              const target = document.getElementById('target');
+              target.src = 'data:image/webp;base64,AAAA';
+              target.src = 'data:image/webp;base64,{payload}';
+              const lazy = new Image();
+              lazy.loading = 'lazy';
+              lazy.src = 'data:image/webp;base64,{payload}';
+            </script>
+            """);
+        var image = page.Document.GetElementById("target")!;
+        Assert.Empty(clock.Errors);
+        Assert.Equal(1, page.PendingImageRequests); // superseded and deferred sources do not count
+        Assert.Same(page.ResourceTransfers, page.ImageTransfers);
+        var slots = page.ImageTransfers.CurrentCount;
+        for (var i = 0; i < slots; i++) Assert.True(page.ImageTransfers.Wait(0));
+        page.PumpFrame();
+        Assert.False(page.HasPendingTasks);
+        Assert.Equal(1, page.PendingImageRequests); // waiting for a transfer slot
+        page.ImageTransfers.Release(slots);
+        Assert.True(SpinWait.SpinUntil(() => page.HasPendingTasks, Timeout));
+        Assert.False(page.HasDecodedImage(image));
+        Assert.Equal(1, page.PendingImageRequests); // response posted but not applied
+        page.PumpFrame();
+        Assert.Equal(0, page.PendingImageRequests);
+        Assert.Equal(validImage, page.HasDecodedImage(image));
+        Assert.Equal(validImage ? 0 : 1, page.ResourceFailures.Count);
+    }
+
+    [Fact]
+    public void PendingImageRequestsClearOnLateDeferralAndThrowingErrorHandler()
+    {
+        var clock = new TestFrameClock();
+        using var page = clock.Parse("""
+            <script>
+              const lazy = new Image();
+              lazy.src = 'data:image/webp;base64,AAAA';
+              lazy.loading = 'lazy';
+              const broken = new Image();
+              broken.onerror = () => { throw new Error('image error handler'); };
+              broken.src = 'unsupported:broken';
+            </script>
+            """);
+        Assert.Equal(2, page.PendingImageRequests);
+        page.PumpFrame();
+        Assert.Equal(0, page.PendingImageRequests);
+        Assert.Equal(HtmlResourceFailureCategory.InvalidAddress, Assert.Single(page.ResourceFailures).Category);
+        Assert.Equal("error", Assert.Single(clock.Errors).Source);
+    }
+
+    [Fact]
+    public void PendingImageRequestsCancelWhenReplacedOrPageStopsBeforeDispatch()
+    {
+        var clock = new TestFrameClock();
+        using var page = clock.Parse("""
+            <img id=target><script>
+              document.getElementById('target').src = 'data:image/webp;base64,AAAA';
+            </script>
+            """);
+        var slots = page.ImageTransfers.CurrentCount;
+        for (var i = 0; i < slots; i++) Assert.True(page.ImageTransfers.Wait(0));
+        page.PumpFrame();
+        Assert.Equal(1, page.PendingImageRequests);
+        var script = page.Document.CreateElement("script");
+        var host = page.ScriptHost!;
+        host.RunInlineScript(script, "document.getElementById('target').removeAttribute('src');", 1);
+        Assert.Equal(0, page.PendingImageRequests);
+        page.ImageTransfers.Release(slots);
+        host.RunInlineScript(script, "document.getElementById('target').src = 'data:image/webp;base64,AAAA';", 2);
+        Assert.Equal(1, page.PendingImageRequests);
+        page.Stop();
+        Assert.Equal(0, page.PendingImageRequests);
+        Assert.Empty(clock.Errors);
+    }
+
     [Fact]
     public async Task LazyImageWaitsForViewportWhileEagerImageLoadsImmediately()
     {
@@ -275,6 +357,9 @@ public sealed class HtmlImageAnimationTests
         Assert.Equal(1, Volatile.Read(ref eagerRequests));
         Assert.Equal(0, Volatile.Read(ref lazyRequests));
         var page = browser.Page!;
+        Assert.Equal(8, page.ImageTransfers.CurrentCount);
+        Assert.Equal(4, page.ResourceTransfers.CurrentCount);
+        Assert.Equal(0, page.PendingImageRequests);
         await browser.RunAsync(() =>
         {
             page.PumpFrame();

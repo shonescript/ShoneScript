@@ -36,7 +36,7 @@ internal sealed partial class HtmlScriptHost
         else if (address is null)
             PostImmediateFailure(HtmlResourceFailureCategory.InvalidAddress, "Stylesheet address is invalid or unsupported.");
         else
-            _ = AwaitStylesheet(_page.FetchStylesheet(key, options));
+            _ = AwaitStylesheet(_page.FetchStylesheet(key, options, link));
 
         void PostImmediateFailure(HtmlResourceFailureCategory category, string message)
         {

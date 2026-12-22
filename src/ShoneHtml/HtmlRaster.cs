@@ -15,7 +15,8 @@ internal static class HtmlRaster
 
     internal static bool IsPng(ReadOnlySpan<byte> bytes) => bytes.StartsWith(PngHeader);
 
-    internal static bool HasSignature(ReadOnlySpan<byte> bytes) => ImageCodecs.CanDecode(bytes);
+    internal static bool HasSignature(ReadOnlySpan<byte> bytes) =>
+        ImageCodecs.CanDecode(bytes) || ImageCodecs.DetectFormat(bytes) == ImageFormat.Avif;
 
     internal static long GetPixelCount(ReadOnlySpan<byte> bytes)
     {
@@ -38,6 +39,8 @@ internal static class HtmlRaster
                 return (long)width * height;
             return CountPixels(width, height);
         }
+        if (ImageCodecs.DetectFormat(bytes) == ImageFormat.Avif)
+            return HtmlAvifDecoder.GetPixelCount(bytes);
         if (bytes.Length >= 26 && bytes.StartsWith("BM"u8) && BinaryPrimitives.ReadInt32LittleEndian(bytes[14..]) >= 40)
             return CountPixels(BinaryPrimitives.ReadInt32LittleEndian(bytes[18..]), Math.Abs((long)BinaryPrimitives.ReadInt32LittleEndian(bytes[22..])));
         if (bytes.Length < 4 || bytes[0] != 0xff || bytes[1] != 0xd8)

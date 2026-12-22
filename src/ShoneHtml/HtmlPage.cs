@@ -1,5 +1,3 @@
-using System.Buffers;
-using System.Buffers.Text;
 using System.Globalization;
 using System.Net;
 using System.Text;
@@ -129,6 +127,46 @@ public sealed partial class HtmlPage : IDisposable
     private readonly Dictionary<IElement, string> _styles = new(ReferenceEqualityComparer.Instance);
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<IElement, HtmlImage> _images = new();
     internal SemaphoreSlim ResourceTransfers { get; } = new(4, 4);
+    internal SemaphoreSlim ImageTransfers { get; }
+    private int _pendingImageRequests;
+
+    /// <summary>Queued or in-flight image element requests, through owner-thread delivery. Excludes deferred images.</summary>
+    public int PendingImageRequests => Volatile.Read(ref _pendingImageRequests);
+
+    // Queued callbacks are discarded on page cancellation. Source changes can also race
+    // the download's finally, so each request owns exactly one decrement.
+    internal sealed class PendingImageRequest : IDisposable
+    {
+        private HtmlPage? _page;
+        private readonly CancellationTokenSource _cancellation = new();
+        private readonly CancellationTokenRegistration _registration;
+        internal CancellationToken Token { get; }
+        internal bool IsPending => Volatile.Read(ref _page) is not null;
+
+        internal PendingImageRequest(HtmlPage page)
+        {
+            _page = page;
+            Token = _cancellation.Token;
+            Interlocked.Increment(ref page._pendingImageRequests);
+            _registration = page.Lifetime.UnsafeRegister(static state => ((PendingImageRequest)state!).Cancel(), this);
+        }
+
+        internal void Cancel() => Complete(cancel: true);
+        public void Dispose() => Complete(cancel: false);
+
+        private void Complete(bool cancel)
+        {
+            if (Interlocked.Exchange(ref _page, null) is not { } page) return;
+            _registration.Unregister();
+            try { if (cancel) _cancellation.Cancel(); }
+            finally
+            {
+                _cancellation.Dispose();
+                Interlocked.Decrement(ref page._pendingImageRequests);
+            }
+        }
+    }
+
     private int _pageResourceCount;
     private long _pageResourceBytes;
     private IReadOnlyList<HtmlResourceFailure> _resourceFailures = Array.Empty<HtmlResourceFailure>();
@@ -156,6 +194,10 @@ public sealed partial class HtmlPage : IDisposable
         _lifetime = rendererLifetime.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(rendererLifetime) : new();
         Document = document;
         Browser = browser;
+        // Only trusted dynamic <img> transfers get a separate pool. Renderer, public
+        // transport, stylesheets and backgrounds retain their shared four-slot limit.
+        ImageTransfers = browser?.Options.ScriptMode == HtmlBrowserScriptMode.TrustedInProcess
+            ? new SemaphoreSlim(8, 8) : ResourceTransfers;
         Address = address;
         Lifetime = _lifetime.Token;
         Context = context ?? browser?.Context ?? SynchronizationContext.Current;
@@ -596,6 +638,7 @@ public sealed partial class HtmlPage : IDisposable
             renderer is null ? default : token, options.ScriptOptions) { DocumentResponseStatus = resource.Status };
         try
         {
+            page.InitializeReferrerPolicy(resource);
             if (directImage is not null)
             {
                 page._pageResourceCount = 1;
@@ -743,9 +786,10 @@ public sealed partial class HtmlPage : IDisposable
                 try
                 {
                     token.ThrowIfCancellationRequested();
+                    var referrer = ReferrerFor(assetsAtAddress.First().Element);
                     if (kind == HtmlPublicRequestKind.Image)
-                        return (Resource: await LoadImageResourceAsync(reference, options.MaximumResponseBytes, token), Error: (Exception?)null);
-                    return await DownloadStylesheetAsync(reference!, token);
+                        return (Resource: await LoadImageResourceAsync(reference, options.MaximumResponseBytes, token, referrer), Error: (Exception?)null);
+                    return await DownloadStylesheetAsync(reference!, token, referrer);
                 }
                 catch (Exception exception) when (exception is HttpRequestException or IOException)
                 {
@@ -926,7 +970,7 @@ public sealed partial class HtmlPage : IDisposable
         return image;
     }
 
-    internal async Task<HtmlResource?> LoadImageResourceAsync(string? reference, int limit, CancellationToken token)
+    internal async Task<HtmlResource?> LoadImageResourceAsync(string? reference, int limit, CancellationToken token, HtmlReferrer referrer)
     {
         token.ThrowIfCancellationRequested();
         if (reference is null) return null;
@@ -939,7 +983,7 @@ public sealed partial class HtmlPage : IDisposable
                 ? await renderer.LoadAsync(new(HtmlPublicRequestKind.Image, reference, "GET", null, null), token).ConfigureAwait(false)
                 : null;
         return Browser is { } browser
-            ? await browser.Resources.LoadAsync(new Uri(reference), token).ConfigureAwait(false)
+            ? await browser.Resources.LoadAsync(new Uri(reference), token, referrer: referrer).ConfigureAwait(false)
             : null;
     }
 
@@ -950,46 +994,16 @@ public sealed partial class HtmlPage : IDisposable
         var metadata = reference.AsSpan(5, comma - 5);
         var parameterStart = metadata.IndexOf(';');
         var media = (parameterStart < 0 ? metadata : metadata[..parameterStart]).Trim().ToString().ToLowerInvariant();
-        if (playback ? !IsMediaType(media) : media is not ("image/png" or "image/apng" or "image/jpeg" or "image/gif" or "image/bmp" or "image/webp" or "image/svg+xml"))
+        if (playback ? !IsMediaType(media) : media is not ("image/png" or "image/apng" or "image/jpeg" or "image/gif" or "image/bmp" or "image/webp" or "image/avif" or "image/svg+xml"))
             return null;
 
         var payload = reference.AsSpan(comma + 1);
         var fragment = payload.IndexOf('#');
         if (fragment >= 0) payload = payload[..fragment];
-        var base64 = metadata.EndsWith(";base64", StringComparison.OrdinalIgnoreCase);
-        var payloadLimit = base64 ? (int)Math.Min(int.MaxValue, (limit + 2L) / 3 * 4) : limit;
-        var bytes = DecodeDataPayload(payload, payloadLimit);
-        if (bytes is null) return null;
-        if (base64)
-        {
-            if (Base64.DecodeFromUtf8InPlace(bytes, out var written) != OperationStatus.Done || written > limit)
-                return null;
-            Array.Resize(ref bytes, written);
-        }
-        return new HtmlResource(new Uri("about:blank"), HttpStatusCode.OK, bytes, media, new Dictionary<string, string>(), false);
-    }
-
-    private static byte[]? DecodeDataPayload(ReadOnlySpan<char> payload, int limit)
-    {
-        if (payload.Length > 3L * limit) return null;
-        var bytes = new byte[(int)Math.Min(limit, 3L * payload.Length)];
-        var written = 0;
-        while (!payload.IsEmpty)
-        {
-            var escape = payload.IndexOf('%');
-            var literalLength = escape < 0 ? payload.Length : escape;
-            if (!Encoding.UTF8.TryGetBytes(payload[..literalLength], bytes.AsSpan(written), out var count))
-                return null;
-            written += count;
-            if (escape < 0) break;
-            if (payload.Length - escape < 3 || written == bytes.Length ||
-                !byte.TryParse(payload.Slice(escape + 1, 2), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out bytes[written]))
-                return null;
-            written++;
-            payload = payload[(escape + 3)..];
-        }
-        Array.Resize(ref bytes, written);
-        return bytes;
+        var decoded = metadata.EndsWith(";base64", StringComparison.OrdinalIgnoreCase)
+            ? HtmlDataUrl.TryDecodeBase64(payload, limit, out var bytes)
+            : HtmlDataUrl.TryDecodePayload(payload, limit, out bytes);
+        return decoded ? new HtmlResource(new Uri("about:blank"), HttpStatusCode.OK, bytes, media, new Dictionary<string, string>(), false) : null;
     }
 
     internal async Task LoadScriptsAsync(HtmlPageOptions options)

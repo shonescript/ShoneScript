@@ -54,6 +54,8 @@ internal sealed partial class HtmlScriptHost
         Accessor(_requestPrototype, "mode", e => JsValue.From(AsRequest(e).Mode));
         Accessor(_requestPrototype, "redirect", e => JsValue.From(AsRequest(e).Redirect));
         Accessor(_requestPrototype, "credentials", e => JsValue.From(AsRequest(e).Credentials));
+        Accessor(_requestPrototype, "referrer", e => JsValue.From(AsRequest(e).Referrer));
+        Accessor(_requestPrototype, "referrerPolicy", e => JsValue.From(AsRequest(e).ReferrerPolicy));
         Accessor(_requestPrototype, "signal", e => JsValue.From(AsRequest(e).Signal));
         BindBody(_requestPrototype);
         Constructor("Request", 1, a => JsValue.From(CreateRequest(Arg(a, 0), Arg(a, 1))), _requestPrototype);
@@ -167,7 +169,8 @@ internal sealed partial class HtmlScriptHost
             var response = browser.Resources.LoadAsync(request.Address, linked.Token, new HttpMethod(request.Method),
                 request.Bytes, headers: request.Headers.Fields,
                 allowRedirect: (_, next) => !withCredentials && request.Redirect == "follow" && HtmlResources.SameOrigin(request.Address, next),
-                xhrCookies: withCredentials ? browser.Resources.Cookies : null, includeCookies: false).GetAwaiter().GetResult();
+                xhrCookies: withCredentials ? browser.Resources.Cookies : null, includeCookies: false,
+                referrer: RequestReferrer(request)).GetAwaiter().GetResult();
             linked.Token.ThrowIfCancellationRequested();
             if (!_page.CountResourceBytes(response.Bytes.Length, browser.Options.MaximumPageResourceBytes))
                 throw new HttpRequestException("Page resource byte limit exceeded");
@@ -265,6 +268,14 @@ internal sealed partial class HtmlScriptHost
             throw TypeError("Fetch exceeds the public request limits");
     }
 
+    private HtmlReferrer RequestReferrer(RequestObject request)
+    {
+        if (request.Referrer.Length == 0) return default;
+        var document = _page.ReferrerFor();
+        var source = request.Referrer == "about:client" ? document.Source : new Uri(request.Referrer);
+        return new(source, request.ReferrerPolicy.Length == 0 ? document.Policy : request.ReferrerPolicy);
+    }
+
     private async Task FetchAsync(HtmlBrowser? browser, HtmlRendererDocument? renderer, Uri origin, RequestObject request,
         Dictionary<string, string> headers, bool cross, bool trusted, bool preflight, Action<JsValue> resolve, Action<JsValue> reject, CookieContainer? jar)
     {
@@ -276,6 +287,7 @@ internal sealed partial class HtmlScriptHost
             return !cross || trusted && request.Mode != "same-origin";
         }
 
+        var referrer = RequestReferrer(request);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(_page.Lifetime, request.Signal.Token);
         try
         {
@@ -295,7 +307,7 @@ internal sealed partial class HtmlScriptHost
                 };
                 if (requestedHeaders.Length > 0) options["Access-Control-Request-Headers"] = string.Join(", ", requestedHeaders);
                 var checkedResponse = await browser!.Resources.LoadAsync(request.Address, linked.Token, HttpMethod.Options,
-                    headers: options, allowRedirect: (_, _) => false, includeCookies: false).ConfigureAwait(false);
+                    headers: options, allowRedirect: (_, _) => false, includeCookies: false, referrer: referrer).ConfigureAwait(false);
                 ValidatePreflight(checkedResponse, originText, request.Address, request.Method, requestedHeaders, jar is not null);
             }
             var body = request.Text is null ? null : Encoding.UTF8.GetBytes(request.Text);
@@ -303,7 +315,7 @@ internal sealed partial class HtmlScriptHost
                 ? await renderer.LoadAsync(new(HtmlPublicRequestKind.Fetch, request.Address.AbsoluteUri, request.Method, body, headers,
                     request.Mode, request.Redirect), linked.Token).ConfigureAwait(false)
                 : await browser!.Resources.LoadAsync(request.Address, linked.Token, new HttpMethod(request.Method), body, headers: headers,
-                    allowRedirect: AllowRedirect, xhrCookies: jar,
+                    allowRedirect: AllowRedirect, xhrCookies: jar, referrer: referrer,
                     includeCookies: request.Credentials == "include" || request.Credentials == "same-origin" && !cross).ConfigureAwait(false);
             if (renderer is not null && (!HtmlResources.SameOrigin(request.Address, response.Address) ||
                 response.Redirected && (cross || request.Redirect == "error"))) throw new HttpRequestException("Redirect blocked by fetch policy");
@@ -390,8 +402,18 @@ internal sealed partial class HtmlScriptHost
         foreach (var name in headers.Fields.Keys.Where(IsForbiddenRequestHeader).ToArray()) headers.Fields.Remove(name);
         if (mode == "no-cors" && !IsSimpleRequest(method, headers.Fields)) throw TypeError("Request is not permitted in no-cors mode");
         var signal = Read("signal") is { Type: not (JsType.Undefined or JsType.Null) } signalValue ? AsSignal(signalValue) : existing?.Signal ?? NewSignal();
+        var policy = ReadText("referrerPolicy", existing?.ReferrerPolicy ?? "");
+        if (policy.Length != 0 && HtmlReferrer.ParsePolicy(policy) != policy) throw TypeError("Invalid referrer policy");
+        var referrer = ReadText("referrer", existing?.Referrer ?? "about:client");
+        if (referrer is not ("" or "about:client"))
+        {
+            if (!Uri.TryCreate(_page.BaseAddress, referrer, out var source)) throw TypeError("Invalid referrer URL");
+            referrer = HtmlResources.IsHttpAddress(source) && _page.Address is { } page && HtmlResources.SameOrigin(page, source)
+                ? source.AbsoluteUri : "about:client";
+        }
         return new RequestObject(body.Text, headers, address!, method, mode, redirect, signal)
         {
+            Referrer = referrer, ReferrerPolicy = policy,
             Credentials = ReadText("credentials", existing?.Credentials ?? "omit"),
             Prototype = _requestPrototype
         };
@@ -553,6 +575,8 @@ internal sealed partial class HtmlScriptHost
         public string Mode { get; } = mode;
         public string Redirect { get; } = redirect;
         public string Credentials { get; init; } = "omit";
+        public string Referrer { get; init; } = "about:client";
+        public string ReferrerPolicy { get; init; } = "";
         public AbortSignal Signal { get; } = signal;
     }
     private sealed class ResponseObject(byte[]? bytes, HeadersObject headers, string url, int status, string statusText, bool redirected, string type) : BodyObject(null, headers)

@@ -8,6 +8,30 @@ using ShoneHtml.AwAUI;
 
 namespace ShoneHtml.SiteCompare;
 
+// Wall-time policy independent of the virtual clock. Polling JS gets only a short
+// catch-up; a real image backlog can extend it, never past the fixed hard deadline.
+internal sealed class SettleWindow(int minimumMs)
+{
+    internal const int MaximumExtensionMs = 8_000;
+    private long? _imagesDrainedAt = 0;
+
+    internal bool ShouldFinish(long elapsedMs, bool visualReady, int quietFrames, int pendingImages)
+    {
+        if (elapsedMs < minimumMs) return false;
+        if (elapsedMs >= minimumMs + MaximumExtensionMs) return true;
+        if (pendingImages > 0)
+        {
+            _imagesDrainedAt = null;
+            return false;
+        }
+        // Start the grace period when the owner has actually consumed the last
+        // response: one expensive render may itself take longer than 250 ms.
+        _imagesDrainedAt ??= elapsedMs;
+        return visualReady && quietFrames >= 2 ||
+            elapsedMs >= minimumMs + 1_000 && elapsedMs >= _imagesDrainedAt.Value + 250;
+    }
+}
+
 // Runs on the document owner thread. Only the visual timeline can advance ahead
 // of wall time. Timers, I/O and the settle deadline continue on their own clocks.
 internal sealed class MeasurementFrames
@@ -16,7 +40,6 @@ internal sealed class MeasurementFrames
     private readonly Queue<Action> _callbacks = new();
     private readonly Dictionary<IElement, HtmlRendererPixels> _previous = new();
     private const double MinimumVirtualFrameTimeMs = 1024;
-    private const int CatchUpDeadlineMs = 1000;
     private const double MaximumVirtualFrameTimeMs = 4000;
     private const int CanvasBytesPerSample = 4 * 1024 * 1024;
     private const int CanvasBytesPerRun = 32 * 1024 * 1024;
@@ -86,6 +109,7 @@ internal sealed class MeasurementFrames
     public async Task SettleAsync(UIRoot root, HtmlBrowserView view, int milliseconds)
     {
         // Publish viewport geometry and establish CSS/SMIL time zero before the first rAF.
+        var window = new SettleWindow(milliseconds);
         var elapsed = Stopwatch.StartNew();
         Render(root);
         long version = -1;
@@ -117,15 +141,13 @@ internal sealed class MeasurementFrames
             page.PumpFrame();
             Render(root);
             if (remaining > 0) SampleCanvas(page);
-            _quietFrames = page.Version == version && !page.HasPendingTasks && view.Browser?.IsLoading != true
-                ? _quietFrames + 1 : 0;
+            var current = view.Page;
+            var pendingImages = current.PendingImageRequests;
+            _quietFrames = ReferenceEquals(page, current) && page.Version == version && pendingImages == 0 &&
+                !page.HasPendingTasks && view.Browser?.IsLoading != true ? _quietFrames + 1 : 0;
             version = page.Version;
-            // Give late CSR mutations another couple of turns, but never wait for an
-            // infinite animation or a polling script to stop.
             var virtualTarget = _clock.Now.TotalMilliseconds >= MinimumVirtualFrameTimeMs;
-            if (elapsed.ElapsedMilliseconds >= milliseconds &&
-                (_frames >= 3 && virtualTarget && (_quietFrames >= 2 || elapsed.ElapsedMilliseconds >= milliseconds + 250) ||
-                 elapsed.ElapsedMilliseconds >= milliseconds + CatchUpDeadlineMs)) break;
+            if (window.ShouldFinish(elapsed.ElapsedMilliseconds, _frames >= 3 && virtualTarget, _quietFrames, pendingImages)) break;
             // After the requested wall settle, give the visual timeline a short,
             // bounded catch-up without inserting another wall delay on every tick.
             if (elapsed.ElapsedMilliseconds < milliseconds || virtualTarget) await Task.Delay(16);

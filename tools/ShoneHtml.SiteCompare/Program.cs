@@ -87,7 +87,8 @@ internal static class Program
             metrics.Budgets ??= siteOptions.Budgets;
             results.Add(metrics);
             Console.WriteLine($"{metrics.Verdict} | http={metrics.HttpStatus} | dom={metrics.DomNodes} | " +
-                              $"img={metrics.ImgDecoded}/{metrics.ImgCount} deferred={metrics.ImgDeferred} | frames={metrics.FramesAdvanced} virtualMs={metrics.FrameTimeMs:F0} wallSettleMs={metrics.SettleMs.GetValueOrDefault():F0} raf={metrics.RafCallbacks}/{metrics.PendingRaf} | " +
+                              $"img={metrics.ImgDecoded}/{metrics.ImgCount} deferred={metrics.ImgDeferred} effective={metrics.ImgDecoded}/{metrics.ImgEffectiveCount} pending={metrics.ImgPending} | " +
+                              $"frames={metrics.FramesAdvanced} virtualMs={metrics.FrameTimeMs:F0} wallSettleMs={metrics.SettleMs.GetValueOrDefault():F0} raf={metrics.RafCallbacks}/{metrics.PendingRaf} | " +
                               $"items={metrics.LayoutItems} | text={metrics.TextChars} | canvas={metrics.CanvasPainted}/{metrics.CanvasCount} | " +
                               $"inlineSvg(dom={metrics.SvgInline},boxes={metrics.SvgInlineRects},painted={metrics.SvgInlinePainted}) | " +
                               $"svgImg(decoded={metrics.SvgImageDecoded}/{metrics.SvgImageCount}) | " +
@@ -236,7 +237,7 @@ internal static class Program
 
         try
         {
-            return await completion.Task.WaitAsync(options.Timeout + TimeSpan.FromSeconds(options.SettleMilliseconds / 1000.0 + 5));
+            return await completion.Task.WaitAsync(options.MeasurementTimeout);
         }
         catch (TimeoutException)
         {
@@ -325,7 +326,7 @@ internal static class Program
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Failed to start the child process.");
         _ = process.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();
-        var watchdog = options.Timeout + TimeSpan.FromSeconds(options.SettleMilliseconds / 1000.0 + 15);
+        var watchdog = options.MeasurementTimeout + TimeSpan.FromSeconds(10);
         using var budget = new CancellationTokenSource(watchdog);
         try { await process.WaitForExitAsync(budget.Token); }
         catch (OperationCanceledException)
@@ -440,6 +441,9 @@ internal static class Program
             metrics.SvgInlineRects = layout.Items.Count(IsInlineSvgBox);
         }
 
+        // Pending requests can include detached new Image() objects. Keep this
+        // page-wide signal separate from the denominator of actual DOM images.
+        metrics.ImgPending = page.PendingImageRequests;
         // Only <img> is counted here. Inline vectors never enter the image decoder.
         foreach (var image in page.Document.QuerySelectorAll("img"))
         {
@@ -528,8 +532,31 @@ internal static class Program
         return "OK";
     }
 
+    private static void VerifyImageSampling()
+    {
+        var options = new Options();
+        var minimum = options.SettleMilliseconds;
+        var deadline = minimum + SettleWindow.MaximumExtensionMs;
+        var window = new SettleWindow(minimum);
+        if (minimum != 3_000 || window.ShouldFinish(minimum - 1, true, 2, 0) || !window.ShouldFinish(minimum, true, 2, 0))
+            throw new InvalidOperationException("Quiet pages should respect the default three-second minimum.");
+        if (window.ShouldFinish(minimum + 250, true, 0, 0) || !window.ShouldFinish(minimum + 1_000, true, 0, 0))
+            throw new InvalidOperationException("Persistent script work needs a bounded catch-up.");
+        var images = new SettleWindow(minimum);
+        if (images.ShouldFinish(minimum + 1_000, true, 0, 5) || images.ShouldFinish(deadline - 1, true, 0, 1) ||
+            !images.ShouldFinish(deadline, true, 0, 1) || options.MeasurementTimeout <= options.Timeout + TimeSpan.FromMilliseconds(deadline))
+            throw new InvalidOperationException("Image work must extend sampling within the outer timeout.");
+        var drained = new SettleWindow(minimum);
+        if (drained.ShouldFinish(minimum + 2_000, true, 0, 1) || drained.ShouldFinish(minimum + 2_016, true, 1, 0) ||
+            !drained.ShouldFinish(minimum + 2_032, true, 2, 0))
+            throw new InvalidOperationException("Stop after owner delivery and two quiet frames, not the full extension.");
+        var sample = new SiteMetrics { ImgCount = 395, ImgDeferred = 227, ImgDecoded = 167, ImgPending = 1 };
+        if (sample.ImgEffectiveCount != 168) throw new InvalidOperationException("Only deferred images leave the DOM denominator.");
+    }
+
     private static void VerifyVerdict()
     {
+        VerifyImageSampling();
         var aliCloudLikePage = new SiteMetrics
         {
             DomNodes = 100,
@@ -717,6 +744,8 @@ internal sealed class Options
     public List<string>? Sites { get; private set; }
     public TimeSpan Timeout { get; private set; } = TimeSpan.FromSeconds(12);
     public int SettleMilliseconds { get; private set; } = 3000;
+    public TimeSpan MeasurementTimeout => Timeout + TimeSpan.FromMilliseconds(SettleMilliseconds + SettleWindow.MaximumExtensionMs)
+        + TimeSpan.FromSeconds(5);
     public TimeSpan ScriptTimeout { get; private set; } = TimeSpan.FromSeconds(3);
     public TimeSpan PageScriptTimeout { get; private set; } = TimeSpan.FromSeconds(60);
     public int MaximumExecutionSteps { get; private set; } = 30_000_000;
@@ -1006,6 +1035,8 @@ internal sealed class SiteMetrics
     public int ImgCount { get; set; }
     public int ImgMissingSource { get; set; }
     public int ImgDeferred { get; set; }
+    public int ImgEffectiveCount => ImgCount - ImgDeferred;
+    public int ImgPending { get; set; }
     public double? FirstDeferredImageBoxTop { get; set; }
     public int ImgDecoded { get; set; }
     public int SvgInline { get; set; }

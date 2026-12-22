@@ -9,12 +9,12 @@ namespace ShoneHtml;
 internal sealed class HtmlImage
 {
     internal long Revision;
-    internal bool Pending;
+    internal bool Pending => Request?.IsPending == true;
     internal string? DeferredAddress;
     internal bool Deferred;
     internal byte[]? Bytes;
     private HtmlRendererPixels? _still;
-    internal CancellationTokenSource? Request;
+    internal HtmlPage.PendingImageRequest? Request;
     internal string? RequestAddress;
     internal HtmlPage.ImagePlayback? Playback { get; private set; }
     internal IElement? Element { get; set; }
@@ -154,7 +154,6 @@ internal sealed partial class HtmlScriptHost
         var revision = Interlocked.Increment(ref state.Revision);
         state.Reset();
         var value = element.GetAttribute("src");
-        state.Pending = !string.IsNullOrWhiteSpace(value);
         _deferredImages.Remove(element);
         _loadingLazyImages.Remove(element);
         if (value is null || element.Owner != _page.Document) return;
@@ -172,7 +171,6 @@ internal sealed partial class HtmlScriptHost
 
     private void DeferImage(IHtmlImageElement element, HtmlImage state, string address)
     {
-        state.Pending = false;
         state.DeferredAddress = address;
         state.Deferred = true;
         if (element.IsConnected()) _deferredImages.Add(element);
@@ -235,7 +233,6 @@ internal sealed partial class HtmlScriptHost
         Interlocked.Increment(ref state.Revision);
         var address = state.RequestAddress;
         state.Reset();
-        state.Pending = false;
         // Retain the source only on the weakly held element state so reinsertion can retry.
         if (address is not null && element.Owner == _page.Document) DeferImage(element, state, address);
         return true;
@@ -264,10 +261,26 @@ internal sealed partial class HtmlScriptHost
         return left <= right && top <= bottom;
     }
 
+    // Keep cleanup outside Run: the script budget guard can skip the callback entirely.
+    private void PostImageTask(string source, Action action, Action completed)
+    {
+        var posted = false;
+        try
+        {
+            posted = PostLoadingTask(source, () =>
+            {
+                try { Run(source, action); }
+                finally { completed(); }
+            });
+        }
+        finally { if (!posted) completed(); }
+    }
+
     private void PostImageRequest(IHtmlImageElement element, HtmlImage state, long revision, string? address, bool fromViewport = false)
     {
-        state.Pending = true;
-        PostTask("image request", () =>
+        var pending = state.Request = new HtmlPage.PendingImageRequest(_page);
+        var downloading = false;
+        PostImageTask("image request", () =>
         {
             // A source assigned again during the same script turn supersedes this request before it starts.
             if (state.Revision != revision) return;
@@ -295,19 +308,24 @@ internal sealed partial class HtmlScriptHost
                 FinishImage(element, state, revision, address, null);
             }
             else
-                _ = DownloadImageAsync(element, state, revision, address, BrowserOptions?.MaximumResponseBytes ?? DefaultImageResponseLimit);
-        });
+            {
+                _ = DownloadImageAsync(element, state, revision, address, pending);
+                downloading = true;
+            }
+        }, () => { if (!downloading) pending.Dispose(); });
     }
 
-    private async Task DownloadImageAsync(IHtmlImageElement element, HtmlImage state, long revision, string address, int limit)
+    private async Task DownloadImageAsync(IHtmlImageElement element, HtmlImage state, long revision, string address,
+        HtmlPage.PendingImageRequest pending)
     {
-        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_page.Lifetime);
-        state.Request = cancellation;
+        using var requestLifetime = pending;
         state.RequestAddress = address;
-        var lifetime = cancellation.Token;
+        var lifetime = requestLifetime.Token;
+        var limit = BrowserOptions?.MaximumResponseBytes ?? DefaultImageResponseLimit;
+        var referrer = _page.ReferrerFor(element);
         try
         {
-            await _page.ResourceTransfers.WaitAsync(lifetime).ConfigureAwait(false);
+            await _page.ImageTransfers.WaitAsync(lifetime).ConfigureAwait(false);
             try
             {
                 if (Volatile.Read(ref state.Revision) != revision) return;
@@ -317,7 +335,7 @@ internal sealed partial class HtmlScriptHost
                 Exception? failure = null;
                 try
                 {
-                    resource = await _page.LoadImageResourceAsync(request, limit, lifetime).ConfigureAwait(false);
+                    resource = await _page.LoadImageResourceAsync(request, limit, lifetime, referrer).ConfigureAwait(false);
                 }
                 catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException ||
                     error is OperationCanceledException && !lifetime.IsCancellationRequested)
@@ -335,34 +353,34 @@ internal sealed partial class HtmlScriptHost
                 lifetime.ThrowIfCancellationRequested();
                 // Keep the slot until the owner consumes the response so queued buffers stay bounded too.
                 var consumed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                if (PostTask("image response", () =>
+                PostImageTask("image response", () =>
                 {
-                    try
+                    if (state.Revision != revision) return;
+                    if (resource is null)
                     {
-                        if (state.Revision != revision) return;
-                        if (resource is null)
-                        {
-                            var uri = request.StartsWith("data:", StringComparison.OrdinalIgnoreCase) ? null : new Uri(request);
-                            var detail = _page.DescribeAssetLoadFailure(uri, "image", request, failure);
-                            _page.RecordResourceFailure(detail.Address, detail.Kind, detail.Category, detail.Message);
-                        }
-                        else if (!resource.IsSuccess)
-                            _page.RecordResourceFailure(resource.Address, "image", HtmlResourceFailureCategory.HttpStatus,
-                                $"HTTP {(int)resource.Status} {resource.Status}.");
-                        else if (byteLimit)
-                            _page.RecordResourceFailure(resource.Address, "image", HtmlResourceFailureCategory.Budget,
-                                "Page resource byte limit was exceeded.");
-                        else if (image is null)
-                            _page.RecordResourceFailure(resource.Address, "image",
-                                decoded.ExceededPixelBudget ? HtmlResourceFailureCategory.Budget : HtmlResourceFailureCategory.Decode,
-                                decoded.ExceededPixelBudget ? "Page image pixel limit was exceeded." : "Image data could not be decoded.");
-                        FinishImage(element, state, revision, address, resource, image);
+                        var uri = request.StartsWith("data:", StringComparison.OrdinalIgnoreCase) ? null : new Uri(request);
+                        var detail = _page.DescribeAssetLoadFailure(uri, "image", request, failure);
+                        _page.RecordResourceFailure(detail.Address, detail.Kind, detail.Category, detail.Message);
                     }
-                    finally { consumed.TrySetResult(); }
-                }))
-                    await consumed.Task.WaitAsync(lifetime).ConfigureAwait(false);
+                    else if (!resource.IsSuccess)
+                        _page.RecordResourceFailure(resource.Address, "image", HtmlResourceFailureCategory.HttpStatus,
+                            $"HTTP {(int)resource.Status} {resource.Status}.");
+                    else if (byteLimit)
+                        _page.RecordResourceFailure(resource.Address, "image", HtmlResourceFailureCategory.Budget,
+                            "Page resource byte limit was exceeded.");
+                    else if (image is null)
+                        _page.RecordResourceFailure(resource.Address, "image",
+                            decoded.ExceededPixelBudget ? HtmlResourceFailureCategory.Budget : HtmlResourceFailureCategory.Decode,
+                            decoded.ExceededPixelBudget ? "Page image pixel limit was exceeded." : "Image data could not be decoded.");
+                    FinishImage(element, state, revision, address, resource, image);
+                }, () =>
+                {
+                    pending.Dispose();
+                    consumed.TrySetResult();
+                });
+                await consumed.Task.WaitAsync(lifetime).ConfigureAwait(false);
             }
-            finally { _page.ResourceTransfers.Release(); }
+            finally { _page.ImageTransfers.Release(); }
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
     }
@@ -374,7 +392,6 @@ internal sealed partial class HtmlScriptHost
         _loadingLazyImages.Remove(element);
         state.Request = null;
         state.RequestAddress = null;
-        state.Pending = false;
         if (image is not null && resource is not null && address is not null)
         {
             state.Load(resource.Bytes, image.Pixels, address, _page.StartImagePlayback(image));

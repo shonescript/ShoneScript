@@ -41,6 +41,8 @@ internal static class HtmlImageDecoder
         try
         {
             var format = ImageCodecs.DetectFormat(bytes);
+            if (format == ImageFormat.Avif)
+                return HtmlAvifDecoder.Open(bytes, pixelCount, token, out exceededBudget);
             if (format == ImageFormat.Unknown)
                 return string.Equals(contentType?.Split(';', 2)[0].Trim(), "image/svg+xml", StringComparison.OrdinalIgnoreCase)
                     && DecodeSvg(bytes, token, maximumPixels) is { } svg ? new(svg) : null;

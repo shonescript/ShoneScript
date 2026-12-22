@@ -24,6 +24,8 @@
     <PackageReference Include="AwAUI.Text" Version="0.2.25" />
     <PackageReference Include="AwAUI.Svg" Version="0.2.25" />
     <PackageReference Include="Sdcb.SimdCodecs" Version="2.1.0" />
+    <!-- SimdCodecs detects AVIF but does not decode it. -->
+    <PackageReference Include="Meziantou.Framework.Imaging" Version="1.2.30" />
     <PackageReference Include="WebAssembly" Version="2.1.0" />
     <InternalsVisibleTo Include="ShoneHtml.Tests" />
     <InternalsVisibleTo Include="ShoneHtml.Worker" />

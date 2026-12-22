@@ -139,8 +139,8 @@ internal sealed partial class HtmlScriptHost
         ReflectBoolean(script, "defer", "defer");
         ReflectBoolean(script, "noModule", "nomodule");
         ReflectString(anchor, "download", "download");
-        ReflectEnum(anchor, "referrerPolicy", "referrerpolicy", ["no-referrer", "no-referrer-when-downgrade", "origin", "origin-when-cross-origin",
-            "same-origin", "strict-origin", "strict-origin-when-cross-origin", "unsafe-url"]);
+        foreach (var target in new[] { anchor, script, _imagePrototype, _htmlPrototypes["link"] })
+            ReflectEnum(target, "referrerPolicy", "referrerpolicy", HtmlReferrer.Policies);
         ReflectString(anchor, "ping", "ping");
         var frame = _htmlPrototypes["iframe"];
         ReflectEnum(frame, "loading", "loading", ["eager", "lazy"]);
