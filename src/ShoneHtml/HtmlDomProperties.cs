@@ -265,6 +265,9 @@ internal sealed partial class HtmlScriptHost
         BindFormProperties();
         BindImage();
         BindScrollProperties(_elementPrototype, e => ScrollElementMetrics(Element(e)), (e, x, y) => SetElementScroll(Element(e), x, y));
+        Method(_elementPrototype, "scrollTo", 0, (e, args) => Scroll(args, relative: false, Element(e)));
+        _elementPrototype.DefineOwnProperty("scroll", _elementPrototype.GetOwnProperty("scrollTo")!);
+        Method(_elementPrototype, "scrollBy", 0, (e, args) => Scroll(args, relative: true, Element(e)));
     }
 
     private HtmlDomRect ElementRect(IElement element) => element.Owner == _page.Document ? _page.GetBoundingClientRect(element) : default;

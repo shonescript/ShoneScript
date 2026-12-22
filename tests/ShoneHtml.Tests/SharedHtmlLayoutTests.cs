@@ -80,6 +80,69 @@ public sealed class SharedHtmlLayoutTests
     }
 
     [Fact]
+    public void EmptyClearfixBoxesDoNotRegisterScrollRegionsForTheirOwner()
+    {
+        using var page = HtmlPage.Parse("""
+            <style>
+              .clearfix::before,.clearfix::after { content:''; display:block; clear:both; overflow:hidden }
+              #port { overflow:hidden; height:20px }
+            </style>
+            <div id="port" class="clearfix"><div class="clearfix" style="height:60px"></div></div>
+            """);
+        var result = new Layout.HtmlLayout().Get(page.Document, page.Version, 100, Measure);
+        var region = Assert.Single(result.ScrollRegions);
+        Assert.Same(region, result.RegionsByElement[page.Document.GetElementById("port")!]);
+        Assert.Equal(40, region.MaxY);
+    }
+
+    [Fact]
+    public void GeneratedTextKeepsItsClipWithoutSharingTheOwnerScrollOffset()
+    {
+        using var page = HtmlPage.Parse("""
+            <style>
+              body { margin:0 }
+              #port { overflow:hidden; height:20px }
+              #port::after { content:'clipped'; display:block; height:8px; overflow:hidden; line-height:24px }
+            </style>
+            <div id="port"><div style="height:20px"></div></div>
+            """);
+        var result = new Layout.HtmlLayout().Get(page.Document, page.Version, 100, Measure);
+        var owner = Assert.Single(result.RegionsByElement).Value;
+        Assert.Equal(20, owner.Port.Height);
+        Assert.Equal(8, owner.MaxY);
+        var text = Assert.Single(result.Items, item => item.Text == "clipped");
+        var calls = 0;
+        var frame = new Layout.HtmlScrollFrame(result, new LayoutRect(0, 0, 100, 50), default,
+            _ => { calls++; return new LayoutPoint(0, 8); });
+        Assert.Equal(1, calls);
+        var (bounds, clip) = frame.Place(text);
+        Assert.Equal(8, clip.Height);
+        Assert.Equal(text.Bounds.Top - 8, bounds.Top);
+    }
+
+    [Fact]
+    public void HiddenOverflowImageRetainsItsBoxAcrossVisibilityChangesWithoutBeingHit()
+    {
+        using var page = HtmlPage.Parse("""
+            <style>body{margin:0} img{display:block;overflow:hidden;width:40px;height:20px}</style>
+            <img id="img" style="visibility:hidden"><div id="after" style="height:5px"></div>
+            """);
+        var layout = new Layout.HtmlLayout();
+        var image = page.Document.GetElementById("img")!;
+        var version = page.Version;
+        foreach (var visible in new[] { false, true, false })
+        {
+            image.SetAttribute("style", visible ? "visibility:visible" : "visibility:hidden");
+            var result = layout.Get(page.Document, ++version, 100, Measure);
+            Assert.Same(image, Assert.Single(result.ScrollRegions).Element);
+            Assert.Equal(new LayoutRect(0, 0, 40, 20), result.RegionsByElement[image].Port);
+            Assert.Equal(20, Box(result, "after").Top);
+            Assert.Equal(visible, result.HitTest(2, 2) == image);
+            Assert.Equal(visible, result.Items.Any(item => item.Element == image));
+        }
+    }
+
+    [Fact]
     public void SharedLayoutUsesNestedScrollFrameForPaintAndHitTest()
     {
         using var page = HtmlPage.Parse("<style>body{margin:0}</style><div id='scroll' style='width:60px;height:30px;overflow:auto'><button id='target' style='margin-top:40px'>Go</button></div>");

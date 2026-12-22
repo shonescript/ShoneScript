@@ -308,7 +308,9 @@ internal sealed partial class HtmlScriptHost
                 if (!PostLoadingTask(source, () =>
                 {
                     if (!CheckWrittenScriptBytes(byteCount)) return;
-                    if (script.Async && text.Length >= 64 * 1024 && _engine is HtmlJauntScriptHost jaunt &&
+                    // Evaluate dynamically inserted chunks in their download turn, as on a cache hit.
+                    // A second queue turn per chunk lets render retries rebuild detached trees between dependencies.
+                    if (script.Async && !script.Written && text.Length >= 64 * 1024 && _engine is HtmlJauntScriptHost jaunt &&
                         _page.Browser is { } owner && HtmlResources.IsHttpAddress(scriptAddress) && CanContinueScriptLoading)
                     {
                         if (owner.ClassicScripts.Find(source, text) is { } cached) Evaluate(cached, null, default);

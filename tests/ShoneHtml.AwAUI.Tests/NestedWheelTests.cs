@@ -34,6 +34,32 @@ public sealed class NestedWheelTests
     }
 
     [Fact]
+    public void ElementScrollMethodsShareNestedOffsetsAndPreserveOmittedAxes()
+    {
+        using var view = new View("""
+            <div id=port style='width:100px;height:60px;overflow:hidden'>
+                <div id=content style='width:200px;height:160px'></div>
+            </div>
+            <script>
+                const port = document.getElementById('port');
+                port.onclick = function () {
+                    port.scroll(10, 20);
+                    port.scrollTo({left: 40});
+                    port.scrollBy({top: 5});
+                    port.scrollBy(-10, 0);
+                    document.title = [port.scrollLeft, port.scrollTop, scrollX, scrollY].join(',');
+                };
+            </script>
+            """);
+        var page = view.Browser.Page;
+        page.ClickElement(page.Document.GetElementById("port")!);
+        view.Render();
+        Assert.Equal("30,25,0,0", page.Title);
+        Assert.Equal(-30, view.Box("content").X);
+        Assert.Equal(-25, view.Box("content").Y);
+    }
+
+    [Fact]
     public void WheelUsesScrolledViewportCoordinatesAndChainsOnlyAtTheBoundary()
     {
         using var view = new View("""

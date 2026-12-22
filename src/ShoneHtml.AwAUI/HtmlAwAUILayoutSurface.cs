@@ -336,7 +336,8 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
                 return;
             }
             PaintBox(context.DrawingContext, item, rect);
-            if (item.Text is null && _result is { } result && result.RegionsByElement.TryGetValue(item.Element, out var region) && (region.BarX || region.BarY))
+            if (item.Text is null && item.Pseudo is null && _result is { } result &&
+                result.RegionsByElement.TryGetValue(item.Element, out var region) && (region.BarX || region.BarY))
                 PaintScrollBars(context.DrawingContext, region, rect.Inflate(-(float)item.BorderWidth));
 
             if (item.Element.LocalName == "iframe" && item.ImageBounds is not null)

@@ -697,6 +697,55 @@ public sealed class HtmlWebApiTests
     }
 
     [Fact]
+    public async Task ScriptRequestEscapesOnlyNonAsciiCookieTextWithoutChangingDocumentCookie()
+    {
+        var errors = new ConcurrentQueue<HtmlScriptError>();
+        var scripts = new ConcurrentQueue<Request>();
+        await using var server = new BrowserHttpFixture(request =>
+        {
+            if (request.Target == "/page.js")
+            {
+                scripts.Enqueue(request);
+                return Js("document.title = document.cookie;");
+            }
+            return Response.Text("""
+                <script>document.cookie = 'city=cn-上海%2f🌐+==; Path=/';</script>
+                <script src="/page.js"></script>
+                """) with { Headers = "Set-Cookie: session=a+b%2F==; Path=/; HttpOnly\r\n" };
+        });
+        using var browser = Trusted(errors);
+        await browser.NavigateAsync(server.Root).WaitAsync(TimeSpan.FromSeconds(8));
+
+        Assert.Empty(errors);
+        var cookies = Assert.Single(scripts).Headers["Cookie"].Split("; ");
+        Assert.Contains("city=cn-%E4%B8%8A%E6%B5%B7%2f%F0%9F%8C%90+==", cookies);
+        Assert.Contains("session=a+b%2F==", cookies);
+        Assert.Equal("city=cn-上海%2f🌐+==", browser.Page!.Title);
+    }
+
+    [Fact]
+    public async Task RedirectRecomputesEscapedCookiesForEachPathAndHonorsOmission()
+    {
+        var requests = new ConcurrentQueue<Request>();
+        await using var server = new BrowserHttpFixture(request =>
+        {
+            requests.Enqueue(request);
+            return request.Target == "/start" ? Response.Redirect("/next") : Response.Text("ok");
+        });
+        using var resources = new HtmlResources(new());
+        resources.SetCookie(server.Address("/start"), "first=ascii%2f+==; Path=/start");
+        resources.SetCookie(server.Address("/next"), "second=café; Path=/next");
+
+        await resources.LoadAsync(server.Address("/start"), CancellationToken.None);
+        await resources.LoadAsync(server.Address("/next"), CancellationToken.None, includeCookies: false);
+
+        Assert.Collection(requests,
+            first => Assert.Equal("first=ascii%2f+==", first.Headers["Cookie"]),
+            second => Assert.Equal("second=caf%C3%A9", second.Headers["Cookie"]),
+            omitted => Assert.False(omitted.Headers.ContainsKey("Cookie")));
+    }
+
+    [Fact]
     public async Task DefaultUserAgentIsConsistentAcrossNavigationSubresourcesAndScriptEnvironment()
     {
         var agents = new ConcurrentDictionary<string, string?>();

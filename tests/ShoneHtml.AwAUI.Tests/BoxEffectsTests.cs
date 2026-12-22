@@ -48,6 +48,20 @@ public sealed class BoxEffectsTests
     }
 
     [Fact]
+    public void GeneratedBoxDoesNotPaintItsOwnersScrollBar()
+    {
+        using var view = new View("""
+            <style>
+              #port { width:100px; height:70px; overflow-y:scroll }
+              #port::before { content:''; display:block; width:60px; height:60px; background:yellow; overflow:hidden }
+            </style>
+            <div id=port></div>
+            """);
+        Assert.Equal("8B8B8BFF", view.Pixel(92, 7));
+        Assert.Equal("FFFF00FF", view.Pixel(52, 7));
+    }
+
+    [Fact]
     public void HiddenScrollBoxDoesNotPaintItsScrollbarButVisibleChildrenStillPaint()
     {
         using var view = new View("""

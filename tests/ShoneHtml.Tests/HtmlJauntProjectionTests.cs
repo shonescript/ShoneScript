@@ -33,6 +33,40 @@ public sealed class HtmlJauntProjectionTests
     }
 
     [Fact]
+    public async Task DynamicallyInsertedLargeChunkExecutesInItsDownloadTurnEvenOnCacheMiss()
+    {
+        var turns = new ConcurrentQueue<HtmlOwnerTaskTiming>();
+        var padding = new string(' ', 65536);
+        await using var server = new BrowserHttpFixture(request => request.Target == "/chunk.js"
+            ? BrowserHttpFixture.Response.Text(padding + "document.title += document.currentScript.id;", "text/javascript")
+            : BrowserHttpFixture.Response.Text("""
+                <script>
+                    const chunk = document.createElement('script');
+                    chunk.id = 'chunk';
+                    chunk.src = '/chunk.js';
+                    chunk.onload = () => document.title += ':loaded';
+                    document.head.appendChild(chunk);
+                    window.addEventListener('load', () => document.title += ':done');
+                </script>
+                """));
+        using var browser = new HtmlBrowser(new()
+        {
+            ScriptMode = HtmlBrowserScriptMode.TrustedInProcess,
+            ScriptOptions = new() { ScriptEngine = JsEngineEnum.Jaunt, OnOwnerTaskCompleted = turns.Enqueue }
+        });
+        for (var visit = 0; visit < 2; visit++)
+        {
+            turns.Clear();
+            await browser.NavigateAsync(server.Root).WaitAsync(TimeSpan.FromSeconds(8));
+            browser.Context.Send(_ =>
+            {
+                Assert.Equal("chunk:loaded:done", browser.Page!.Title);
+                Assert.Single(turns, t => t.Source.EndsWith("/chunk.js)", StringComparison.Ordinal));
+            }, null);
+        }
+    }
+
+    [Fact]
     public async Task LargeAsyncClassicsReportCompileErrorsAndCompleteLoadOnTheOwner()
     {
         var errors = new ConcurrentQueue<HtmlScriptError>();

@@ -174,12 +174,12 @@ public sealed class ShoneBrowser : Component
         var nativeMode = _useSystemKernel.Value;
         var toolbarChildren = new NodeList
         {
-            new UiButton("后退") { OnClick = _ => NavigateHistory(-1) },
-            new UiButton("前进") { OnClick = _ => NavigateHistory(1) },
-            new UiButton("刷新") { OnClick = _ => Reload() },
+            new UiButton("←") { OnClick = _ => NavigateHistory(-1) },
+            new UiButton("→") { OnClick = _ => NavigateHistory(1) },
+            new UiButton("◎") { OnClick = _ => Reload() },
             new AddressBar { Address = _address, Navigate = Navigate },
-            new UiButton("前往") { OnClick = _ => Navigate() },
-            new UiButton(nativeMode ? "ShoneHtml >" : "WebView >") { OnClick = _ => SwitchWebEngine() }
+            new UiButton("»") { OnClick = _ => Navigate() },
+            new UiButton(nativeMode ? "轻量" : "系统") { OnClick = _ => SwitchWebEngine() }
         };
         if (!nativeMode)
         {

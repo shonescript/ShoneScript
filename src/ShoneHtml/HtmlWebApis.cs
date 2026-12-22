@@ -149,9 +149,9 @@ internal sealed partial class HtmlScriptHost
         Accessor(_window, "scrollY", _ => JsValue.From(_page.GetLayoutMetrics().ScrollY));
         Accessor(_window, "pageXOffset", _ => JsValue.From(_page.GetLayoutMetrics().ScrollX));
         Accessor(_window, "pageYOffset", _ => JsValue.From(_page.GetLayoutMetrics().ScrollY));
-        Method(_window, "scrollTo", 0, (_, args) => ScrollWindow(args, relative: false));
+        Method(_window, "scrollTo", 0, (_, args) => Scroll(args, relative: false));
         _window.DefineOwnProperty("scroll", _window.GetOwnProperty("scrollTo")!);
-        Method(_window, "scrollBy", 0, (_, args) => ScrollWindow(args, relative: true));
+        Method(_window, "scrollBy", 0, (_, args) => Scroll(args, relative: true));
         Accessor(_window, "devicePixelRatio", _ =>
         {
             var scale = Metrics().DevicePixelRatio;
@@ -179,9 +179,9 @@ internal sealed partial class HtmlScriptHost
         });
     }
 
-    private JsValue ScrollWindow(JsValue[] args, bool relative)
+    private JsValue Scroll(JsValue[] args, bool relative, IElement? element = null)
     {
-        var current = _page.GetLayoutMetrics();
+        var current = element is null ? _page.GetLayoutMetrics() : ScrollElementMetrics(element);
         var options = Arg(args, 0).Data as JsObject;
         double Coordinate(string name, int index, double offset)
         {
@@ -191,7 +191,10 @@ internal sealed partial class HtmlScriptHost
             if (!double.IsFinite(number)) return offset;
             return relative ? offset + number : number;
         }
-        SetPageScroll(Coordinate("left", 0, current.ScrollX), Coordinate("top", 1, current.ScrollY));
+        var x = Coordinate("left", 0, current.ScrollX);
+        var y = Coordinate("top", 1, current.ScrollY);
+        if (element is null) SetPageScroll(x, y);
+        else SetElementScroll(element, x, y);
         return JsValue.Undefined;
     }
 

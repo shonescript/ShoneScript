@@ -97,6 +97,7 @@ public sealed class HtmlScrollRegion(int index, IElement element, Rect port, Htm
     public HtmlOverflow Y { get; } = y;
     public HtmlScrollRegion? Parent { get; } = parent;
     public bool Fixed { get; } = fixedPosition;
+    internal bool IsGenerated { get; init; }
     internal HtmlSticky? Sticky { get; init; }
     internal bool MovesWithSticky { get; init; }
     internal bool MovesWithMotion { get; init; }
@@ -113,10 +114,10 @@ public sealed class HtmlScrollRegion(int index, IElement element, Rect port, Htm
     }
 
     public Point Clamp(Point offset) => new(Math.Clamp(offset.X, 0, MaxX), Math.Clamp(offset.Y, 0, MaxY));
-    public bool UserX => X is HtmlOverflow.Auto or HtmlOverflow.Scroll;
-    public bool UserY => Y is HtmlOverflow.Auto or HtmlOverflow.Scroll;
-    public bool BarX => X == HtmlOverflow.Scroll || UserX && MaxX > 0;
-    public bool BarY => Y == HtmlOverflow.Scroll || UserY && MaxY > 0;
+    public bool UserX => !IsGenerated && X is HtmlOverflow.Auto or HtmlOverflow.Scroll;
+    public bool UserY => !IsGenerated && Y is HtmlOverflow.Auto or HtmlOverflow.Scroll;
+    public bool BarX => UserX && (X == HtmlOverflow.Scroll || MaxX > 0);
+    public bool BarY => UserY && (Y == HtmlOverflow.Scroll || MaxY > 0);
 }
 
 // A projection of the layout for one set of offsets. Painting, hit testing and native controls
@@ -142,7 +143,7 @@ public sealed partial class HtmlScrollFrame
         _regions = new RegionFrame[layout.ScrollRegions.Count];
         _scrollOffsets = new Point[layout.ScrollRegions.Count];
         if (elementOffset is not null)
-            foreach (var region in layout.ScrollRegions) _scrollOffsets[region.Index] = region.Clamp(elementOffset(region.Element));
+            foreach (var region in layout.RegionsByElement.Values) _scrollOffsets[region.Index] = region.Clamp(elementOffset(region.Element));
         _animationTime = layout.TimelineTime;
         UpdateRegions();
     }
@@ -239,7 +240,11 @@ public sealed class HtmlLayoutResult
         HasPaintGroups = Array.Exists(items, static item => item.EffectGroup is not null);
         HasMovingScrollRegions = Array.Exists(scrollRegions, static region => region.Motion is not null);
         ScrollRegions = scrollRegions;
-        RegionsByElement = scrollRegions.ToDictionary(region => region.Element, region => region, (IEqualityComparer<IElement>)ReferenceEqualityComparer.Instance);
+        // Generated boxes can clip their own text, but only the principal box owns DOM scroll state.
+        var byElement = new Dictionary<IElement, HtmlScrollRegion>(scrollRegions.Length, ReferenceEqualityComparer.Instance);
+        foreach (var region in scrollRegions)
+            if (!region.IsGenerated && region.Element is { } element) byElement.TryAdd(element, region);
+        RegionsByElement = byElement;
         _flowCount = Array.FindIndex(items, static item => item.Fixed);
         if (_flowCount < 0) _flowCount = items.Length;
         var batches = (_flowCount + BatchSize - 1) / BatchSize;
@@ -673,7 +678,7 @@ public sealed partial class HtmlLayout
                 var layout = bounds.Offset(current.X, current.Y);
                 var moved = HtmlDrawItem.Project(layout, current.Transform);
                 var ownScrollBox = current.Next == 1 && current.Region is not null;
-                if (bounds.Width > 0 && bounds.Height > 0)
+                if (!entry.SuppressPaint && bounds.Width > 0 && bounds.Height > 0)
                 {
                     var image = entry.Item.ImageBounds?.Offset(current.X, current.Y);
                     var control = entry.Item.ControlBounds?.Offset(current.X, current.Y);
@@ -724,6 +729,7 @@ public sealed partial class HtmlLayout
                         Math.Max(0, box.Width - 2 * border), Math.Max(0, box.Height - 2 * border));
                     region = new(regions.Count, item.Element, HtmlDrawItem.Project(port, transform), scroll.X, scroll.Y, parent, isFixed)
                     {
+                        IsGenerated = item.Pseudo is not null,
                         Sticky = sticky, MovesWithSticky = sticky is not null || parent?.MovesWithSticky == true,
                         Motion = motion, LayoutPort = port, MovesWithMotion = motion is not null || parent?.MovesWithMotion == true
                     };
@@ -916,7 +922,8 @@ public sealed partial class HtmlLayout
                 if (!style.Visible || substitute.Hidden)
                 {
                     Leave(frame);
-                    contentPlane.Items[item] = contentPlane.Items[item] with { Item = default };
+                    // Flatten still needs the shell's owner and bounds for overflow and transforms.
+                    contentPlane.Items[item] = contentPlane.Items[item] with { SuppressPaint = true };
                     return false;
                 }
                 var surface = new Rect(content.X, content.Top, content.Width, explicitHeight ?? 0);
@@ -1022,7 +1029,8 @@ public sealed partial class HtmlLayout
             if (frame.Isolated && CssTransform.Compose(style.Translate, style.Rotate, style.Scale, style.Transform) is not null)
                 content.Plane.Transform = CssTransform.Resolve(style.Transform, style.Translate, style.Rotate, style.Scale,
                     style.TransformOrigin, width, outerHeight, font, _rootFont);
-            if (HasOverflowBox(frame.Element, style))
+            // Empty generated boxes (e.g. clearfix) establish a formatting context but have nothing to clip.
+            if (HasOverflowBox(frame.Element, style) && (style.Pseudo is null || style.GeneratedContent is { Length: > 0 }))
             {
                 // An overflow plane owns the shell and all flow descendants, but not viewport-fixed descendants.
                 content.Plane.Scroll = new(style.OverflowX, style.OverflowY,
@@ -1982,7 +1990,7 @@ public sealed partial class HtmlLayout
         }
 
         private readonly record struct PaintEntry(HtmlDrawItem Item, Plane? Nested = null, int ZIndex = 0,
-            InlinePaint? Inline = null, bool OwnInline = false, bool InlineBox = false);
+            InlinePaint? Inline = null, bool OwnInline = false, bool InlineBox = false, bool SuppressPaint = false);
         private sealed record InlinePaint(IElement Element, HtmlStyle Style, InlinePaint? Parent);
         private readonly record struct ScrollPlane(HtmlOverflow X, HtmlOverflow Y, double IntrinsicRight, double IntrinsicBottom);
         private record struct PaintFrame(IReadOnlyList<PaintEntry> Items, double X, double Y, HtmlScrollRegion? Parent,

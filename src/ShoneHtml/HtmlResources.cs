@@ -40,7 +40,17 @@ internal sealed partial class HtmlResources : IDisposable
         ? address : new UriBuilder(address) { Fragment = "" }.Uri;
 
     internal CookieContainer Cookies => _cookies;
-    internal string GetCookieHeader(Uri address) => _cookies.GetCookieHeader(address);
+    private static string GetCookieHeader(CookieContainer cookieJar, Uri address)
+    {
+        var cookies = cookieJar.GetCookieHeader(address);
+        // Escape only non-ASCII runs on the wire, preserving delimiters, %HH escapes and document.cookie.
+        return Ascii.IsValid(cookies) ? cookies :
+            NonAsciiCookieText().Replace(cookies, static match => Uri.EscapeDataString(match.ValueSpan));
+    }
+
+    [GeneratedRegex(@"[^\x00-\x7F]+")]
+    private static partial Regex NonAsciiCookieText();
+
     internal string GetScriptCookieHeader(Uri address) => string.Join("; ", _cookies.GetCookies(address)
         .Cast<Cookie>().Where(cookie => !cookie.HttpOnly).Select(cookie => $"{cookie.Name}={cookie.Value}"));
     internal void SetCookie(Uri address, string field)
@@ -88,7 +98,7 @@ internal sealed partial class HtmlResources : IDisposable
                 }
 
                 // Recompute for the actual path on every hop. Credentialed XHR never follows redirects.
-                if (cookieJar.GetCookieHeader(address) is { Length: > 0 } cookies)
+                if (GetCookieHeader(cookieJar, address) is { Length: > 0 } cookies)
                     request.Headers.Add("Cookie", cookies);
                 using var response = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token)
                     .ConfigureAwait(false);
