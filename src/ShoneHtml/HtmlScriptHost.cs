@@ -219,7 +219,8 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         }
     }
 
-    private void ExecuteClassic(IElement element, string source, string text, bool parserBlocking = true, Uri? scriptUrl = null)
+    private void ExecuteClassic(IElement element, string source, string text, bool parserBlocking = true, Uri? scriptUrl = null,
+        Jaunt.JsScript? compiled = null)
     {
         var previous = (_currentScript, _writeParent, _writeBefore);
         _currentScript = element;
@@ -235,7 +236,8 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             if (_engine is HtmlShoneScriptRuntime runtime)
                 runtime.Engine.EvaluateScript(text, scriptUrl ?? _page.BaseAddress, runtime.ExecutionToken);
             else if (_engine is HtmlJauntScriptHost jaunt)
-                jaunt.ExecuteWithReferrer(source, text, scriptUrl ?? _page.BaseAddress);
+                jaunt.ExecuteWithReferrer(source, text, scriptUrl ?? _page.BaseAddress,
+                    HtmlResources.IsHttpAddress(scriptUrl) ? _page.Browser?.ClassicScripts : null, compiled);
             else _engine.Execute(source, text);
         }
         finally { (_currentScript, _writeParent, _writeBefore) = previous; }
@@ -354,6 +356,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         _asyncModuleFallback?.Dispose();
         _languages = null;
         _tasks.Dispose();
+        _classicCompiles.Clear();
         DisposeMutationObservers();
         _geometryObservers.Clear();
         _deferredImages.Clear();
@@ -526,7 +529,8 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         finally { _checkpointActive = false; }
     }
 
-    private Exception? Run(string source, Action action, bool guard = true, HtmlScriptErrorKind kind = HtmlScriptErrorKind.Other)
+    private Exception? Run(string source, Action action, bool guard = true, HtmlScriptErrorKind kind = HtmlScriptErrorKind.Other,
+        TimeSpan compileTime = default)
     {
         ThrowIfRendererFailed();
         var nested = _activeScript.CanBeCanceled;
@@ -535,7 +539,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             if (_page.Lifetime.IsCancellationRequested) return null;
             if (guard && _budget.Failure is { } failure) return failure;
             if (!guard || Renderer is not null || nested) action();
-            else RunWithDeadline(action);
+            else RunWithDeadline(action, compileTime);
         }
         catch (OperationCanceledException) when (_page.Lifetime.IsCancellationRequested)
         {
@@ -583,13 +587,17 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         completion.TrySetException(new InvalidOperationException(message, cause));
     }
 
-    private void RunWithDeadline(Action action)
+    private void RunWithDeadline(Action action, TimeSpan compileTime)
     {
         var loading = _readyState != "complete";
         var pageLimit = loading && _budget.Remaining <= _options.ScriptTimeout;
-        var limit = pageLimit ? _budget.Remaining : _options.ScriptTimeout;
-        if (limit <= TimeSpan.Zero)
+        // A background parse consumes the same script and page budgets as an
+        // inline parse. Do not charge time waiting for the dispatcher or a slot.
+        if (loading) _budget.Remaining -= compileTime;
+        if (loading && _budget.Remaining <= TimeSpan.Zero)
             throw (_budget.Failure = new TimeoutException("Page script time budget exceeded."));
+        var limit = pageLimit ? _budget.Remaining : _options.ScriptTimeout - compileTime;
+        if (limit <= TimeSpan.Zero) throw new TimeoutException("Script execution time budget exceeded.");
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_page.Lifetime);
         _activeScript = deadline.Token;
         var start = System.Diagnostics.Stopwatch.GetTimestamp();

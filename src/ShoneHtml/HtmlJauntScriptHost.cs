@@ -37,7 +37,23 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
             const register = cleanup.register.bind(cleanup);
             const deref = WeakRef.prototype.deref, keys = Object.keys, apply = Reflect.apply;
             const Uint8 = Uint8Array, Buffer = ArrayBuffer, isView = Buffer.isView;
+            // DOMRect is a fixed snapshot. Project all coordinates in one trip rather
+            // than exporting nine host functions and crossing back for each read.
+            function rect(x, y, width, height) {
+                const obj = {};
+                api.accessor(obj, 'x', () => x, undefined, false, false);
+                api.accessor(obj, 'y', () => y, undefined, false, false);
+                api.accessor(obj, 'top', () => y, undefined, false, false);
+                api.accessor(obj, 'right', () => x + width, undefined, false, false);
+                api.accessor(obj, 'bottom', () => y + height, undefined, false, false);
+                api.accessor(obj, 'left', () => x, undefined, false, false);
+                api.accessor(obj, 'width', () => width, undefined, false, false);
+                api.accessor(obj, 'height', () => height, undefined, false, false);
+                api.data(obj, 'toJSON', () => rect(x, y, width, height), true, false, true);
+                return obj;
+            }
             const helpers = {
+                rect,
                 byteView(value) {
                     if (value instanceof Buffer) return new Uint8(value);
                     if (isView(value)) return new Uint8(value.buffer, value.byteOffset, value.byteLength);
@@ -238,7 +254,59 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
 
     public void Execute(string documentName, string source) => ExecuteWithReferrer(documentName, source, null);
 
-    internal void ExecuteWithReferrer(string documentName, string source, Uri? referrer)
+    // Only immutable, realm-independent templates are shared, on one browser's
+    // owner thread. Always fetch and validate the response before comparing text.
+    internal sealed class ClassicScriptCache
+    {
+        private const int MaxChars = 2 * 1024 * 1024;
+        private readonly LinkedList<(string Text, Jaunt.JsScript Script)> _recent = new();
+        private int _chars;
+
+        internal Jaunt.JsScript? Find(string name, string text)
+        {
+            for (var node = _recent.First; node is not null; node = node.Next)
+            {
+                if (node.Value.Script.SourceName != name || node.Value.Text != text) continue;
+                _recent.Remove(node);
+                _recent.AddFirst(node);
+                return node.Value.Script;
+            }
+            return null;
+        }
+
+        internal void Add(string text, Jaunt.JsScript script)
+        {
+            var size = text.Length + script.SourceName.Length;
+            if (size > MaxChars || text.Length < 4096) return;
+            while (_recent.Count >= 32 || _chars + size > MaxChars)
+            {
+                var last = _recent.Last!.Value;
+                _chars -= last.Text.Length + last.Script.SourceName.Length;
+                _recent.RemoveLast();
+            }
+            _recent.AddFirst((text, script));
+            _chars += size;
+        }
+
+        internal void Clear()
+        {
+            _recent.Clear();
+            _chars = 0;
+        }
+    }
+
+    // The compiler is stateless and thread-safe; this method reads only immutable
+    // options. The engine and all host bindings remain on the document thread.
+    internal Jaunt.JsScript CompileClassic(string name, string text, TimeSpan? timeout, CancellationToken token) =>
+        Jaunt.JsCompiler.CompileScript(text, new()
+        {
+            SourceName = name,
+            Timeout = timeout,
+            MaxSourceLength = _compileOptions.MaxSourceLength
+        }, token);
+
+    internal void ExecuteWithReferrer(string documentName, string source, Uri? referrer, ClassicScriptCache? cache = null,
+        Jaunt.JsScript? compiled = null)
     {
         if (_callback != 0) Callback.EvaluateScript(source);
         else
@@ -248,12 +316,13 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
             try
             {
                 using var execution = _engine.BeginExecution(_executionOptions, _executionToken);
-                execution.Evaluate(Jaunt.JsCompiler.CompileScript(source, new()
+                var script = compiled ?? cache?.Find(documentName, source);
+                if (script is null)
                 {
-                    SourceName = documentName,
-                    Timeout = _compileOptions.Timeout,
-                    MaxSourceLength = _compileOptions.MaxSourceLength
-                }, _executionToken));
+                    script = CompileClassic(documentName, source, _compileOptions.Timeout, _executionToken);
+                    cache?.Add(source, script);
+                }
+                execution.Evaluate(script);
                 execution.Complete();
             }
             finally { _currentScriptAddress = previousReferrer; }
@@ -337,6 +406,7 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
             JsFunction fn => Bridge("callable", id, _constructors.ContainsKey(fn), ReferenceEquals(fn, Window.Get("HTMLElement").Data)),
             JsArray => Bridge("array"),
             HtmlScriptHost.DeferredComputedStyle => Bridge("computedStyle", id),
+            HtmlScriptHost.RectSnapshot { Rect: var rect } => Bridge("rect", rect.X, rect.Y, rect.Width, rect.Height),
             JsError error => Bridge("error", error.Name, error.Message),
             TypedArrayBuiltins.ViewObject pixels => ExportPixels(pixels.GetClampedBytes()),
             _ => Bridge("object", id, obj.Prototype is { } p ? ExportObject(p) : Value.Null,
@@ -353,7 +423,7 @@ internal sealed partial class HtmlJauntScriptHost : IProjectedScriptRuntime
         var strong = NeedsStableWrapper(obj);
         _bindings.AddOrUpdate(obj, new(strong ? result : remembered, Weak: !strong));
         if (obj is JsFunction { Prototype: JsFunction parent }) Bridge("setPrototype", result, ExportObject(parent));
-        if (obj is not (TypedArrayBuiltins.ViewObject or JsError or ILiveScriptObject or HtmlScriptHost.DeferredComputedStyle))
+        if (obj is not (TypedArrayBuiltins.ViewObject or JsError or ILiveScriptObject or HtmlScriptHost.DeferredComputedStyle or HtmlScriptHost.RectSnapshot))
             DefineProperties(obj, result);
         if (!obj.IsExtensible) Bridge("preventExtensions", result);
         return result;

@@ -1,7 +1,9 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Text;
 using AngleSharp.Dom;
 using ShoneJs.Runtime;
+using CssValues = System.Collections.Generic.Dictionary<string, (string Value, bool Important)>;
 
 namespace ShoneHtml;
 
@@ -25,7 +27,7 @@ public sealed partial class HtmlPage
         finally { styles.EndLayout(); }
     }
 
-    private HtmlStyles PrepareStyles(HtmlLayoutMetrics metrics)
+    private HtmlStyles PrepareStyles(HtmlLayoutMetrics metrics, bool reuseSnapshot = false)
     {
         var styles = _computedStyles ??= new HtmlStyles();
         if (_styleSourcesDirty)
@@ -33,6 +35,8 @@ public sealed partial class HtmlPage
             styles.Update(Document, GetExternalStyle, scriptingEnabled: ScriptHost is not null);
             _styleSourcesDirty = false;
         }
+        // Public callers can edit the AngleSharp tree directly without MarkDirty.
+        else if (!reuseSnapshot) styles.InvalidateCascade();
         styles.BeginLayout(metrics.Width, metrics.Height, FocusedElement, null, null, viewportRange: metrics.ViewportRange,
             reducedMotion: PrefersReducedMotion);
         return styles;
@@ -42,20 +46,25 @@ public sealed partial class HtmlPage
 internal sealed partial class HtmlStyles
 {
     // CSSOM changes are not text-node mutations. Replacing the style's source resets the sheet.
-    private sealed record SheetOverride(INode? First, string Source, string Css);
+    private sealed record SheetOverride(INode? First, string Source, HtmlScriptHost.SheetBuffer Buffer);
     private static readonly ConditionalWeakTable<IElement, SheetOverride> Overrides = new();
 
-    internal static string SheetText(IElement style)
+    internal static string SheetText(IElement style) => GetSheetOverride(style, out var source)?.Text ?? source;
+
+    internal static HtmlScriptHost.SheetBuffer? GetSheetOverride(IElement style, out string source)
     {
-        var text = style.TextContent;
-        if (!Overrides.TryGetValue(style, out var sheet)) return text;
-        if (style.FirstChild == sheet.First && text == sheet.Source) return sheet.Css;
+        source = SourceText(style);
+        if (!Overrides.TryGetValue(style, out var sheet)) return null;
+        if (style.FirstChild == sheet.First && source == sheet.Source) return sheet.Buffer;
         Overrides.Remove(style);
-        return text;
+        return null;
     }
 
-    internal static void SetSheetText(IElement style, string css) =>
-        Overrides.AddOrUpdate(style, new(style.FirstChild, style.TextContent, css));
+    private static string SourceText(IElement style) =>
+        style.FirstChild is IText { NextSibling: null } text ? text.Data : style.TextContent;
+
+    internal static void SetSheetText(IElement style, HtmlScriptHost.SheetBuffer buffer) =>
+        Overrides.AddOrUpdate(style, new(style.FirstChild, SourceText(style), buffer));
 
     // Reuse the cascade parser's string, comment, function and nested-block boundaries.
     internal static List<string> SplitSheet(string source, bool single = false)
@@ -248,13 +257,83 @@ internal sealed partial class HtmlScriptHost
             (e, value) => SetAdoptedSheets(Node(e), value));
     }
 
+    // The DOM override must not retain a JS wrapper, a host, or a callback into the page.
+    // Newlines and declaration separators are ASCII, so UTF-8 sizes compose exactly.
+    internal readonly record struct CssSize(long Chars, long Bytes)
+    {
+        public static CssSize Measure(string text) => new(text.Length, Encoding.UTF8.GetByteCount(text));
+        public static CssSize operator +(CssSize a, CssSize b) => new(a.Chars + b.Chars, a.Bytes + b.Bytes);
+        public static CssSize operator -(CssSize a, CssSize b) => new(a.Chars - b.Chars, a.Bytes - b.Bytes);
+    }
+
+    internal sealed class RuleText
+    {
+        private string? _text;
+        private string? _selector;
+        private CssValues? _declarations;
+        private string? _formatted;
+        private CssSize? _size;
+        public CssSize Size => _size ??= CssSize.Measure(Text);
+        public bool Canonical { get; }
+        public CssValues Declarations => _declarations ??= CssRuleStyle.Parse(Text);
+        public string Formatted => _formatted ??= CssRuleStyle.Format(Declarations);
+        public string Selector
+        {
+            get
+            {
+                if (_selector is not null) return _selector;
+                var open = Text.IndexOf('{');
+                return _selector = open < 0 ? "" : Text[..open].Trim();
+            }
+        }
+        public string Text => _text ??= Wrap(Selector, Formatted);
+
+        public RuleText(string text) => _text = text;
+
+        public RuleText(string selector, CssValues declarations, CssSize size)
+        {
+            _selector = selector;
+            _declarations = declarations;
+            Canonical = true;
+            _size = size;
+        }
+
+        public static string Wrap(string selector, string body) => body.Length == 0 ? selector + "{}" : $"{selector} {{ {body} }}";
+    }
+
+    internal sealed class SheetBuffer
+    {
+        private readonly RuleText[] _rules;
+        private string? _text;
+        public CssSize Size { get; private set; }
+        public string Text => _text ??= string.Join('\n', _rules.Select(rule => rule.Text));
+
+        public SheetBuffer(RuleText[] rules)
+        {
+            _rules = rules;
+            var separators = Math.Max(0, rules.Length - 1);
+            Size = new(separators, separators);
+            foreach (var rule in rules) Size += rule.Size;
+        }
+
+        public void Replace(int index, RuleText rule)
+        {
+            Size = Size - _rules[index].Size + rule.Size;
+            _rules[index] = rule;
+            _text = null;
+        }
+    }
+
     private sealed class CssSheet : JsObject
     {
         private readonly HtmlScriptHost _host;
         private string? _source;
+        private INode? _firstChild;
+        private SheetBuffer? _buffer;
         internal sealed class RuleEntry(string text)
         {
-            public string Text { get; set; } = text;
+            public RuleText Rule { get; set; } = new(text);
+            public int Index { get; set; }
             public JsObject? Wrapper { get; set; }
         }
 
@@ -264,7 +343,8 @@ internal sealed partial class HtmlScriptHost
         private readonly CssList _list;
         public CssList List { get { CheckOrigin(); return _list; } }
         public IDocument Document => _host._page.Document;
-        public string CssText => _source ?? "";
+        public string CssText => _buffer?.Text ?? _source ?? "";
+        private long SourceLength => _buffer?.Size.Chars ?? _source?.Length ?? 0;
         public override string HostObjectTag => "CSSStyleSheet";
 
         public CssSheet(HtmlScriptHost host, JsObject prototype, IElement? owner, HtmlPage.StyleLink? link = null)
@@ -287,14 +367,25 @@ internal sealed partial class HtmlScriptHost
             get
             {
                 if (Owner is null) return _rules;
-                var text = Link is null ? HtmlStyles.SheetText(Owner) :
-                    _host._page.CurrentStyleLink(Owner) == Link ? _host._page.GetExternalStyle(Owner) : null;
-                if (text is not null && text != _source)
+                string? text;
+                if (Link is null)
                 {
-                    Interpreter.ChargeNativeWork(text.Length);
-                    _rules = HtmlStyles.SplitSheet(text).Select(rule => new RuleEntry(rule)).ToList();
-                    _source = text;
+                    var current = HtmlStyles.GetSheetOverride(Owner, out var source);
+                    if (current is not null && current == _buffer) return _rules;
+                    text = current?.Text ?? source;
+                    if (_buffer is null && Owner.FirstChild == _firstChild && text == _source) return _rules;
                 }
+                else
+                {
+                    if (_host._page.CurrentStyleLink(Owner) != Link) return _rules;
+                    text = _host._page.GetExternalStyle(Owner);
+                    if (text is null || text == _source) return _rules;
+                }
+                Interpreter.ChargeNativeWork(text.Length);
+                _rules = HtmlStyles.SplitSheet(text).Select((rule, i) => new RuleEntry(rule) { Index = i }).ToList();
+                _source = text;
+                _firstChild = Owner.FirstChild;
+                _buffer = null;
                 return _rules;
             }
         }
@@ -306,19 +397,18 @@ internal sealed partial class HtmlScriptHost
             // An insertion shifts indices, not the identity of the other CSSRule objects.
             var entry = rules[(int)index];
             if (entry.Wrapper is { } existing) return JsValue.From(existing);
-            var text = entry.Text;
+            var text = entry.Rule.Text;
             var rule = entry.Wrapper = _host.NewObject();
-            _host.Accessor(rule, "cssText", _ => JsValue.From(entry.Text), (_, value) =>
+            _host.Accessor(rule, "cssText", _ => JsValue.From(entry.Rule.Text), (_, value) =>
             {
                 var next = value.ToJsString();
                 if (HtmlStyles.SplitSheet(next, single: true) is not [var parsed])
                     throw new JsException(Error("SyntaxError", "Expected one CSS rule"));
-                entry.Text = parsed;
-                CommitCurrent(entry);
+                SetRule(entry, new RuleText(parsed));
             });
             if (!text.StartsWith('@'))
             {
-                _host.Accessor(rule, "selectorText", _ => JsValue.From(Selector(entry.Text)),
+                _host.Accessor(rule, "selectorText", _ => JsValue.From(entry.Rule.Selector),
                     (_, value) => SetSelector(entry, value.ToJsString()));
                 var style = new CssRuleStyle(_host, this, entry) { Prototype = _host._engine.Prototype("Object") };
                 _host.Accessor(rule, "style", _ => JsValue.From(style));
@@ -326,48 +416,50 @@ internal sealed partial class HtmlScriptHost
             return JsValue.From(rule);
         }
 
-        private static string Selector(string text)
-        {
-            var open = text.IndexOf('{');
-            return open < 0 ? "" : text[..open].Trim();
-        }
-
         private void SetSelector(RuleEntry entry, string selector)
         {
-            var text = entry.Text;
+            var text = entry.Rule.Text;
             var open = text.IndexOf('{');
             if (open < 0) throw new JsException(Error("InvalidStateError", "Rule has no style block"));
-            entry.Text = selector.Trim() + text[open..];
-            CommitCurrent(entry);
+            SetRule(entry, new RuleText(selector.Trim() + text[open..]));
         }
 
-        public string RuleBody(RuleEntry entry)
-        {
-            var text = entry.Text;
-            var open = text.IndexOf('{');
-            var close = text.LastIndexOf('}');
-            return open < 0 || close <= open ? "" : text[(open + 1)..close];
-        }
+        public void SetRuleBody(RuleEntry entry, string declarations) =>
+            SetRule(entry, new RuleText(RuleText.Wrap(entry.Rule.Selector, declarations)));
 
-        public void SetRuleBody(RuleEntry entry, string declarations)
+        public void SetRule(RuleEntry entry, RuleText next, (string Name, string Value, bool Important)? edit = null)
         {
-            var selector = Selector(entry.Text);
-            entry.Text = declarations.Length == 0 ? selector + "{}" : $"{selector} {{ {declarations} }}";
-            CommitCurrent(entry);
-        }
-
-        private void CommitCurrent(RuleEntry entry)
-        {
-            var rules = Rules;
-            if (!rules.Contains(entry)) return;
-            Commit([.. rules]);
+            if (edit is null && next.Text == entry.Rule.Text) return;
+            var rules = Rules; // A style element may have replaced its source since the last edit.
+            var index = entry.Index;
+            SheetBuffer? buffer = null;
+            if (index < rules.Count && rules[index] == entry)
+            {
+                if (Link is not null && _host.Renderer is not null)
+                {
+                    // Linked sheets are published as strings. Validate projection before changing live state.
+                    buffer = new SheetBuffer([.. rules.Select(rule => rule == entry ? next : rule.Rule)]);
+                    CheckSize(buffer.Size);
+                    CheckProjection(buffer);
+                }
+                else
+                {
+                    buffer = _buffer ?? new SheetBuffer([.. rules.Select(rule => rule.Rule)]);
+                    CheckSize(buffer.Size - entry.Rule.Size + next.Size);
+                    buffer.Replace(index, next);
+                }
+            }
+            // Detached wrappers remain writable, but can no longer publish into the active sheet.
+            if (edit is { } change) next.Declarations[change.Name] = (change.Value, change.Important);
+            entry.Rule = next;
+            if (buffer is not null) Publish(buffer);
         }
 
         public void Replace(string css)
         {
             if (Owner is not null) throw new JsException(Error("NotAllowedError", "Only constructed sheets can be replaced"));
             _host.CheckDomText(css, "Stylesheet", checkUtf8: true);
-            Interpreter.ChargeNativeWork(css.Length + (long)CssText.Length);
+            Interpreter.ChargeNativeWork(css.Length + SourceLength);
             var rules = HtmlStyles.SplitSheet(css).Where(rule => !IsImport(rule)).Select(rule => new RuleEntry(rule)).ToList();
             Commit(rules);
         }
@@ -375,20 +467,42 @@ internal sealed partial class HtmlScriptHost
         private static bool IsImport(string rule) => rule.StartsWith("@import", StringComparison.OrdinalIgnoreCase) &&
             (rule.Length == 7 || !char.IsAsciiLetterOrDigit(rule[7]) && rule[7] is not ('-' or '_'));
 
+        private void CheckSize(CssSize size)
+        {
+            // Same UTF-8 quota as CheckDomText, enforced at mutation time, not on the next read.
+            if (_host.BrowserOptions is { } options && size.Bytes > options.MaximumResponseBytes)
+                throw _host.BudgetError("Stylesheet exceeds the page size limit");
+        }
+
+        private void CheckProjection(SheetBuffer buffer)
+        {
+            if (Link is not null && _host.Renderer is not null && !HtmlRendererProjection.FitsDynamicStylesheet(_host._page, Owner!, buffer.Text))
+                throw new JsException(Error("QuotaExceededError", "Stylesheet projection limit exceeded"));
+        }
+
         private void Commit(List<RuleEntry> next)
         {
-            var css = string.Join('\n', next.Select(entry => entry.Text));
-            _host.CheckDomText(css, "Stylesheet", checkUtf8: true);
-            if (Link is not null && _host.Renderer is not null && !HtmlRendererProjection.FitsDynamicStylesheet(_host._page, Owner!, css))
-                throw new JsException(Error("QuotaExceededError", "Stylesheet projection limit exceeded"));
-            _source = css;
+            var buffer = new SheetBuffer([.. next.Select(entry => entry.Rule)]);
+            CheckSize(buffer.Size);
+            CheckProjection(buffer);
+            for (var i = 0; i < next.Count; i++) next[i].Index = i;
             _rules = next;
+            Publish(buffer);
+        }
+
+        private void Publish(SheetBuffer buffer)
+        {
+            var changedBuffer = _buffer != buffer;
+            _buffer = buffer;
+            _source = Link is null ? null : buffer.Text;
             if (Owner is null) _host._page.MarkDirty();
-            else if (Link is not null) _host._page.SetStyleRules(Owner, Link, css);
+            else if (Link is not null) _host._page.SetStyleRules(Owner, Link, buffer.Text);
             else
             {
-                HtmlStyles.SetSheetText(Owner, css);
-                _host.MarkDomDirty(Owner);
+                if (changedBuffer) HtmlStyles.SetSheetText(Owner, buffer);
+                // CSSOM edits do not insert DOM nodes. Invalidate the cascade, not
+                // named properties, media, frames, scripts and lazy-image discovery.
+                if (TreeRoot(Owner, composed: true) == Document) _host._page.MarkDirty();
             }
         }
 
@@ -398,7 +512,7 @@ internal sealed partial class HtmlScriptHost
             var rules = Rules;
             if (index > rules.Count || rule is null && index == rules.Count)
                 throw new JsException(Error("IndexSizeError", "CSS rule index out of range"));
-            Interpreter.ChargeNativeWork((_source?.Length ?? 0) + (long)(rule?.Length ?? 0));
+            Interpreter.ChargeNativeWork(SourceLength + (rule?.Length ?? 0));
             var next = new List<RuleEntry>(rules);
             if (rule is null) next.RemoveAt((int)index);
             else if (HtmlStyles.SplitSheet(rule, single: true) is [var parsed])
@@ -445,14 +559,14 @@ internal sealed partial class HtmlScriptHost
             _host = host;
             _sheet = sheet;
             _entry = entry;
-            _host.Accessor(this, "cssText", _ => JsValue.From(Format(Read())), (_, value) =>
+            _host.Accessor(this, "cssText", _ => JsValue.From(_entry.Rule.Formatted), (_, value) =>
                 _sheet.SetRuleBody(_entry, value.ToJsString()));
             _host.Accessor(this, "length", _ => JsValue.From((double)Read().Count));
             _host.Method(this, "item", 1, (_, a) =>
             {
                 var index = (int)Arg(a, 0).ToNumber();
-                var names = Read().Keys.ToList();
-                return index >= 0 && index < names.Count ? JsValue.From(names[index]) : JsValue.From("");
+                var names = Read().Keys;
+                return index >= 0 && index < names.Count ? JsValue.From(names.ElementAt(index)) : JsValue.From("");
             });
             _host.Method(this, "getPropertyValue", 1, (_, a) => JsValue.From(GetValue(Arg(a, 0).ToJsString())));
             _host.Method(this, "getPropertyPriority", 1, (_, a) => JsValue.From(GetPriority(Arg(a, 0).ToJsString())));
@@ -488,18 +602,60 @@ internal sealed partial class HtmlScriptHost
             name = Normalize(name.Trim());
             if (name.Length == 0 || priority.Length != 0 && !priority.Equals("important", StringComparison.OrdinalIgnoreCase)) return;
             var values = Read();
-            if (value.Length == 0) values.Remove(name);
-            else
+            var exists = values.TryGetValue(name, out var previous);
+            var remove = value.Length == 0;
+            var next = (Value: value.Trim(), Important: priority.Length != 0);
+            if (remove ? !exists : next.Value.Length == 0 || exists && previous == next) return;
+
+            // Removing a slot must not let the next insertion reuse its position. Text that can
+            // change declaration boundaries or priority must go through the parser again.
+            var rule = _entry.Rule;
+            if (remove || _sheet.Link is not null || !RoundTrips(name, next) ||
+                !rule.Canonical && values.Any(pair => !RoundTrips(pair.Key, pair.Value)))
             {
-                var normalizedValue = value.Trim();
-                if (normalizedValue.Length == 0) return;
-                values[name] = (normalizedValue, priority.Length != 0);
+                var copy = new CssValues(values, StringComparer.Ordinal);
+                if (remove) copy.Remove(name);
+                else copy[name] = next;
+                _sheet.SetRuleBody(_entry, Format(copy));
+                return;
             }
-            _sheet.SetRuleBody(_entry, Format(values));
+
+            var size = rule.Size;
+            if (!rule.Canonical)
+            {
+                // Count the trailing space with each declaration, leaving " { " and "}".
+                size = CssSize.Measure(rule.Selector) + new CssSize(4, 4);
+                foreach (var pair in values) size += DeclarationSize(pair.Key, pair.Value);
+            }
+            if (exists) size -= DeclarationSize(name, previous);
+            size += DeclarationSize(name, next);
+            // Only mutate the shared dictionary after validating the prospective sheet size.
+            _sheet.SetRule(_entry, new RuleText(rule.Selector, values, size), (name, next.Value, next.Important));
         }
 
-        private static string Format(Dictionary<string, (string Value, bool Important)> values) =>
-            string.Join(' ', values.Select(pair => $"{pair.Key}: {pair.Value.Value}{(pair.Value.Important ? " !important" : "")};"));
+        private static bool RoundTrips(string name, (string Value, bool Important) value) =>
+            name.Length != 0 && !name.AsSpan().ContainsAny(":;\\'\"(") &&
+            (value.Important || !value.Value.EndsWith("!important", StringComparison.OrdinalIgnoreCase)) &&
+            DeclarationEnd(value.Value) == value.Value.Length;
+
+        private static CssSize DeclarationSize(string name, (string Value, bool Important) value)
+        {
+            var punctuation = value.Important ? 15 : 4; // ": " + optional " !important" + "; "
+            return CssSize.Measure(name) + CssSize.Measure(value.Value) + new CssSize(punctuation, punctuation);
+        }
+
+        public static string Format(CssValues values)
+        {
+            var builder = new StringBuilder();
+            foreach (var (name, value) in values)
+            {
+                if (builder.Length != 0) builder.Append(' ');
+                builder.Append(name).Append(": ").Append(value.Value);
+                if (value.Important) builder.Append(" !important");
+                builder.Append(';');
+            }
+            return builder.ToString();
+        }
 
         private static string Normalize(string name) => HtmlStyles.NormalizePropertyName(name);
 
@@ -507,27 +663,25 @@ internal sealed partial class HtmlScriptHost
         {
             "cssFloat" => "float",
             "cssText" => "css-text",
+            _ when !key.AsSpan().ContainsAnyInRange('A', 'Z') => key,
             _ => string.Concat(key.Select(c => c is >= 'A' and <= 'Z' ? "-" + char.ToLowerInvariant(c) : c.ToString()))
         };
 
-        private Dictionary<string, (string Value, bool Important)> Read()
+        private CssValues Read() => _entry.Rule.Declarations;
+
+        public static CssValues Parse(string text)
         {
-            var values = new Dictionary<string, (string, bool)>(StringComparer.Ordinal);
-            var css = _sheet.RuleBody(_entry);
-            var start = 0;
-            var nesting = 0;
-            char quote = '\0';
-            for (var i = 0; i <= css.Length; i++)
+            var values = new CssValues(StringComparer.Ordinal);
+            var open = text.IndexOf('{');
+            var close = text.LastIndexOf('}');
+            if (open < 0 || close <= open) return values;
+            var css = text.AsSpan(open + 1, close - open - 1);
+            while (!css.IsEmpty)
             {
-                var ch = i < css.Length ? css[i] : ';';
-                if (i < css.Length && ch == '\\') { i++; continue; }
-                if (quote != '\0') { if (ch == quote) quote = '\0'; continue; }
-                if (ch is '\'' or '"') { quote = ch; continue; }
-                if (ch == '(') nesting++;
-                if (ch == ')' && nesting > 0) nesting--;
-                if (ch != ';' || nesting != 0) continue;
-                var declaration = css.AsSpan(start, i - start);
-                start = i + 1;
+                var end = DeclarationEnd(css);
+                if (end < 0) break;
+                var declaration = css[..end];
+                css = end == css.Length ? [] : css[(end + 1)..];
                 var colon = declaration.IndexOf(':');
                 if (colon <= 0) continue;
                 var value = declaration[(colon + 1)..].Trim();
@@ -536,6 +690,24 @@ internal sealed partial class HtmlScriptHost
                 values[Normalize(declaration[..colon].Trim().ToString())] = (value.ToString(), important);
             }
             return values;
+        }
+
+        // -1 means an unterminated escape, string or function would swallow the next declaration.
+        private static int DeclarationEnd(ReadOnlySpan<char> css)
+        {
+            var nesting = 0;
+            char quote = '\0';
+            for (var i = 0; i < css.Length; i++)
+            {
+                var ch = css[i];
+                if (ch == '\\') { if (++i == css.Length) return -1; continue; }
+                if (quote != '\0') { if (ch == quote) quote = '\0'; continue; }
+                if (ch is '\'' or '"') { quote = ch; continue; }
+                if (ch == '(') nesting++;
+                if (ch == ')' && nesting > 0) nesting--;
+                if (ch == ';' && nesting == 0) return i;
+            }
+            return quote == '\0' && nesting == 0 ? css.Length : -1;
         }
     }
 }

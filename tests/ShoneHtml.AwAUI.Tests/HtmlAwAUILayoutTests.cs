@@ -15,6 +15,43 @@ namespace ShoneHtml.AwAUI.Tests;
 public sealed class HtmlAwAUILayoutTests
 {
     [Fact]
+    public void RenderReusesSynchronousLayoutButExplicitInvalidationRefreshesDirectEdits()
+    {
+        using var page = HtmlPage.Parse("""
+            <style>main .child {width:20px;height:10px} main.wide .child {width:90px}</style>
+            <main id=parent><div class=child id=child></div></main>
+            <script>
+              var child = document.getElementById('child');
+              child.addEventListener('grow', () => {
+                child.parentElement.className = 'wide';
+                child.getBoundingClientRect();
+              });
+            </script>
+            """, new() { ScriptEngine = JsEngineEnum.Jaunt });
+        var surface = new HtmlAwAUILayoutSurface(page);
+        var pipeline = new RenderPipeline(new TestTextEngine());
+        pipeline.SetViewport(new Size(320, 240), 1);
+        var root = new UIRoot { Pipeline = pipeline };
+        root.Mount(surface);
+        try
+        {
+            root.RunFrame();
+            var child = page.Document.GetElementById("child")!;
+            Assert.Equal(20, page.GetBoundingClientRect(child).Width);
+            page.DispatchEvent(child, "grow");
+            var boxes = page.LayoutBoxes;
+            Assert.Equal(90, boxes![child].Width);
+            root.RunFrame();
+            Assert.Same(boxes, page.LayoutBoxes);
+            page.Document.GetElementById("parent")!.ClassName = "";
+            surface.InvalidateLayout();
+            root.RunFrame();
+            Assert.Equal(20, page.GetBoundingClientRect(child).Width);
+        }
+        finally { root.Unmount(); }
+    }
+
+    [Fact]
     public void SurfaceMountsSharedLayoutAndExposesPaintFrameHitTesting()
     {
         using var page = HtmlPage.Parse("<style>body{margin:0} .card{width:120px;height:40px;background:#123456}</style><div id='card' class='card'>Hello</div>");

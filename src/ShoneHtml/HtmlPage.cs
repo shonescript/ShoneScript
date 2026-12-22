@@ -333,7 +333,7 @@ public sealed partial class HtmlPage : IDisposable
         ArgumentNullException.ThrowIfNull(element);
         var host = Browser?.Options.GetBoundingClientRect?.Invoke(element) ?? _pageOptions?.GetBoundingClientRect?.Invoke(element);
         if (host is { } rect && IsFinite(rect)) return rect;
-        var metrics = GetLayoutMetrics();
+        var metrics = _geometrySample?.Metrics ?? GetLayoutMetrics();
         if (CurrentLayoutBoxes() is { } boxes)
         {
             if (boxes.TryGetValue(element, out var layoutBox))
@@ -355,6 +355,7 @@ public sealed partial class HtmlPage : IDisposable
     // Popper-style positioning repeatedly reads the same ancestors for offsetParent,
     // borders and CSS properties. Share values only within one completed layout snapshot.
     private readonly Dictionary<IElement, IReadOnlyDictionary<string, string>> _scriptStyles = new(ReferenceEqualityComparer.Instance);
+    private int _scriptStyleProperties;
     private long _scriptStyleRevision = -1;
     private HtmlLayoutMetrics _scriptStyleMetrics;
 
@@ -363,15 +364,22 @@ public sealed partial class HtmlPage : IDisposable
         if (Browser?.Options.GetComputedStyle is not null || _pageOptions?.GetComputedStyle is not null || UsedLayout is null)
             return GetComputedStyle(element);
         var metrics = GetLayoutMetrics();
-        if (_scriptStyleRevision != StyleRevision || _scriptStyleMetrics != metrics)
+        var reuseSnapshot = _scriptStyleRevision == StyleRevision && _scriptStyleMetrics == metrics;
+        if (!reuseSnapshot)
         {
             _scriptStyles.Clear();
+            _scriptStyleProperties = 0;
             _scriptStyleRevision = StyleRevision;
             _scriptStyleMetrics = metrics;
         }
         if (_scriptStyles.TryGetValue(element, out var style)) return style;
-        style = GetComputedStyle(element);
-        if (_scriptStyleRevision == StyleRevision && _scriptStyles.Count < 32) _scriptStyles[element] = style;
+        style = ComputeStyleValues(element, reuseSnapshot);
+        // Inherited custom-property lists can dwarf the standard property set.
+        if (_scriptStyleRevision == StyleRevision && _scriptStyles.Count < 128 && style.Count <= 32_768 - _scriptStyleProperties)
+        {
+            _scriptStyles[element] = style;
+            _scriptStyleProperties += style.Count;
+        }
         return style;
     }
 
@@ -381,10 +389,15 @@ public sealed partial class HtmlPage : IDisposable
         ArgumentNullException.ThrowIfNull(element);
         var host = Browser?.Options.GetComputedStyle?.Invoke(element) ?? _pageOptions?.GetComputedStyle?.Invoke(element);
         if (host is not null) return new Dictionary<string, string>(host, StringComparer.OrdinalIgnoreCase);
+        return ComputeStyleValues(element, reuseSnapshot: false);
+    }
+
+    private IReadOnlyDictionary<string, string> ComputeStyleValues(IElement element, bool reuseSnapshot)
+    {
         var boxes = CurrentLayoutBoxes(); // May synchronously publish a new UsedLayout.
-        var metrics = GetLayoutMetrics();
+        var metrics = _geometrySample?.Metrics ?? GetLayoutMetrics();
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var styles = PrepareStyles(metrics);
+        var styles = PrepareStyles(metrics, reuseSnapshot);
         try
         {
             var computed = styles.ComputeInherited(element, HtmlTextStyle.Default.FontSize, values, out var rootFont);
@@ -428,7 +441,10 @@ public sealed partial class HtmlPage : IDisposable
     /// <summary>由布局面提供：按需完成一次排版并返回最新盒模型，模拟浏览器的同步重排。</summary>
     internal Func<IReadOnlyDictionary<IElement, HtmlDomRect>?>? LayoutBoxesProvider { get; set; }
 
-    private IReadOnlyDictionary<IElement, HtmlDomRect>? CurrentLayoutBoxes()
+    private IReadOnlyDictionary<IElement, HtmlDomRect>? CurrentLayoutBoxes() =>
+        _geometrySample is { } sample ? sample.LayoutBoxes : ReadLayoutBoxes();
+
+    private IReadOnlyDictionary<IElement, HtmlDomRect>? ReadLayoutBoxes()
     {
         if (LayoutBoxesProvider is { } provider)
         {
@@ -1273,6 +1289,8 @@ public sealed partial class HtmlPage : IDisposable
     internal long LayoutRevision { get; private set; }
     internal bool LastPublishedChangeWasCanvasOnly { get; private set; }
     private bool _canvasOnlyDirty;
+
+    internal void MarkDetachedStyleDirty() => StyleRevision++;
 
     internal void MarkDirty()
     {

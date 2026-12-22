@@ -186,6 +186,7 @@ internal static class Program
                                     ?.Invoke(host, [diagnostic, "const setup=()=>{const e=document.querySelector('[data-v-560f18fa]'),v=e&&e.__vue__;if(!v)return false;const V=v.$options._base;V.config.errorHandler=(err,vm,info)=>document.body.setAttribute('data-vue-error',String(err)+' | '+info+' | vm='+String(vm&&vm.$options&&vm.$options.name)+' tag='+String(vm&&vm.$el&&vm.$el.tagName)+' outer='+String(vm&&vm.$el&&vm.$el.outerHTML)+' | '+String(err.stack));V.config.warnHandler=(msg,vm,trace)=>document.body.setAttribute('data-vue-warn',String(msg)+' | '+trace);document.body.setAttribute('data-vue-hook','ok');return true};if(!setup()){const h=setInterval(()=>{if(setup())clearInterval(h)},25);setTimeout(()=>clearInterval(h),5000)}", 998, false]);
                             }
                         },
+                        OnOwnerTaskCompleted = frames.RecordTask,
                         OnConsoleOutput = (level, message) => consoleMessages.Enqueue($"{level}: {message}"),
                         OnScriptError = error => { lock (errors) errors.Add(error); }
                     },
@@ -1019,6 +1020,14 @@ internal sealed class SiteMetrics
     public int SvgImageDecoded { get; set; }
 
     public int FramesAdvanced { get; set; }
+    public double RenderTotalMs { get; set; }
+    public double RenderMaxMs { get; set; }
+    public int LongOwnerTasks { get; set; }
+    public double OwnerTaskMaxMs { get; set; }
+    public string? OwnerTaskMaxSource { get; set; }
+    public int ObserverTasks { get; set; }
+    public double ObserverTotalMs { get; set; }
+    public double RafTotalMs { get; set; }
     public double FrameTimeMs { get; set; }
     public bool MinimumVirtualFrameTimeReached { get; set; }
     public bool VisualMetricsMeasured { get; set; }

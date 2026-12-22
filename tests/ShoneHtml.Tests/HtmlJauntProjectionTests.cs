@@ -4,6 +4,78 @@ namespace ShoneHtml.Tests;
 
 public sealed class HtmlJauntProjectionTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ClassicScriptCacheRechecksContentAndDoesNotCarryRealmState(bool asyncScript)
+    {
+        var count = 0;
+        var padding = new string(' ', asyncScript ? 65536 : 4096);
+        await using var server = new BrowserHttpFixture(request =>
+        {
+            if (request.Target != "/bundle.js") return BrowserHttpFixture.Response.Text(
+                asyncScript ? "<script async src='/bundle.js'></script>" : "<script src='/bundle.js'></script>");
+            var version = Interlocked.Increment(ref count) <= 2 ? "first" : "other";
+            return BrowserHttpFixture.Response.Text(padding +
+                $"globalThis.visits = (globalThis.visits || 0) + 1; document.title = '{version}' + visits;", "text/javascript");
+        });
+        using var browser = new HtmlBrowser(new HtmlBrowserOptions
+        {
+            ScriptMode = HtmlBrowserScriptMode.TrustedInProcess,
+            ScriptOptions = new() { ScriptEngine = JsEngineEnum.Jaunt }
+        });
+        foreach (var expected in new[] { "first1", "first1", "other1" })
+        {
+            await browser.NavigateAsync(server.Root).WaitAsync(TimeSpan.FromSeconds(8));
+            Assert.Equal(expected, browser.Page!.Title);
+        }
+        Assert.Equal(3, count);
+    }
+
+    [Fact]
+    public async Task LargeAsyncClassicsReportCompileErrorsAndCompleteLoadOnTheOwner()
+    {
+        var errors = new ConcurrentQueue<HtmlScriptError>();
+        var padding = new string(' ', 65536);
+        await using var server = new BrowserHttpFixture(request => request.Target switch
+        {
+            "/bad.js" => BrowserHttpFixture.Response.Text(padding + "function (", "text/javascript"),
+            "/good.js" => BrowserHttpFixture.Response.Text(padding + "document.title += document.currentScript.id;", "text/javascript"),
+            _ => BrowserHttpFixture.Response.Text("""
+                <title>start:</title>
+                <script>window.addEventListener('load', () => document.title += ':done')</script>
+                <script async src='/bad.js'></script><script id='good' async src='/good.js'></script>
+                """)
+        });
+        using var browser = new HtmlBrowser(new HtmlBrowserOptions
+        {
+            ScriptMode = HtmlBrowserScriptMode.TrustedInProcess,
+            ScriptOptions = new() { ScriptEngine = JsEngineEnum.Jaunt, OnScriptError = errors.Enqueue }
+        });
+        await browser.NavigateAsync(server.Root).WaitAsync(TimeSpan.FromSeconds(8));
+        Assert.Equal("start:good:done", browser.Page!.Title);
+        Assert.Contains("bad.js", Assert.Single(errors).Source);
+    }
+
+    [Fact]
+    public void RectanglesAreIndependentReadOnlySnapshotsWithOwnAccessors()
+    {
+        using var page = HtmlPage.Parse("""
+            <div id=target style="width:30px;height:40px;left:5px;top:8px"></div>
+            <script>
+              const t = document.getElementById('target'), r = t.getBoundingClientRect();
+              const d = Object.getOwnPropertyDescriptor(r, 'width');
+              r.extra = 1;
+              t.style.width = '45px';
+              const updated = t.getBoundingClientRect(), copy = r.toJSON();
+              document.title = [r.x,r.y,r.left,r.top,r.right,r.bottom,r.width,r.height,
+                updated.width,copy.width,copy !== r,updated.extra === undefined,
+                typeof d.get,d.set === undefined,d.configurable,d.enumerable].join('|');
+            </script>
+            """, new() { ScriptEngine = JsEngineEnum.Jaunt });
+        Assert.Equal("5|8|5|8|35|48|30|40|45|30|true|true|function|true|false|false", page.Title);
+    }
+
     [Fact]
     public void BrowserDatesUseTheLocalZoneWithoutChangingUtcTime()
     {

@@ -269,9 +269,14 @@ internal sealed partial class HtmlScriptHost
 
     private HtmlDomRect ElementRect(IElement element) => element.Owner == _page.Document ? _page.GetBoundingClientRect(element) : default;
 
+    internal sealed class RectSnapshot(HtmlDomRect rect) : JsObject
+    {
+        internal HtmlDomRect Rect { get; } = rect;
+    }
+
     private JsObject RectObject(HtmlDomRect rect)
     {
-        var result = NewObject();
+        var result = new RectSnapshot(rect) { Prototype = _engine.Prototype("Object") };
         foreach (var (name, value) in new[] { ("x", rect.X), ("y", rect.Y), ("top", rect.Top), ("right", rect.Right),
             ("bottom", rect.Bottom), ("left", rect.Left), ("width", rect.Width), ("height", rect.Height) })
             Accessor(result, name, _ => JsValue.From(value));
@@ -528,12 +533,17 @@ internal sealed partial class HtmlScriptHost
             name = Normalize(name.Trim());
             if (name.Length == 0 || priority.Length != 0 && !priority.Equals("important", StringComparison.OrdinalIgnoreCase)) return;
             var values = Read();
-            if (value.Length == 0) values.Remove(name);
+            if (value.Length == 0)
+            {
+                if (!values.Remove(name)) return;
+            }
             else
             {
                 var normalizedValue = value.Trim();
                 if (normalizedValue.Length == 0) return;
-                values[name] = (normalizedValue, priority.Length != 0);
+                var next = (normalizedValue, priority.Length != 0);
+                if (values.TryGetValue(name, out var current) && current == next) return;
+                values[name] = next;
             }
             host.SetStyle(element, string.Join(' ', values.Select(pair => $"{pair.Key}: {pair.Value.Value}{(pair.Value.Important ? " !important" : "")};")));
         }

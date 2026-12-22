@@ -165,6 +165,7 @@ public sealed class HtmlBrowser : IDisposable
 
     internal HtmlBrowserOptions Options { get; }
     internal HtmlResources Resources { get; }
+    internal HtmlJauntScriptHost.ClassicScriptCache ClassicScripts { get; } = new();
     internal SynchronizationContext Context { get; }
     internal int HistoryLength => _history.Count;
     internal object? HistoryState => _index < 0 ? null : _history[_index].State;
@@ -593,6 +594,7 @@ public sealed class HtmlBrowser : IDisposable
             _navigation?.Cancel();
             Page?.Dispose();
             _currentResource = null;
+            ClassicScripts.Clear();
             Resources.Dispose();
             _publicNetwork?.Dispose();
         });

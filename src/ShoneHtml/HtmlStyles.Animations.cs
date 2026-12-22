@@ -162,7 +162,7 @@ internal sealed partial class HtmlStyles
     private sealed record KeyframeTracks(CssAnimationFrame<string>[]? Transform, CssAnimationFrame<double>[]? Opacity,
         CssAnimationFrame<CssLength>[]? Blur, CssAnimationFrame<CssInset?>[]? Clip, CssAnimationFrame<CssLength>[]? OffsetDistance);
 
-    private void ReadKeyframes(string name, ReadOnlySpan<char> css, string[] media)
+    private static void ReadKeyframes(ParsedSheet sheet, string name, ReadOnlySpan<char> css, string[] media)
     {
         if (!TryAnimationName(name, out var identifier) || identifier is null) return;
         List<KeyframeRule> frames = [];
@@ -189,9 +189,8 @@ internal sealed partial class HtmlStyles
                 frames.Add(new(at, declarations));
             }
         }
-        if (!_keyframes.TryGetValue(identifier, out var rules)) _keyframes.Add(identifier, rules = []);
         // OrderBy is stable: declarations at identical offsets cascade in source order.
-        rules.Add((media, frames.OrderBy(f => f.At).ToArray()));
+        sheet.Keyframes.Add((identifier, media, frames.OrderBy(f => f.At).ToArray()));
     }
 
     private CssKeyframeAnimation[]? ReadAnimations(in HtmlStyle style, HtmlStyles? attached)

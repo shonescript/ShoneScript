@@ -28,7 +28,44 @@ internal sealed class MeasurementFrames
     private long _changedCanvasPixels;
     private int _quietFrames;
     private double _wallSettleMs;
+    private double _renderTotalMs, _renderMaxMs, _ownerTaskMaxMs, _observerTotalMs, _rafTotalMs;
+    private int _longOwnerTasks, _observerTasks;
+    private string? _ownerTaskMaxSource;
     private HtmlPage? _document;
+
+    // Owner tasks can also run on the dispatcher between frames. Measure them separately
+    // from RunFrame, without changing the visual clock or the settle criteria.
+    public void RecordTask(HtmlOwnerTaskTiming timing)
+    {
+        var ms = timing.Duration.TotalMilliseconds;
+        if (ms >= 50) _longOwnerTasks++;
+        if (ms > _ownerTaskMaxMs)
+        {
+            _ownerTaskMaxMs = ms;
+            // External script labels contain a URL in parentheses. Do not record query strings.
+            var source = timing.Source;
+            var start = source.IndexOf(" (", StringComparison.Ordinal);
+            if (start >= 0 && source.EndsWith(')')) source = source[(start + 2)..^1];
+            _ownerTaskMaxSource = Uri.TryCreate(source, UriKind.Absolute, out var uri)
+                ? uri.Scheme is "http" or "https" ? Path.GetFileName(uri.AbsolutePath) : uri.Scheme
+                : source;
+        }
+        if (timing.Source == "layout observers")
+        {
+            _observerTasks++;
+            _observerTotalMs += ms;
+        }
+        else if (timing.Source == "requestAnimationFrame") _rafTotalMs += ms;
+    }
+
+    private void Render(UIRoot root)
+    {
+        var start = Stopwatch.GetTimestamp();
+        root.RunFrame();
+        var ms = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        _renderTotalMs += ms;
+        _renderMaxMs = Math.Max(_renderMaxMs, ms);
+    }
 
     public UIRoot CreateRoot(int width, int height)
     {
@@ -50,7 +87,7 @@ internal sealed class MeasurementFrames
     {
         // Publish viewport geometry and establish CSS/SMIL time zero before the first rAF.
         var elapsed = Stopwatch.StartNew();
-        root.RunFrame();
+        Render(root);
         long version = -1;
         var lastTickMs = 0d;
         do
@@ -78,7 +115,7 @@ internal sealed class MeasurementFrames
             }
             lastTickMs = wallMs;
             page.PumpFrame();
-            root.RunFrame();
+            Render(root);
             if (remaining > 0) SampleCanvas(page);
             _quietFrames = page.Version == version && !page.HasPendingTasks && view.Browser?.IsLoading != true
                 ? _quietFrames + 1 : 0;
@@ -138,6 +175,14 @@ internal sealed class MeasurementFrames
         result.MediaDomMeasured = true;
         result.VisualMetricsMeasured = surface?.LastLayout is not null;
         result.FramesAdvanced = _frames;
+        result.RenderTotalMs = _renderTotalMs;
+        result.RenderMaxMs = _renderMaxMs;
+        result.LongOwnerTasks = _longOwnerTasks;
+        result.OwnerTaskMaxMs = _ownerTaskMaxMs;
+        result.OwnerTaskMaxSource = _ownerTaskMaxSource;
+        result.ObserverTasks = _observerTasks;
+        result.ObserverTotalMs = _observerTotalMs;
+        result.RafTotalMs = _rafTotalMs;
         result.FrameTimeMs = Now().TotalMilliseconds;
         result.MinimumVirtualFrameTimeReached = result.FrameTimeMs >= MinimumVirtualFrameTimeMs;
         result.SettleMs = _wallSettleMs;

@@ -303,18 +303,34 @@ internal sealed partial class HtmlScriptHost
                 var resource = await DownloadScriptAsync(address!, module: false).ConfigureAwait(false);
                 source = $"script[{script.Index}] ({resource.Address.AbsoluteUri})";
                 var text = resource.DecodeText();
+                var scriptAddress = resource.Address;
+                var byteCount = resource.Bytes.Length;
                 if (!PostLoadingTask(source, () =>
                 {
-                    if (!CheckWrittenScriptBytes(resource.Bytes.Length)) return;
+                    if (!CheckWrittenScriptBytes(byteCount)) return;
+                    if (script.Async && text.Length >= 64 * 1024 && _engine is HtmlJauntScriptHost jaunt &&
+                        _page.Browser is { } owner && HtmlResources.IsHttpAddress(scriptAddress) && CanContinueScriptLoading)
+                    {
+                        if (owner.ClassicScripts.Find(source, text) is { } cached) Evaluate(cached, null, default);
+                        else QueueClassicCompile(jaunt, source, text, Evaluate);
+                    }
+                    else Evaluate(null, null, default);
+                })) FailToSchedule();
+
+                void Evaluate(Jaunt.JsScript? compiled, Exception? error, TimeSpan compileTime)
+                {
                     var success = false;
                     Run(source, () =>
                     {
-                        ExecuteClassic(script.Element, source, text, parserBlocking: !script.Async && !script.Deferred, scriptUrl: resource.Address);
+                        if (error is not null) throw error;
+                        if (compiled is not null && compileTime != default) _page.Browser!.ClassicScripts.Add(text, compiled);
+                        ExecuteClassic(script.Element, source, text, parserBlocking: !script.Async && !script.Deferred,
+                            scriptUrl: scriptAddress, compiled: compiled);
                         success = true;
-                    });
+                    }, compileTime: compileTime);
                     DrainJobs(source);
                     FinishScript(script, done, success);
-                })) FailToSchedule();
+                }
             }
         }
         catch (OperationCanceledException) when (_page.Lifetime.IsCancellationRequested) { }
@@ -340,6 +356,55 @@ internal sealed partial class HtmlScriptHost
             _report?.Invoke(new HtmlScriptError(source, new HttpRequestException("Page resource byte limit exceeded for written script.")));
             FinishScript(script, done, success: false);
             return false;
+        }
+    }
+
+    // Serialize large async parses per page. The owner admits each one after the
+    // previous result, so a burst of downloads cannot start unbounded compiler jobs.
+    private readonly Queue<Action> _classicCompiles = new();
+
+    private void QueueClassicCompile(HtmlJauntScriptHost jaunt, string source, string text,
+        Action<Jaunt.JsScript?, Exception?, TimeSpan> evaluate)
+    {
+        _classicCompiles.Enqueue(Start);
+        if (_classicCompiles.Count == 1) Start();
+
+        void Start()
+        {
+            var token = _page.Lifetime;
+            var limit = _readyState != "complete" && _budget.Remaining < _options.ScriptTimeout
+                ? _budget.Remaining : _options.ScriptTimeout;
+            if (limit <= TimeSpan.Zero)
+            {
+                evaluate(null, null, default); // RunWithDeadline reports the exhausted page budget.
+                _classicCompiles.Clear();
+                return;
+            }
+            _ = Task.Run(() =>
+            {
+                if (token.IsCancellationRequested) return;
+                var start = System.Diagnostics.Stopwatch.GetTimestamp();
+                Jaunt.JsScript? compiled = null;
+                Exception? error = null;
+                try { compiled = jaunt.CompileClassic(source, text, limit, token); }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+                catch (Jaunt.JsCompileException ex) { error = ex; }
+                catch (Exception ex) { error = new InvalidOperationException("Classic script compilation failed.", ex); }
+                var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start);
+                if (!PostLoadingTask(source, () =>
+                {
+                    try { evaluate(compiled, error, elapsed); }
+                    finally
+                    {
+                        if (!CanContinueScriptLoading) _classicCompiles.Clear();
+                        else
+                        {
+                            _classicCompiles.Dequeue();
+                            if (_classicCompiles.TryPeek(out var next)) next();
+                        }
+                    }
+                })) FailToSchedule();
+            });
         }
     }
 

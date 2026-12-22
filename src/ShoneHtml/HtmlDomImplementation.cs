@@ -145,15 +145,22 @@ internal sealed partial class HtmlScriptHost
     {
         InvalidateFrameWindows(node, attribute);
         var document = node as IDocument ?? node?.Owner;
-        if (document is not null && (attribute is null || attribute.Equals("id", StringComparison.OrdinalIgnoreCase) ||
+        var connected = node is not null && TreeRoot(node, composed: true) == document;
+        if (connected && document is not null && (attribute is null || attribute.Equals("id", StringComparison.OrdinalIgnoreCase) ||
             attribute.Equals("name", StringComparison.OrdinalIgnoreCase) || attribute.Equals("form", StringComparison.OrdinalIgnoreCase)))
             DocumentNames.Remove(document);
         if (document == _page.Document)
         {
-            _page.MarkDirty();
+            // Components often build entire subtrees off-document. They can still read
+            // live styles, but their boxes cannot affect the page until insertion.
+            if (connected)
+            {
+                _page.MarkDirty();
+                if (attribute is null && node is IParentNode imageTree) TrackInsertedImages(imageTree);
+                else if (HasLazyImages) QueueGeometryObservation();
+            }
+            else _page.MarkDetachedStyleDirty();
             _page.MediaDomChanged(node, attribute);
-            if (attribute is null && node is IParentNode imageTree) TrackInsertedImages(imageTree);
-            else if (HasLazyImages) QueueGeometryObservation();
         }
         if (node is IElement element)
         {

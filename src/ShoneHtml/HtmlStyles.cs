@@ -165,13 +165,30 @@ internal sealed partial class HtmlStyles
     private readonly List<Rule> _matching = [];
     private readonly List<Rule> _matchingHost = [];
     private readonly Dictionary<Rule, Dictionary<(IElement Element, int Part, IElement? Host), bool>> _matches = new(ReferenceEqualityComparer.Instance);
+    private int _prefixCount;
+    private readonly Dictionary<IElement, ulong> _ancestorKeys = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<IElement, InheritedStyle> _inherited = new(ReferenceEqualityComparer.Instance);
+    private sealed record InheritedStyle(HtmlStyle Style, double RootFont);
+    private double _initialRootFont;
     private readonly Dictionary<string, Rule?[]> _selectorListCache = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (char Relation, Rule? Rule)[]> _relativeSelectorListCache = new(StringComparer.Ordinal);
     private readonly Stack<(IElement Element, int Part, bool Expanded)> _selectorStack = new();
     private bool _matchingHas;
     private readonly record struct SheetSource(string Text, string Media, IElement? Link = null);
     private List<SheetSource> _sources = [];
-    private readonly Dictionary<IShadowRoot, HtmlStyles> _shadowStyles = new(ReferenceEqualityComparer.Instance);
+    private ParsedSheet[] _sheets = [];
+
+    // Keep parsed syntax per sheet, not per DOM version. A changed inline sheet
+    // must not make us reparse all the downloaded CSS in the same scope.
+    private sealed class ParsedSheet(int index)
+    {
+        public readonly int Index = index;
+        public int Order;
+        public readonly List<Rule> Rules = [];
+        public readonly List<(string Name, string[] Media, KeyframeRule[] Frames)> Keyframes = [];
+    }
+
+    private Dictionary<IShadowRoot, HtmlStyles> _shadowStyles = new(ReferenceEqualityComparer.Instance);
     private double _width;
     private double _height;
     private HtmlViewportRange _viewportRange;
@@ -183,6 +200,10 @@ internal sealed partial class HtmlStyles
     internal void BeginLayout(double width, double height, IElement? focused, IElement? hovered, IElement? active, bool dark = true,
         HtmlViewportRange viewportRange = default, bool reducedMotion = false, bool groupOpacity = false)
     {
+        if (_width != width || _height != height || _viewportRange != viewportRange || _dark != dark ||
+            _reducedMotion != reducedMotion || _groupOpacity != groupOpacity || !ReferenceEquals(_focused, focused) ||
+            !ReferenceEquals(_hovered, hovered) || !ReferenceEquals(_active, active))
+            InvalidateCascade();
         _viewportRange = viewportRange;
         _width = width;
         _height = height;
@@ -199,18 +220,31 @@ internal sealed partial class HtmlStyles
         foreach (var scoped in _shadowStyles.Values) scoped.EndLayout();
         _matching.Clear();
         _matchingHost.Clear();
-        _matches.Clear();
         _selectorStack.Clear();
         _priorBoxes = null;
         _previousEntries = null;
+        // Keep pathological selector tables local to their pass.
+        if (_prefixCount > 65_536 || _ancestorKeys.Count > 8192) InvalidateCascade();
+    }
+
+    // A layout, its SVG snapshots and repeated script reads can all visit the same
+    // ancestry. Invalidate on a new DOM snapshot, not at every end of a read.
+    internal void InvalidateCascade()
+    {
+        _matches.Clear();
+        _prefixCount = 0;
+        _ancestorKeys.Clear();
+        _inherited.Clear();
         _mediaMatches.Clear();
-        _focused = _hovered = _active = null;
+        foreach (var scoped in _shadowStyles.Values) scoped.InvalidateCascade();
     }
 
     internal void Update(IDocument document, Func<IElement, string?>? externalStyleSheet, bool scriptingEnabled = false)
     {
         _scriptingEnabled = scriptingEnabled;
-        _shadowStyles.Clear();
+        var previousScopes = _shadowStyles;
+        if (previousScopes.Count > 0) _shadowStyles = new(ReferenceEqualityComparer.Instance);
+        InvalidateCascade();
         // Equal sheet sequences share a rule index. Match caches key on actual DOM nodes,
         // so one constructed sheet adopted by many roots need not be parsed per component.
         var indexes = new Dictionary<List<SheetSource>, HtmlStyles>(new SourceComparer());
@@ -236,8 +270,19 @@ internal sealed partial class HtmlStyles
             {
                 if (!indexes.TryGetValue(sources, out var scoped))
                 {
-                    scoped = new HtmlStyles { _scriptingEnabled = _scriptingEnabled };
-                    scoped.UpdateRules(sources);
+                    // A previous index can be shared by several roots. Reuse it only
+                    // for identical sources, never mutate it for a diverging root.
+                    if (previousScopes.TryGetValue(root, out var previous) && sources.SequenceEqual(previous._sources))
+                    {
+                        scoped = previous;
+                        scoped.InvalidateCascade();
+                    }
+                    else
+                    {
+                        scoped = new HtmlStyles();
+                        scoped.UpdateRules(sources);
+                    }
+                    scoped._scriptingEnabled = _scriptingEnabled;
                     indexes.Add(sources, scoped);
                 }
                 _shadowStyles.Add(root, scoped);
@@ -263,14 +308,36 @@ internal sealed partial class HtmlStyles
         if (sources.SequenceEqual(_sources))
             return;
 
+        var sheets = new ParsedSheet[sources.Count];
+        for (var i = 0; i < sources.Count; i++)
+        {
+            var source = sources[i];
+            if (i < _sources.Count && source == _sources[i]) sheets[i] = _sheets[i];
+            else
+            {
+                sheets[i] = new(i);
+                ReadRules(StripComments(source.Text), sheets[i], string.IsNullOrWhiteSpace(source.Media) ? [] : [source.Media], source.Link, 0);
+            }
+        }
         _sources = sources;
+        _sheets = sheets;
         _rules.Clear();
         _keyframes.Clear();
         _selectorListCache.Clear();
         _relativeSelectorListCache.Clear();
-        var order = 0;
-        foreach (var source in sources)
-            ReadRules(StripComments(source.Text), ref order, string.IsNullOrWhiteSpace(source.Media) ? [] : [source.Media], source.Link, 0);
+        foreach (var sheet in sheets)
+        {
+            foreach (var rule in sheet.Rules)
+            {
+                if (!_rules.TryGetValue(rule.Key, out var list)) _rules.Add(rule.Key, list = []);
+                list.Add(rule);
+            }
+            foreach (var (name, media, frames) in sheet.Keyframes)
+            {
+                if (!_keyframes.TryGetValue(name, out var list)) _keyframes.Add(name, list = []);
+                list.Add((media, frames));
+            }
+        }
     }
 
     private static INode? NextNode(INode node, INode root, bool descend = true)
@@ -430,7 +497,7 @@ internal sealed partial class HtmlStyles
             {
                 if (pseudo is not null && rule.Pseudo != pseudo) continue;
                 if (rule.Starting && (!forPaint || pseudo is not null || rule.Pseudo is not null)) continue;
-                if (rule.Media.Length != 0 && !rule.Media.All(MatchesMedia) || !index.Matches(rule, element, host)) continue;
+                if (!MatchesAllMedia(rule.Media) || !index.Matches(rule, element, host)) continue;
                 if (rule.Pseudo == pseudo) matching.Add(rule);
                 else if (pseudo is null && rule.Pseudo == "before") style.HasBefore = true;
                 else if (pseudo is null && rule.Pseudo == "after") style.HasAfter = true;
@@ -496,16 +563,36 @@ internal sealed partial class HtmlStyles
 
     internal HtmlStyle ComputeInherited(IElement element, double rootFont, Dictionary<string, string>? values, out double actualRootFont)
     {
+        if (_initialRootFont != rootFont)
+        {
+            _inherited.Clear();
+            _initialRootFont = rootFont;
+        }
+        // Only cache the unpainted ancestor cascade. The requested element still
+        // emits its own declarations (including custom properties) into values.
         List<IElement> ancestors = [];
-        for (var parent = HtmlShadowDom.StyleParent(element); parent is not null; parent = HtmlShadowDom.StyleParent(parent)) ancestors.Add(parent);
+        var parent = HtmlShadowDom.StyleParent(element);
+        var isRoot = parent is null;
         var style = new HtmlStyle(HtmlTextStyle.Default);
+        while (parent is not null)
+        {
+            if (_inherited.TryGetValue(parent, out var cached))
+            {
+                style = cached.Style;
+                rootFont = cached.RootFont;
+                break;
+            }
+            ancestors.Add(parent);
+            parent = HtmlShadowDom.StyleParent(parent);
+        }
         for (var i = ancestors.Count - 1; i >= 0; i--)
         {
             style = Compute(ancestors[i], style, rootFont, forPaint: false);
-            if (i == ancestors.Count - 1) rootFont = style.Text.FontSize;
+            if (parent is null && i == ancestors.Count - 1) rootFont = style.Text.FontSize;
+            if (_inherited.Count < 256) _inherited.Add(ancestors[i], new(style, rootFont));
         }
         var result = Compute(element, style, rootFont, values, forPaint: false);
-        actualRootFont = ancestors.Count == 0 ? result.Text.FontSize : rootFont;
+        actualRootFont = isRoot ? result.Text.FontSize : rootFont;
         return result;
     }
 
@@ -517,11 +604,17 @@ internal sealed partial class HtmlStyles
         var relation = rule.Combinators[target - 1];
         var first = Previous(element, relation, scopeHost);
         if (first is null) return false;
+        // Reject impossible descendant chains before allocating a per-rule prefix
+        // table. Collisions only cost a normal selector check, never a false match.
+        if (rule.AncestorKeys != 0 && (AncestorKeys(first) & rule.AncestorKeys) != rule.AncestorKeys) return false;
+        if (target == 1 && relation is '>' or '+') return rule.Parts[0].Matches(first, this, scopeHost);
         if (!_matches.TryGetValue(rule, out var cached)) _matches.Add(rule, cached = new());
 
         // Cache prefix searches (including sibling/ancestor scans) so failed chains do not
         // backtrack exponentially and deeply nested documents do not recurse on the CLR stack.
         var start = (first, target - 1, scopeHost);
+        if (cached.TryGetValue(start, out var known)) return known;
+        var before = cached.Count;
         var stackDepth = _selectorStack.Count;
         _selectorStack.Push((first, target - 1, false));
         while (_selectorStack.Count > stackDepth)
@@ -547,7 +640,28 @@ internal sealed partial class HtmlStyles
                 if (left is not null) _selectorStack.Push((left, part - 1, false));
             }
         }
+        _prefixCount += cached.Count - before;
         return cached[start];
+    }
+
+    private static ulong TokenBit(string token) => 1UL << token.GetHashCode(StringComparison.Ordinal);
+
+    private ulong AncestorKeys(IElement element)
+    {
+        if (_ancestorKeys.TryGetValue(element, out var keys)) return keys;
+        // Include only actual parents: selectors cannot cross a shadow boundary.
+        // Walk iteratively even if the first queried element is very deep.
+        for (var node = element; node is not null; node = node.ParentElement)
+        {
+            if (_ancestorKeys.TryGetValue(node, out var prefix))
+            {
+                keys |= prefix;
+                break;
+            }
+            if (node.Id is { Length: > 0 } id) keys |= TokenBit(id);
+            foreach (var name in node.ClassList) keys |= TokenBit(name);
+        }
+        return _ancestorKeys[element] = keys;
     }
 
     private static IElement? Previous(IElement element, char relation, IElement? scopeHost) => ReferenceEquals(element, scopeHost)
@@ -738,7 +852,7 @@ internal sealed partial class HtmlStyles
         return false;
     }
 
-    private static HtmlStyle DefaultStyle(IElement element, HtmlStyle parent, bool dark, bool generated)
+    private static HtmlStyle DefaultStyle(IElement element, in HtmlStyle parent, bool dark, bool generated)
     {
         var style = new HtmlStyle(parent.Text)
         {
@@ -988,7 +1102,7 @@ internal sealed partial class HtmlStyles
         }
     }
 
-    private void ReadRules(ReadOnlySpan<char> css, ref int order, string[] media, IElement? link, int depth, bool starting = false)
+    private static void ReadRules(ReadOnlySpan<char> css, ParsedSheet sheet, string[] media, IElement? link, int depth, bool starting = false)
     {
         if (depth > 32) return;
         while (!(css = css.TrimStart()).IsEmpty)
@@ -1008,20 +1122,20 @@ internal sealed partial class HtmlStyles
             if (closing < 0)
                 break;
             if (!isAtRule)
-                ReadStyleBlock(selectors, css[..closing], ref order, media, link, depth, starting);
+                ReadStyleBlock(selectors, css[..closing], sheet, media, link, depth, starting);
             else if (selectors.TrimEnd().Equals("@starting-style", StringComparison.OrdinalIgnoreCase))
-                ReadRules(css[..closing], ref order, media, link, depth + 1, starting: true);
+                ReadRules(css[..closing], sheet, media, link, depth + 1, starting: true);
             else if (selectors.StartsWith("@supports", StringComparison.OrdinalIgnoreCase) && selectors.Length > 9 &&
                      (char.IsWhiteSpace(selectors[9]) || selectors[9] == '(') && SupportsCondition(selectors[9..].Trim().ToString()))
-                ReadRules(css[..closing], ref order, media, link, depth + 1, starting);
+                ReadRules(css[..closing], sheet, media, link, depth + 1, starting);
             else if (selectors.StartsWith("@layer", StringComparison.OrdinalIgnoreCase) &&
                      (selectors.Length == 6 || char.IsWhiteSpace(selectors[6])))
-                ReadRules(css[..closing], ref order, media, link, depth + 1, starting);
+                ReadRules(css[..closing], sheet, media, link, depth + 1, starting);
             else if (selectors.StartsWith("@keyframes", StringComparison.OrdinalIgnoreCase) && selectors.Length > 10 && char.IsWhiteSpace(selectors[10]))
-                ReadKeyframes(selectors[10..].Trim().ToString(), css[..closing], media);
+                ReadKeyframes(sheet, selectors[10..].Trim().ToString(), css[..closing], media);
             else if (selectors.StartsWith("@media", StringComparison.OrdinalIgnoreCase) && selectors.Length > 6 &&
                      (char.IsWhiteSpace(selectors[6]) || selectors[6] == '('))
-                ReadRules(css[..closing], ref order, [.. media, selectors[6..].Trim().ToString()], link, depth + 1, starting);
+                ReadRules(css[..closing], sheet, [.. media, selectors[6..].Trim().ToString()], link, depth + 1, starting);
             css = css[(closing + 1)..];
         }
     }
@@ -1034,6 +1148,13 @@ internal sealed partial class HtmlStyles
         styles.BeginLayout(metrics.Width, metrics.Height, null, null, null, viewportRange: metrics.ViewportRange,
             reducedMotion: reducedMotion);
         return styles.MatchesMedia(StripComments(media));
+    }
+
+    private bool MatchesAllMedia(string[] queries)
+    {
+        foreach (var query in queries)
+            if (!MatchesMedia(query)) return false;
+        return true;
     }
 
     private bool MatchesMedia(string media)
@@ -1108,7 +1229,8 @@ internal sealed partial class HtmlStyles
         return true;
     }
 
-    private static string StripComments(string css) => Comments.Replace(css, static match => match.Value[0] == '/' ? "" : match.Value);
+    private static string StripComments(string css) => !css.Contains("/*", StringComparison.Ordinal) ? css :
+        Comments.Replace(css, static match => match.Value[0] == '/' ? "" : match.Value);
 
     private static string DecodeCssString(string text)
     {
@@ -2655,13 +2777,30 @@ internal sealed partial class HtmlStyles
         int Order, Declaration[] Declarations, string[] Media, string? Pseudo, bool Starting = false)
     {
         internal IElement? Link { get; set; }
-        internal string Key => Parts[^1].Key;
+        internal int SheetIndex { get; set; }
+        internal string Key { get; } = Parts[^1].Key;
+        internal ulong AncestorKeys { get; } = RequiredKeys(Parts, Combinators);
+
+        private static ulong RequiredKeys(Compound[] parts, char[] combinators)
+        {
+            ulong keys = 0;
+            // Restrict the filter to the uninterrupted parent/ancestor suffix.
+            // :host(...) and functional selectors are verified by the full matcher.
+            for (var i = combinators.Length - 1; i >= 0 && combinators[i] is ' ' or '>'; i--)
+            {
+                if (parts[i].IsHost) break;
+                foreach (var id in parts[i].Ids) keys |= TokenBit(id);
+                foreach (var name in parts[i].Classes) keys |= TokenBit(name);
+            }
+            return keys;
+        }
 
         internal static int Compare(Rule x, Rule y)
         {
             var compare = x.IdCount.CompareTo(y.IdCount);
             if (compare == 0) compare = x.ClassCount.CompareTo(y.ClassCount);
             if (compare == 0) compare = x.TagCount.CompareTo(y.TagCount);
+            if (compare == 0) compare = x.SheetIndex.CompareTo(y.SheetIndex);
             return compare == 0 ? x.Order.CompareTo(y.Order) : compare;
         }
 

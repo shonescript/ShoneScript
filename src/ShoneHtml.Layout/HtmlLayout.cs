@@ -401,10 +401,10 @@ public sealed partial class HtmlLayout
         _timeline.Begin(animationTime);
         _measure = measure;
         _styles.BeginEntries(ReferenceEquals(_document, document) ? _result?.UsedLayout : null, animationTime);
+        var refreshStyles = _result is null || !ReferenceEquals(_document, document) || _version != version ||
+            _externalStyleSheet != externalStyleSheet || _scriptingEnabled != scriptingEnabled;
         _result = null;
-        if (!ReferenceEquals(_document, document) || _version != version || _externalStyleSheet != externalStyleSheet ||
-            _scriptingEnabled != scriptingEnabled)
-            _styles.Update(document, externalStyleSheet, scriptingEnabled);
+        if (refreshStyles) _styles.Update(document, externalStyleSheet, scriptingEnabled);
         _scriptingEnabled = scriptingEnabled;
         _document = document;
         _version = version;
@@ -486,6 +486,22 @@ public sealed partial class HtmlLayout
         private int _intrinsicDepth;
         private int _flexHeightDepth, _flexLayoutDepth;
         private IElement? _viewportOverflowSource;
+
+        // Intrinsic and flex-height probes walk the same descendants as the final
+        // layout. Width constraints change their boxes, not the DOM cascade. Store
+        // only probed styles, before blockification or used-size adjustments, and
+        // never carry them across builds or into the separate SVG/CSSOM cascade.
+        private Dictionary<IElement, ProbeStyle>? _probeStyles;
+        private sealed record ProbeStyle(HtmlStyle Style);
+
+        private HtmlStyle ChildStyle(IElement element, in HtmlStyle parent)
+        {
+            if (_probeStyles is not null && _probeStyles.TryGetValue(element, out var cached)) return cached.Style;
+            var style = styles.Compute(element, parent, _rootFont);
+            if (_probing && (_probeStyles ??= new(ReferenceEqualityComparer.Instance)).Count < 1024)
+                _probeStyles.Add(element, new(style));
+            return style;
+        }
 
         internal HtmlLayoutResult Build(IDocument document, double width, double viewportHeight)
         {
@@ -722,7 +738,7 @@ public sealed partial class HtmlLayout
             HtmlStyle? rootStyle = null, double? forceWidth = null, double? forceHeight = null)
         {
             frame = default;
-            var style = rootStyle ?? styles.Compute(element, parent, _rootFont);
+            var style = rootStyle ?? ChildStyle(element, parent);
             ResolveCharacterSizes(ref style);
             if (isRoot)
                 _rootFont = style.Text.FontSize;
@@ -1465,7 +1481,7 @@ public sealed partial class HtmlLayout
                         }, default));
                     else if (node is IElement child)
                     {
-                        var item = styles.Compute(child, parent, _rootFont);
+                        var item = ChildStyle(child, parent);
                         if (item.Display == HtmlDisplay.None) continue;
                         if (item.Display == HtmlDisplay.Contents) { Collect(child, item, depth + 1); continue; }
                         ResolveCharacterSizes(ref item);

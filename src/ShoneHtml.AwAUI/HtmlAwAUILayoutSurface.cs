@@ -773,7 +773,9 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         }
         PaintVersion++;
         LayoutVersion++;
-        _result = null;
+        // A synchronous geometry read can already have flushed the last edit in
+        // this turn. Keep that result so the render does not republish its boxes.
+        if (_layoutRevision != _page.LayoutRevision) _result = null;
         _frame = null;
         if (SurfaceRef.Current is DrawingSurfaceElement surface) surface.InvalidateLayout();
     }
