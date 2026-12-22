@@ -216,6 +216,19 @@ internal static class Program
                 }
 
                 if (site.Key == "hainan-tax") Console.WriteLine("Hainan console: " + string.Join(" || ", consoleMessages));
+                if (Environment.GetEnvironmentVariable("SC_DEBUG_CONSOLE") == "1")
+                    foreach (var line in consoleMessages.Take(40)) Console.WriteLine("CONSOLE " + site.Key + ": " + line);
+                if (Environment.GetEnvironmentVariable("SC_DIAG_JS") is { Length: > 0 } diagSource && browser.Page is { } diagPage)
+                {
+                    var diagHost = typeof(HtmlPage).GetField("_scripts", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.GetValue(diagPage);
+                    var diagElement = diagPage.Document.CreateElement("script");
+                    var diagMethod = diagHost?.GetType().GetMethod("RunInlineScript", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+                    try { diagMethod?.Invoke(diagHost, [diagElement, diagSource, 997, false]); }
+                    catch (Exception diagError) { Console.WriteLine("SC_DIAG_ERR=" + diagError); }
+                    Console.WriteLine("SC_DIAG=" + diagPage.Document.Body?.GetAttribute("data-diag") + " host=" + diagHost?.GetType().Name + " method=" + diagMethod?.Name);
+                    if (Environment.GetEnvironmentVariable("SC_DUMP_HTML") is { Length: > 0 } dumpPath)
+                        File.WriteAllText(Path.Combine(dumpPath, $"jaunt-{site.Key}.html"), diagPage.Document.DocumentElement?.OuterHtml ?? "");
+                }
                 HtmlScriptError[] snapshot;
                 lock (errors) snapshot = [.. errors];
                 var metrics = Measure(site, engine, browser, view, snapshot, stopwatch);
