@@ -27,7 +27,8 @@ public sealed partial class HtmlLayout
             var inset = Insets(style, reference, false);
             if (ContentSize(style.Width, reference, style.Text.FontSize, style.BorderBox, inset) is { } fixedWidth)
                 return inset + Limit(fixedWidth, style.MinWidth, style.MaxWidth, reference, style.Text.FontSize, style.BorderBox, inset);
-            if (_intrinsicDepth >= 48) return EstimateWidth(child.Element, style, reference);
+            if (_intrinsicDepth >= 48 || !System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack())
+                return EstimateWidth(child.Element, style, reference);
 
             var saved = (_probing, _maxContentProbe, _minContentProbe);
             _intrinsicDepth++;

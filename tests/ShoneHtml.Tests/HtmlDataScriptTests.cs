@@ -89,7 +89,7 @@ public sealed class HtmlDataScriptTests
     }
 
     [Fact]
-    public async Task InvalidAndModuleDataScriptsFailWithoutEchoingPayloadOrBlockingTheParser()
+    public async Task InvalidDataScriptsFailWithoutEchoingPayloadOrBlockingTheParser()
     {
         var errors = new List<HtmlScriptError>();
         using var browser = Trusted(errors);
@@ -104,7 +104,7 @@ public sealed class HtmlDataScriptTests
             <script src="data:text/javascript;base64,secret!"></script>
             <script src="data:text/javascript,document.title='secret%XY'"></script>
             <script src="data:text/javascript,document.title='secret%FF'"></script>
-            <script type="module" src="data:text/javascript,document.title='secret'"></script>
+            <script type="module" src="data:text/plain,document.title='secret'"></script>
             <script>document.title += 'B';</script>
             """).WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal("EBL", browser.Page!.Title);

@@ -24,12 +24,90 @@ internal sealed record CssFade(CssFade? Parent, CssEntryClock Clock, CssTransiti
 
 internal sealed partial class HtmlStyles
 {
+    private readonly record struct RuleConditions(string[] Media, bool Starting = false, ContainerQuery? Container = null)
+    {
+        internal bool TryGroup(ReadOnlySpan<char> header, out RuleConditions nested)
+        {
+            nested = this;
+            header = header.TrimEnd();
+            if (header.Equals("@starting-style", StringComparison.OrdinalIgnoreCase))
+                nested = this with { Starting = true };
+            else if (header.StartsWith("@layer", StringComparison.OrdinalIgnoreCase) &&
+                     (header.Length == 6 || char.IsWhiteSpace(header[6]))) return true;
+            else if (Group(header, "@supports")) return SupportsCondition(header[9..].Trim().ToString());
+            else if (Group(header, "@media"))
+                nested = this with { Media = [.. Media, header[6..].Trim().ToString()] };
+            else if (Group(header, "@container") && ContainerQuery.Parse(header[10..].Trim(), Container) is { } query)
+                nested = this with { Container = query };
+            else return false;
+            return true;
+
+            static bool Group(ReadOnlySpan<char> text, string name) => text.Length > name.Length &&
+                text.StartsWith(name, StringComparison.OrdinalIgnoreCase) && (char.IsWhiteSpace(text[name.Length]) || text[name.Length] == '(');
+        }
+    }
+
+    // Share the parent list, as if each & were :is(parent-list). This avoids both
+    // Cartesian products of lists and exponential string growth from repeated &.
+    private sealed class NestingSelectors
+    {
+        internal readonly List<Rule> Rules = [];
+        internal Rule MostSpecific = null!;
+    }
+
+    private static void ReadStyleRule(ReadOnlySpan<char> selectors, ReadOnlySpan<char> body, ParsedSheet sheet,
+        RuleConditions conditions, IElement? link, int depth, NestingSelectors? parents = null)
+    {
+        if (depth > 32) return;
+        NestingSelectors? group = body.Contains('{') ? new() : null;
+        Declaration[] declarations = group is null ? ReadDeclarations(body) : [];
+        if (group is null && declarations.Length == 0) return;
+        while (!selectors.IsEmpty)
+        {
+            var comma = FindDelimiter(selectors, ",");
+            var text = (comma < 0 ? selectors : selectors[..comma]).Trim();
+            selectors = comma < 0 ? [] : selectors[(comma + 1)..];
+            if (text.IsEmpty) continue;
+            if (parents is not null && !HasNestingSelector(text)) text = string.Concat("& ", text);
+            if (!Rule.TryParse(text, declarations, conditions.Media, sheet.Order, out var rule, conditions.Starting, parents)) continue;
+            rule.SheetIndex = sheet.Index;
+            rule.Link = link;
+            rule.Container = conditions.Container;
+            if (group is null) sheet.Rules.Add(rule);
+            else
+            {
+                if (group.Rules.Count == 0 || Rule.Compare(rule, group.MostSpecific) > 0) group.MostSpecific = rule;
+                group.Rules.Add(rule);
+            }
+        }
+        if (group is null) sheet.Order++;
+        else if (group.Rules.Count > 0) ReadStyleBlock(group, body, sheet, conditions, link, depth);
+    }
+
+    private static bool HasNestingSelector(ReadOnlySpan<char> text)
+    {
+        if (!text.Contains('&')) return false;
+        var quote = '\0';
+        var brackets = 0;
+        for (var i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (c == '\\') { i++; continue; }
+            if (quote != '\0') { if (c == quote) quote = '\0'; continue; }
+            if (c is '\'' or '"') quote = c;
+            else if (c == '[') brackets++;
+            else if (c == ']') brackets--;
+            else if (c == '&' && brackets == 0) return true;
+        }
+        return false;
+    }
+
     // Keep declaration runs on either side of nested blocks in their original source order.
-    private static void ReadStyleBlock(ReadOnlySpan<char> selectors, ReadOnlySpan<char> body, ParsedSheet sheet, string[] media, IElement? link, int depth, bool starting)
+    private static void ReadStyleBlock(NestingSelectors selectors, ReadOnlySpan<char> body, ParsedSheet sheet,
+        RuleConditions conditions, IElement? link, int depth)
     {
         if (depth > 32) return;
         var offset = 0;
-        if (!body.Contains('{')) offset = body.Length;
         while (offset < body.Length)
         {
             var next = FindDelimiter(body[offset..], ";{");
@@ -40,39 +118,34 @@ internal sealed partial class HtmlStyles
                 offset = open + 1;
                 continue;
             }
-            AddRules(selectors, body[..offset], sheet, media, link, starting);
+            Emit(body[..offset]);
             var header = body[offset..open].Trim();
             body = body[(open + 1)..];
             var end = EndBlock(body);
             if (end < 0) return;
-            if (header.Equals("@starting-style", StringComparison.OrdinalIgnoreCase))
-                ReadStyleBlock(selectors, body[..end], sheet, media, link, depth + 1, true);
-            else if (header is "&")
-                ReadStyleBlock(selectors, body[..end], sheet, media, link, depth + 1, starting);
-            else if (header.StartsWith("@media", StringComparison.OrdinalIgnoreCase) && header.Length > 6 &&
-                     (char.IsWhiteSpace(header[6]) || header[6] == '('))
-                ReadStyleBlock(selectors, body[..end], sheet, [.. media, header[6..].Trim().ToString()], link, depth + 1, starting);
+            if (header.StartsWith("@"))
+            {
+                if (conditions.TryGroup(header, out var nested))
+                    ReadStyleBlock(selectors, body[..end], sheet, nested, link, depth + 1);
+            }
+            else ReadStyleRule(header, body[..end], sheet, conditions, link, depth + 1, selectors);
             body = body[(end + 1)..];
             offset = 0;
         }
-        AddRules(selectors, body, sheet, media, link, starting);
-    }
+        Emit(body);
 
-    private static void AddRules(ReadOnlySpan<char> selectors, ReadOnlySpan<char> body, ParsedSheet sheet, string[] media, IElement? link, bool starting)
-    {
-        var declarations = ReadDeclarations(body);
-        if (declarations.Length == 0) return;
-        while (!selectors.IsEmpty)
+        void Emit(ReadOnlySpan<char> run)
         {
-            var comma = FindDelimiter(selectors, ",");
-            var text = comma < 0 ? selectors : selectors[..comma];
-            selectors = comma < 0 ? [] : selectors[(comma + 1)..];
-            if (!Rule.TryParse(text, declarations, media, sheet.Order, out var rule, starting)) continue;
-            rule.SheetIndex = sheet.Index;
-            rule.Link = link;
-            sheet.Rules.Add(rule);
+            if (run.IsEmpty || selectors.Rules.Count > sheet.RemainingNestedRules) return;
+            var declarations = ReadDeclarations(run);
+            if (declarations.Length == 0) return;
+            // Limit amplification from a long selector list followed by many runs.
+            sheet.RemainingNestedRules -= selectors.Rules.Count;
+            foreach (var rule in selectors.Rules)
+                sheet.Rules.Add(rule with { Declarations = declarations, Media = conditions.Media,
+                    Starting = conditions.Starting, Container = conditions.Container, Order = sheet.Order });
+            sheet.Order++;
         }
-        sheet.Order++;
     }
 
     private HtmlUsedLayout? _priorBoxes;

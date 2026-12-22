@@ -17,6 +17,7 @@ internal sealed partial class HtmlScriptHost
         BindDomCapabilityMethods();
         BindObserverConstructors();
         BindDataConstructors();
+        BindFontFaceSet();
         BindMediaConstructors();
         BindAnimations();
         BindDomExceptionAndPlugins();
@@ -493,7 +494,7 @@ internal sealed partial class HtmlScriptHost
     private void ReflectCompatibilityMediaProperty(JsObject prototype, string property) =>
         Accessor(prototype, property, _ => JsValue.From(""), (_, _) => { });
 
-    internal void QueueMediaTask(Action action) => PostTask("media", action);
+    internal bool QueueMediaTask(Action action) => PostTask("media", action);
 
     private JsValue ResolvedPromise()
     {
@@ -709,21 +710,83 @@ internal sealed partial class HtmlScriptHost
             });
     }
 
+    private sealed class MediaQueryList(string media) : StandaloneEventTarget
+    {
+        public string Media => media;
+        public bool LastMatch;
+        public JsValue OnChange = JsValue.Null;
+    }
+
+    // Keep only observed lists alive. Feature detection often creates many one-shot queries.
+    private readonly HashSet<MediaQueryList> _mediaQueries = [];
+    private HtmlLayoutMetrics _mediaViewport;
+    private bool _mediaMotion, _mediaQueued;
+
+    private HtmlLayoutMetrics MediaViewport()
+    {
+        var metrics = _page.GetLayoutMetrics();
+        return new(metrics.Width, metrics.Height) { ViewportRange = metrics.ViewportRange };
+    }
+
+    private void ObserveMedia(MediaQueryList list)
+    {
+        if (list.OnChange.Data is not JsFunction && !(_listeners.TryGetValue(list, out var types) &&
+            types.TryGetValue("change", out var listeners) && listeners.Count != 0))
+        {
+            _mediaQueries.Remove(list);
+            return;
+        }
+        if (!_mediaQueries.Add(list)) return;
+        var viewport = MediaViewport();
+        var motion = _page.PrefersReducedMotion;
+        if (_mediaQueries.Count == 1) (_mediaViewport, _mediaMotion) = (viewport, motion);
+        list.LastMatch = HtmlStyles.MatchHostMedia(list.Media, viewport, motion);
+    }
+
+    internal void QueueMediaChanges()
+    {
+        _dedicatedJs?.QueueMediaChanges();
+        PollMediaChanges();
+    }
+
+    private void PollMediaChanges()
+    {
+        if (_mediaQueued || _mediaQueries.Count == 0 || _page.Lifetime.IsCancellationRequested ||
+            (_mediaMotion == _page.PrefersReducedMotion && _mediaViewport == MediaViewport())) return;
+        _mediaQueued = true;
+        if (!PostTask("media queries", () =>
+        {
+            _mediaQueued = false;
+            _mediaViewport = MediaViewport();
+            _mediaMotion = _page.PrefersReducedMotion;
+            foreach (var list in _mediaQueries.ToArray())
+            {
+                var match = HtmlStyles.MatchHostMedia(list.Media, _mediaViewport, _mediaMotion);
+                if (match == list.LastMatch) continue;
+                list.LastMatch = match;
+                var evt = NewEvent("change", false, false);
+                EntryField(evt, "media", JsValue.From(list.Media));
+                EntryField(evt, "matches", JsValue.From(match));
+                Dispatch(list, evt);
+                ObserveMedia(list); // A once listener may have been removed during dispatch.
+            }
+        })) _mediaQueued = false;
+    }
+
     private void BindMatchMedia()
     {
         Global("matchMedia", 1, (_, args) =>
         {
             var query = Arg(args, 0).ToJsString().Trim();
             var media = query.Length == 0 ? "not all" : query;
-            var matches = query.Contains("prefers-reduced-motion", StringComparison.OrdinalIgnoreCase)
-                ? HtmlStyles.MatchHostMedia(query, _page.GetLayoutMetrics(), _page.PrefersReducedMotion)
-                : query.Contains("width", StringComparison.OrdinalIgnoreCase) ||
-                    query.Contains("display-mode: browser", StringComparison.OrdinalIgnoreCase) ||
-                    query.Contains("color-gamut: srgb", StringComparison.OrdinalIgnoreCase);
-            var result = NewEventTarget();
+            var result = new MediaQueryList(media) { Prototype = _eventTargetPrototype };
             result.DefineOwnProperty("media", PropertyDescriptor.Data(JsValue.From(media), configurable: true));
-            result.DefineOwnProperty("matches", PropertyDescriptor.Data(JsValue.From(matches), configurable: true));
-            result.DefineOwnProperty("onchange", PropertyDescriptor.Data(JsValue.Null, writable: true, configurable: true));
+            Accessor(result, "matches", _ => JsValue.From(HtmlStyles.MatchHostMedia(media, _page.GetLayoutMetrics(), _page.PrefersReducedMotion)));
+            Accessor(result, "onchange", _ => result.OnChange, (_, value) =>
+            {
+                result.OnChange = value.Data is JsFunction ? value : JsValue.Null;
+                ObserveMedia(result);
+            });
             foreach (var name in new[] { "addListener", "removeListener" })
             {
                 var method = (JsFunction)_eventTargetPrototype.Get(name == "addListener" ? "addEventListener" : "removeEventListener").Data!;

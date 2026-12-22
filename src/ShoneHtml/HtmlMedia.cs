@@ -348,11 +348,23 @@ internal sealed class HtmlMedia(HtmlPage page, IElement element)
         if (UpdateVolume(volume, muted) && changedMute) _mutedDirty = true;
     }
 
+    private bool _volumeChangeQueued;
+
     private bool UpdateVolume(double volume, bool muted)
     {
         if (!double.IsFinite(volume) || volume is < 0 or > 1 || (Volume == volume && Muted == muted)) return false;
         (Volume, Muted) = (volume, muted);
-        Notify("volumechange");
+        // Volume belongs to the element, not the current source. Publish its latest
+        // value once, leaving room for further changes made by the listener itself.
+        if (!_volumeChangeQueued && page.ScriptHost is { } host)
+        {
+            _volumeChangeQueued = true;
+            if (!host.QueueMediaTask(() =>
+            {
+                _volumeChangeQueued = false;
+                page.DispatchEvent(Element, "volumechange", bubbles: false);
+            })) _volumeChangeQueued = false;
+        }
         return true;
     }
 

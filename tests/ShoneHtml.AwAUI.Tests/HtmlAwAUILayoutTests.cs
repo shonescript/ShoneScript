@@ -224,11 +224,21 @@ public sealed class HtmlAwAUILayoutTests
     [InlineData("cover", true, true)]
     [InlineData("contain", false, true)]
     [InlineData("contain", false, false, true)]
-    public async Task DynamicCssLoadsOneRelativeBackgroundAndRepaints(string sizing, bool fillsCorner, bool shorthand, bool embedded = false)
+    [InlineData("contain", false, false, false, "-moz-image-set")]
+    [InlineData("cover", true, true, false, "-webkit-image-set")]
+    [InlineData("contain", false, true, false, "image-set")]
+    public async Task DynamicCssLoadsOneRelativeBackgroundAndRepaints(string sizing, bool fillsCorner, bool shorthand,
+        bool embedded = false, string? imageSet = null)
     {
         var url = embedded ? "data:image/png;base64," + Convert.ToBase64String(
             Sdcb.SimdCodecs.Png.PngWriter.Encode([255, 0, 0, 255, 255, 0, 0, 255], 2, 1)) : "/wall.svg";
-        var image = shorthand ? $"background:url(\"{url}\") center/{sizing} no-repeat" : $"background-image:url(\"{url}\")";
+        var source = imageSet switch
+        {
+            null => $"url(\"{url}\")",
+            "image-set" => $"image-set(\"/unused.svg\" 2x, \"{url}\" 1x)",
+            _ => $"{imageSet}(url(/unused.svg) 2x, url(\"{url}\") 1x)"
+        };
+        var image = shorthand ? $"background:{source} center/{sizing} no-repeat" : $"background-image:{source}";
         var longhands = shorthand ? "" : $"background-size:{sizing};background-position:center;background-repeat:no-repeat";
         await using var server = new StaticHtmlServer($$"""
             <style>body{margin:0;background:white} .tile{width:80px;height:80px;{{longhands}}}</style>

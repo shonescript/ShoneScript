@@ -55,7 +55,14 @@ public sealed partial class HtmlAwAUILayoutSurface
             {
                 ScriptMode = HtmlBrowserScriptMode.TrustedInProcess,
                 UserAgent = parent.Options.UserAgent,
+                MaximumResponseBytes = parent.Options.MaximumResponseBytes,
+                MaximumPageResourceBytes = parent.Options.MaximumPageResourceBytes,
                 MaximumPageResources = parent.Options.MaximumPageResources,
+                MaximumPageImagePixels = parent.Options.MaximumPageImagePixels,
+                MaximumDocumentNodes = parent.Options.MaximumDocumentNodes,
+                MaximumDocumentDepth = parent.Options.MaximumDocumentDepth,
+                MaximumHistoryEntries = parent.Options.MaximumHistoryEntries,
+                RequestTimeout = parent.Options.RequestTimeout,
                 ScriptOptions = new HtmlPageOptions
                 {
                     ScriptEngine = parent.ScriptEngine,
@@ -64,6 +71,11 @@ public sealed partial class HtmlAwAUILayoutSurface
                     MaximumExecutionSteps = parent.Options.ScriptOptions.MaximumExecutionSteps,
                     ScriptTimeout = parent.Options.ScriptOptions.ScriptTimeout,
                     PageScriptTimeout = parent.Options.ScriptOptions.PageScriptTimeout,
+                    MaximumTimers = parent.Options.ScriptOptions.MaximumTimers,
+                    AllowMissingPerformanceMarks = parent.Options.ScriptOptions.AllowMissingPerformanceMarks,
+                    CaptureShoneJsDepthDiagnostics = parent.Options.ScriptOptions.CaptureShoneJsDepthDiagnostics,
+                    OnOwnerTaskCompleted = parent.Options.ScriptOptions.OnOwnerTaskCompleted,
+                    OnConsoleOutput = parent.Options.ScriptOptions.OnConsoleOutput,
                     OnScriptError = parent.Options.ScriptOptions.OnScriptError
                 },
                 GetLayoutMetrics = () => new(Bounds.Width, Bounds.Height),

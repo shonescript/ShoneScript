@@ -15,7 +15,7 @@ public readonly record struct HtmlDrawItem(Rect Bounds, IElement Element, Color?
     Rect? ImageBounds = null, Rect? ControlBounds = null, bool Fixed = false, HtmlScrollRegion? ScrollParent = null,
     double Opacity = 1, double BorderRadius = 0)
 {
-    internal int RootStackLevel { get; init; }
+    internal int PaintLayer { get; init; }
     internal bool IsEllipse { get; init; }
     internal string? Pseudo { get; init; }
     internal HtmlSticky? Sticky { get; init; }
@@ -372,6 +372,7 @@ public sealed partial class HtmlLayout
     private const int MeasurementTextLimit = 128;
     private readonly Dictionary<MeasureKey, Size> _measurements = new();
     private HtmlStyles _styles = new();
+    internal Func<HtmlStyles, bool>? PrepareFonts { get; set; }
     private IDocument? _document;
     private long _version;
     private double _width, _height;
@@ -424,6 +425,7 @@ public sealed partial class HtmlLayout
         BeginStyles();
         try
         {
+            if (PrepareFonts?.Invoke(_styles) == true) _measurements.Clear();
             _result = new Builder(_styles, Measure, imageSize, _timeline).Build(document, width, viewportHeight);
             return _result;
         }
@@ -501,6 +503,8 @@ public sealed partial class HtmlLayout
 
         private HtmlStyle ChildStyle(IElement element, in HtmlStyle parent)
         {
+            // A probe may have used a different container width than the final pass.
+            if (parent.Containers is not null) return styles.Compute(element, parent, _rootFont);
             if (_probeStyles is not null && _probeStyles.TryGetValue(element, out var cached)) return cached.Style;
             var style = styles.Compute(element, parent, _rootFont);
             if (_probing && (_probeStyles ??= new(ReferenceEqualityComparer.Instance)).Count < 1024)
@@ -541,13 +545,10 @@ public sealed partial class HtmlLayout
             List<HtmlScrollRegion> regions = [];
             // Fixed and absolutely positioned descendants share the root stacking order.
             // Keep their coordinate systems separate when computing scroll extent.
+            var layers = plane.AssignPaintLayers(_fixed.Plane);
             var extent = Flatten(plane, result, regions, false);
-            if (_fixed.Plane.Items.Count != 0)
-            {
-                Flatten(_fixed.Plane, result, regions, true);
-                result = result.OrderBy(item => item.RootStackLevel).ToList();
-            }
-            return new(Math.Max(width, extent.X), Math.Max(viewport.Y, extent.Y), [.. result], [.. regions],
+            if (_fixed.Plane.Items.Count != 0) Flatten(_fixed.Plane, result, regions, true);
+            return new(Math.Max(width, extent.X), Math.Max(viewport.Y, extent.Y), InPaintOrder(result, layers), [.. regions],
                 ViewportOverflow(viewportX), ViewportOverflow(viewportY))
             { UsedLayout = _used, ViewportSize = new(width, viewportHeight), Timeline = timeline, TimelineTime = timeline.ChangeTime };
 
@@ -605,6 +606,19 @@ public sealed partial class HtmlLayout
                 return;
             }
             if (value.Length != 0) frame.Content.AddText(value, frame.Element, generated);
+        }
+
+        // Stable distribution preserves the existing flow/float order within each layer.
+        // Paint and hit testing share this one array; geometry stays in its original plane.
+        private static HtmlDrawItem[] InPaintOrder(List<HtmlDrawItem> items, int layers)
+        {
+            if (layers <= 1) return [.. items];
+            var offsets = new int[layers + 1];
+            foreach (var item in items) offsets[item.PaintLayer + 1]++;
+            for (var i = 1; i < layers; i++) offsets[i] += offsets[i - 1];
+            var result = new HtmlDrawItem[items.Count];
+            foreach (var item in items) result[offsets[item.PaintLayer]++] = item;
+            return result;
         }
 
         private Point Flatten(Plane plane, List<HtmlDrawItem> result, List<HtmlScrollRegion> regions, bool fixedPosition)
@@ -668,9 +682,7 @@ public sealed partial class HtmlLayout
                         current.Include(original.Right, original.Bottom);
                     }
                     pending.Push(current);
-                    // Even a zero-z paint group is an atomic root stack entry. A descendant
-                    // z-index changes order within it, not relative to viewport-fixed siblings.
-                    child.RootStackLevel = effectGroup is not null || current.RootStackLevel != 0 ? current.RootStackLevel : entry.ZIndex;
+                    if (nested.ContentLayer < 0) child.BackgroundLayer = child.ContentLayer = current.ContentLayer;
                     pending.Push(child);
                     continue;
                 }
@@ -684,7 +696,7 @@ public sealed partial class HtmlLayout
                     var control = entry.Item.ControlBounds?.Offset(current.X, current.Y);
                     var item = entry.Item with
                     {
-                        Bounds = moved, Fixed = current.Fixed, RootStackLevel = current.RootStackLevel,
+                        Bounds = moved, Fixed = current.Fixed, PaintLayer = current.Next == 1 ? current.BackgroundLayer : current.ContentLayer,
                         ScrollParent = ownScrollBox ? current.Parent : clip,
                         Sticky = ownScrollBox || current.Region is null ? current.Sticky : null,
                         Geometry = current.Transform == CssTransform.Identity && current.Motion is null ? null : new(current.Transform, layout, image, control, current.Motion),
@@ -736,7 +748,7 @@ public sealed partial class HtmlLayout
                     regions.Add(region);
                 }
                 return new(nested.PaintItems, x, y, parent, region, nested.Scroll ?? default, transform, motion, sticky,
-                    effectGroup, isFixed, nested.ViewportFixed);
+                    effectGroup, isFixed, nested.ViewportFixed, nested.BackgroundLayer, nested.ContentLayer);
             }
         }
 
@@ -806,7 +818,7 @@ public sealed partial class HtmlLayout
                 flow.FlushLine();
                 margin = margin with { Top = flow.BlockStart(margin.Top, style.Clear) };
             }
-            var contentPlane = isolated ? new Plane() : flow.Plane;
+            var contentPlane = isolated ? new Plane { StackingContext = containsFixed } : flow.Plane;
             var available = Math.Max(0, flow.Width - margin.Horizontal);
             var preferred = ContentSize(style.Width, flow.Width, font, style.BorderBox, insets.Horizontal);
             var explicitHeight = ContentSize(style.Height, flow.ExplicitHeight, font, style.BorderBox, insets.Vertical);
@@ -897,6 +909,8 @@ public sealed partial class HtmlLayout
                 }
                 if (gutter) contentWidth = Math.Max(0, contentWidth - HtmlScrollRegion.BarSize);
             }
+            if (style.IsQueryContainer && style.Containers is { } container)
+                style.Containers = container with { Width = contentWidth };
             var columns = replacement is null && style.Display is HtmlDisplay.Block or HtmlDisplay.InlineBlock && element.LocalName != "table"
                 ? Columns.Create(style, contentWidth, _rootFont) : null;
             var content = new Flow(this, contentPlane, x + insets.Left, y + insets.Top,
@@ -947,6 +961,21 @@ public sealed partial class HtmlLayout
                     var iconWidth = substitute.Control ? 0 : Math.Min(surface.Width, 16);
                     var textBox = new Rect(surface.X + iconWidth, surface.Y, Math.Min(surface.Width - iconWidth, measured.Width), Math.Min(surface.Height, measured.Height));
                     contentPlane.Items.Add(new(new(textBox, element, null, default, 0, alt, style.Text)));
+                }
+                Leave(frame);
+                return false;
+            }
+            // Width probes walk ordinary block wrappers. A nested flex/grid still contributes
+            // its tracks or main-axis sum, not the widest child of an ordinary block. Reuse
+            // the intrinsic cache instead of recursively running full layout during the probe.
+            if (_probing && (!_flexHeightProbe || _intrinsicDepth != 0) && IsContainer(style.Display))
+            {
+                if (frame.ShrinkWidth)
+                {
+                    var intrinsic = _specialDepth + _intrinsicDepth < 9
+                        ? IntrinsicItemWidth(new(element, null, style, margin), flow.Width, _minContentProbe)
+                        : EstimateWidth(element, style, flow.Width);
+                    content.MaxUsedWidth = Math.Max(0, intrinsic - insets.Horizontal);
                 }
                 Leave(frame);
                 return false;
@@ -1018,6 +1047,8 @@ public sealed partial class HtmlLayout
                 plane.Moves = HtmlElementMotion.Moves(style);
                 plane.Effects = HtmlElementMotion.Effects(style);
                 plane.Positioned = style.Position != HtmlPosition.Static;
+                plane.StackingContext |= plane.Effects || style.Position is HtmlPosition.Sticky or HtmlPosition.Fixed ||
+                    plane.Positioned && style.ZIndex is not null;
                 plane.Floating = frame.Floating;
                 plane.AtomicInline = frame.IsAtomic;
                 plane.MayBlur = HtmlElementMotion.Blurs(style);
@@ -1204,10 +1235,10 @@ public sealed partial class HtmlLayout
                     var hasStaticAnchor = false;
                     for (var plane = item.Source; plane != null && plane != context.Plane; plane = plane.Parent)
                     {
-                        // Opacity/clip-path can own paint without owning the containing block.
-                        // Absolute descendants rebase local offsets; viewport-fixed descendants
-                        // keep their separate viewport coordinates inside the paint group.
-                        if ((style.Position == HtmlPosition.Absolute || viewportFixed) && ReferenceEquals(paintPlane, context.Plane) && plane.Effects)
+                        // Effects and z-indexed flex/grid items can own paint without owning the
+                        // containing block. Rebase absolute offsets but keep viewport coordinates
+                        // for fixed descendants inside the stacking context.
+                        if ((style.Position == HtmlPosition.Absolute || viewportFixed) && ReferenceEquals(paintPlane, context.Plane) && plane.StackingContext)
                             paintPlane = plane;
                         if (!viewportFixed && !ReferenceEquals(paintPlane, context.Plane))
                         {
@@ -1226,6 +1257,7 @@ public sealed partial class HtmlLayout
                         }
                     }
                     rendered.Plane.ViewportFixed = viewportFixed && !ReferenceEquals(paintPlane, context.Plane);
+                    rendered.BoxPlane.StackLevel = stackLevel;
                     rendered.Plane.X = (left is { } l ? box.X + l : right is { } r
                         ? box.Right - r - rendered.Width - margin.Horizontal : staticX) + autoX - paintX;
                     rendered.Plane.Y = (top is { } t ? box.Y + t : bottom is { } b
@@ -1438,6 +1470,8 @@ public sealed partial class HtmlLayout
             internal readonly HtmlStyle Style = style;
             internal Edges Margin = margin;
             internal double Main;
+            internal double AutomaticMinimum;
+            internal double FlexBase;
             internal double Weight;
             internal int Row, Column, RowSpan = 1, ColumnSpan = 1;
             internal Rendered? Rendered;
@@ -1523,6 +1557,11 @@ public sealed partial class HtmlLayout
             }
             Walk(child.Element, child.Style, local, rootStyle: child.Style, forceWidth: width, forceHeight: height);
             var boxPlane = plane.Items.Count > 0 && plane.Items[0].Nested is { } nested ? nested : plane;
+            if (child.Style.Position == HtmlPosition.Static && child.Style.ZIndex is { } level && content.IsFlexOrGrid)
+            {
+                boxPlane.StackingContext = true;
+                boxPlane.StackLevel = level;
+            }
             var bounds = boxPlane.Items.Count > 0 ? boxPlane.Items[0].Item.Bounds : default;
             return new(plane, boxPlane, bounds.Width, bounds.Height);
         }
@@ -1592,6 +1631,14 @@ public sealed partial class HtmlLayout
                 var intrinsic = basis ?? Math.Max(0, IntrinsicItemWidth(child, content.Width) - inset);
                 child.Main = inset + Limit(intrinsic, column ? item.MinHeight : item.MinWidth, column ? item.MaxHeight : item.MaxWidth,
                     mainSize, item.Text.FontSize, item.BorderBox, inset);
+                // An explicit flex-basis (including flex:1's zero basis) can start below
+                // the automatic minimum even on a line with positive free space.
+                if (item.FlexBasis is not null && mainSize is not null)
+                {
+                    child.FlexBase = child.Main;
+                    child.AutomaticMinimum = FlexMinimum(child, content, column, style.AlignItems);
+                    child.Main = Math.Max(child.FlexBase, child.AutomaticMinimum);
+                }
                 var outer = child.Main + MainMargin(child, column);
                 var line = lines[^1];
                 if (style.FlexWrap && mainSize is { } available && line.Count > 0 && lineUsed + mainGap + outer > available)
@@ -1609,7 +1656,7 @@ public sealed partial class HtmlLayout
             {
                 var totalGap = mainGap * (line.Count - 1);
                 var occupied = line.Sum(child => child.Main + MainMargin(child, column)) + totalGap;
-                if (mainSize is { } available) FlexSizes(line, available - occupied, column, content);
+                if (mainSize is { } available) FlexSizes(line, available - occupied, column, content, style.AlignItems);
                 occupied = line.Sum(child => child.Main + MainMargin(child, column)) + totalGap;
                 var actualMain = mainSize ?? Math.Max(occupied, content.MinHeight);
                 var free = actualMain - occupied;
@@ -1731,10 +1778,33 @@ public sealed partial class HtmlLayout
             return inset + ControlLineHeight(child.Style);
         }
 
-        private void FlexSizes(List<LayoutChild> line, double remaining, bool column, Flow content)
+        private double FlexMinimum(LayoutChild child, Flow content, bool column, HtmlAlign alignItems)
+        {
+            var item = child.Style;
+            if (column)
+                return item.Height is null && item.MinHeight is null && item.OverflowY == HtmlOverflow.Visible
+                    ? FlexHeight(child, content, FlexCrossWidth(child, content, alignItems)) : 0;
+            return item.Width is null && item.MinWidth is null && item.OverflowX == HtmlOverflow.Visible
+                ? IntrinsicItemWidth(child, content.Width, minimum: true) : 0;
+        }
+
+        private void FlexSizes(List<LayoutChild> line, double remaining, bool column, Flow content, HtmlAlign alignItems)
         {
             var grow = remaining > 0;
-            foreach (var child in line) child.Weight = grow ? child.Style.FlexGrow : child.Style.FlexShrink * child.Main;
+            foreach (var child in line)
+            {
+                // Wrap at the hypothetical minimum, but distribute positive space from
+                // the basis so equal flex:1 siblings still get equal shares when they fit.
+                if (grow && child.Style.FlexGrow > 0 && child.AutomaticMinimum > child.FlexBase)
+                {
+                    remaining += child.Main - child.FlexBase;
+                    child.Main = child.FlexBase;
+                }
+                child.Weight = grow ? child.Style.FlexGrow : child.Style.FlexShrink * child.Main;
+                // With an intrinsic basis only a shrinking line needs a second (min-content) probe.
+                if (remaining < 0 && child.Weight > 0 && child.Style.FlexBasis is null)
+                    child.AutomaticMinimum = FlexMinimum(child, content, column, alignItems);
+            }
             for (var pass = 0; pass < 16 && Math.Abs(remaining) > 0.001; pass++)
             {
                 var total = line.Sum(static child => child.Weight);
@@ -1751,6 +1821,7 @@ public sealed partial class HtmlLayout
                     var proposed = child.Main + delta;
                     var actual = inset + Limit(proposed - inset, column ? item.MinHeight : item.MinWidth,
                         column ? item.MaxHeight : item.MaxWidth, column ? content.ExplicitHeight : content.Width, item.Text.FontSize, item.BorderBox, inset);
+                    actual = Math.Max(actual, child.AutomaticMinimum);
                     exceeded |= Math.Abs(actual - proposed) > 0.001;
                     if (Math.Abs(actual - proposed) > 0.001) child.Weight = 0;
                     consumed += actual - child.Main;
@@ -1989,16 +2060,15 @@ public sealed partial class HtmlLayout
             plane.Items[index] = entry with { Item = entry.Item with { Bounds = bounds } };
         }
 
-        private readonly record struct PaintEntry(HtmlDrawItem Item, Plane? Nested = null, int ZIndex = 0,
+        private readonly record struct PaintEntry(HtmlDrawItem Item, Plane? Nested = null,
             InlinePaint? Inline = null, bool OwnInline = false, bool InlineBox = false, bool SuppressPaint = false);
         private sealed record InlinePaint(IElement Element, HtmlStyle Style, InlinePaint? Parent);
         private readonly record struct ScrollPlane(HtmlOverflow X, HtmlOverflow Y, double IntrinsicRight, double IntrinsicBottom);
         private record struct PaintFrame(IReadOnlyList<PaintEntry> Items, double X, double Y, HtmlScrollRegion? Parent,
             HtmlScrollRegion? Region, ScrollPlane Scroll, CssTransform Transform, HtmlMotion? Motion, HtmlSticky? Sticky,
-            HtmlPaintGroup? EffectGroup, bool Fixed, bool DetachedPosition)
+            HtmlPaintGroup? EffectGroup, bool Fixed, bool DetachedPosition, int BackgroundLayer, int ContentLayer)
         {
             internal int Next;
-            internal int RootStackLevel;
             internal double Right = double.NegativeInfinity;
             internal double Bottom = double.NegativeInfinity;
 
@@ -2027,38 +2097,92 @@ public sealed partial class HtmlLayout
             internal double Y;
             internal ScrollPlane? Scroll;
             internal StickyPlane? Sticky;
-            internal bool Positioned, Floating, AtomicInline;
+            internal bool Positioned, Floating, AtomicInline, StackingContext;
+            internal int BackgroundLayer = -1, ContentLayer = -1;
             internal CssTransform Transform = CssTransform.Identity;
             internal HtmlElementMotion? Animation;
             internal bool Moves, Effects, MayBlur, ViewportFixed;
-            private bool _sort, _hasFloats;
-            internal IReadOnlyList<PaintEntry> PaintItems => !_sort ? Items : Items[0].Nested is null
+            private bool _hasFloats, _deferred;
+            private int _order;
+            internal IReadOnlyList<PaintEntry> PaintItems => !_hasFloats ? Items : Items[0].Nested is null
                 ? Items.Take(1).Concat(Items.Skip(1).OrderBy(PaintOrder)).ToArray()
                 : Items.OrderBy(PaintOrder).ToArray();
 
-            private int _order;
-            private (int ZIndex, int Phase, int Order) PaintOrder(PaintEntry entry)
+            private static int PaintOrder(PaintEntry entry)
             {
-                if (entry.Nested is { Positioned: true } child) return (entry.ZIndex, 3, child._order);
-                // Float controls paint above later in-flow block backgrounds, but below
-                // inline content. Hit testing consumes this same order in reverse.
-                if (!_hasFloats) return (entry.ZIndex, 0, 0);
-                if (entry.Nested is { Floating: true }) return (entry.ZIndex, 1, 0);
-                var inline = entry.InlineBox || entry.Item.Text is not null || entry.Nested is { AtomicInline: true };
-                return (entry.ZIndex, inline ? 2 : 0, 0);
+                // Within the flow layer, floats sit above block backgrounds but below inline content.
+                if (entry.Nested is { Floating: true }) return 1;
+                return entry.InlineBox || entry.Item.Text is not null || entry.Nested is { AtomicInline: true } ? 2 : 0;
+            }
+
+            // Layout planes are coordinate systems, not necessarily stacking contexts. In particular,
+            // a static flex item must not trap a positioned link below an earlier positioned sibling.
+            // Collect in tree order before local float sorting. A z-index:auto relative/absolute box
+            // paints as a unit with its flow content, but its positioned descendants still participate
+            // in the enclosing context. Explicit zero, transforms, effects and sticky/fixed are atomic.
+            internal int AssignPaintLayers(Plane viewportFixed)
+            {
+                var pending = new Stack<Plane>();
+                var scan = new Stack<Plane>();
+                var participants = new List<Plane>();
+                var next = 0;
+                pending.Push(this);
+                while (pending.TryPop(out var context))
+                {
+                    if (context.BackgroundLayer >= 0)
+                    {
+                        // Resume normal flow after negative stacking levels.
+                        context.ContentLayer = next++;
+                        continue;
+                    }
+                    context.BackgroundLayer = context.ContentLayer = next++;
+                    if (context == this) viewportFixed.PushChildren(scan);
+                    else if (!context.StackingContext) continue;
+                    context.PushChildren(scan);
+                    participants.Clear();
+                    var needsSort = false;
+                    while (scan.TryPop(out var child))
+                    {
+                        if (child.Positioned || child.StackingContext)
+                        {
+                            needsSort |= participants.Count > 0 && participants[^1].StackLevel > child.StackLevel;
+                            child._order = participants.Count;
+                            participants.Add(child);
+                        }
+                        if (!child.StackingContext) child.PushChildren(scan);
+                    }
+                    if (needsSort) participants.Sort(static (a, b) => (a.StackLevel, a._order).CompareTo((b.StackLevel, b._order)));
+                    var i = participants.Count;
+                    while (i > 0 && participants[i - 1].StackLevel >= 0) pending.Push(participants[--i]);
+                    if (i > 0) pending.Push(context);
+                    while (i > 0) pending.Push(participants[--i]);
+                }
+                viewportFixed.BackgroundLayer = viewportFixed.ContentLayer = ContentLayer;
+                return next;
+            }
+
+            private void PushChildren(Stack<Plane> scan)
+            {
+                // Inline paint groups are already atomic. Deferred absolute boxes record their
+                // original slot because they were measured after their in-flow siblings.
+                if (_deferred)
+                {
+                    foreach (var child in Items.Where(e => e.Inline is null && e.Nested is not null)
+                        .Select(e => e.Nested!).OrderBy(p => p._order).Reverse()) scan.Push(child);
+                    return;
+                }
+                for (var i = Items.Count - 1; i >= 0; i--)
+                    if (Items[i] is { Inline: null, Nested: { } child }) scan.Push(child);
             }
 
             internal void AddNested(Plane nested, int zIndex = 0, InlinePaint? inline = null, int? order = null)
             {
                 nested.Parent = this;
                 nested._order = order is { } index ? index * 2 : Items.Count * 2 + 1;
-                nested.StackLevel = zIndex;
-                // Sticky and relative boxes at z-index:auto share the positioned phase.
-                // Keep tree order within that phase instead of promoting sticky backgrounds.
-                if (Items.Count == 0 && nested.Positioned) Positioned = true;
-                Items.Add(new(default, nested, zIndex, inline));
+                if (nested.Positioned || nested.ViewportFixed) nested.StackLevel = zIndex;
+                _deferred |= order.HasValue;
+                Items.Add(new(default, nested, inline));
                 _hasFloats |= nested.Floating;
-                _sort |= zIndex != 0 || nested.Positioned || nested.Floating;
             }
         }
 
@@ -2121,6 +2245,7 @@ public sealed partial class HtmlLayout
             internal double MinHeight;
             internal Plane Plane { get; } = plane;
             internal Flow? ItemOwner;
+            internal bool IsFlexOrGrid => IsContainer(style.Display);
             internal StickyContainer? StickyBounds;
             internal PositionContext Position { get; } = position;
             internal double Y = y;

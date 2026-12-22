@@ -25,6 +25,9 @@ public sealed partial class HtmlAwAUILayoutSurface
             {
                 if (token.StartsWith("url(", StringComparison.OrdinalIgnoreCase))
                     PaintUrl(dc, token, parts.Count == 1 ? background : LayerStyle(layer, background), bounds);
+                else if (token.Contains("image-set(", StringComparison.OrdinalIgnoreCase) &&
+                    HtmlStyles.SelectImageSet(token, _page.DevicePixelRatio) is { } selected)
+                    PaintUrl(dc, selected.Url, parts.Count == 1 ? background : LayerStyle(layer, background), bounds, selected.Density);
                 else if (Gradient(token, bounds, item, background.RootFont, false) is { } brush) dc.FillRect(bounds, brush);
                 else continue;
                 break;
@@ -54,11 +57,13 @@ public sealed partial class HtmlAwAUILayoutSurface
         };
     }
 
-    private void PaintUrl(DrawingContext dc, string image, HtmlDrawItem.BackgroundPaint background, UiRect rect)
+    private void PaintUrl(DrawingContext dc, string image, HtmlDrawItem.BackgroundPaint background, UiRect rect, float density = 1)
     {
         if (image.StartsWith("url(", StringComparison.OrdinalIgnoreCase) && image.EndsWith(')'))
         {
-            var url = image[4..^1].Trim().Trim('\'', '"');
+            var url = image[4..^1].Trim();
+            if (url.Length >= 2 && url[0] is '\'' or '"' && url[^1] == url[0]) url = url[1..^1];
+            url = HtmlStyles.DecodeCssString(url);
             var embedded = url.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase);
             if (!embedded)
             {
@@ -101,11 +106,11 @@ public sealed partial class HtmlAwAUILayoutSurface
             }
             else
             {
-                w = Dimension(size?.FirstOrDefault(), rect.Width, bitmap.Width);
+                w = Dimension(size?.FirstOrDefault(), rect.Width, bitmap.Width / density);
                 h = Dimension(size?.ElementAtOrDefault(1), rect.Height, w * bitmap.Height / bitmap.Width);
                 if (size is ["auto", not "auto"]) w = h * bitmap.Width / bitmap.Height;
             }
-            if (w < .25f || h < .25f) return;
+            if (!float.IsFinite(w) || !float.IsFinite(h) || w < .25f || h < .25f) return;
             var position = background.Position?.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             var x = rect.X + Dimension(background.PositionX ?? position?.FirstOrDefault(), rect.Width - w, 0);
             var y = rect.Y + Dimension(background.PositionY ?? position?.ElementAtOrDefault(1), rect.Height - h, position is null ? 0 : (rect.Height - h) / 2);

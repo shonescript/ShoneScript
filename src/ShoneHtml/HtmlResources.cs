@@ -63,7 +63,7 @@ internal sealed partial class HtmlResources : IDisposable
         HttpMethod? method = null, byte[]? body = null, string? contentType = null,
         IReadOnlyDictionary<string, string>? headers = null, Func<Uri, Uri, bool>? allowRedirect = null,
         string? encodedFormQuery = null, CookieContainer? xhrCookies = null, bool includeCookies = true,
-        HtmlReferrer referrer = default)
+        HtmlReferrer referrer = default, int responseLimit = int.MaxValue)
     {
         if (!IsHttpAddress(address))
             throw new HttpRequestException("Only HTTP(S) addresses without user information are supported.");
@@ -138,7 +138,7 @@ internal sealed partial class HtmlResources : IDisposable
                     continue;
                 }
 
-                var bytes = await ReadBodyAsync(response.Content, token).ConfigureAwait(false);
+                var bytes = await ReadBodyAsync(response.Content, token, Math.Min(responseLimit, _options.MaximumResponseBytes)).ConfigureAwait(false);
                 var responseHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var header in response.Headers.Concat(response.Content.Headers))
                     responseHeaders[header.Key] = string.Join(", ", header.Value);
@@ -161,9 +161,8 @@ internal sealed partial class HtmlResources : IDisposable
         }
     }
 
-    private async Task<byte[]> ReadBodyAsync(HttpContent content, CancellationToken token)
+    private static async Task<byte[]> ReadBodyAsync(HttpContent content, CancellationToken token, int limit)
     {
-        var limit = _options.MaximumResponseBytes;
         if (content.Headers.ContentLength > limit)
             throw new HttpRequestException(HttpRequestError.ConfigurationLimitExceeded, "Response body exceeds the configured limit.");
         using var stream = await content.ReadAsStreamAsync(token).ConfigureAwait(false);

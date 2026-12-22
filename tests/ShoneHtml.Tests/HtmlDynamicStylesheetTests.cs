@@ -431,7 +431,8 @@ public sealed class HtmlDynamicStylesheetTests
         });
         await browser.NavigateAsync(server.Root).WaitAsync(Timeout);
         Assert.Equal("error;window;", browser.Page!.Title);
-        Assert.Contains(reports, report => report.Source == "task queue");
+        Assert.Contains(reports, report => report.Source == "task queue" &&
+            report.Kind == HtmlScriptErrorKind.TaskQueueOverflow && !report.IsBudgetExceeded);
         Assert.Equal(HtmlResourceFailureCategory.Budget, Assert.Single(browser.Page.ResourceFailures).Category);
     }
 

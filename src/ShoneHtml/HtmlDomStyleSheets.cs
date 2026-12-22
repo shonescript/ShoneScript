@@ -38,7 +38,7 @@ public sealed partial class HtmlPage
         // Public callers can edit the AngleSharp tree directly without MarkDirty.
         else if (!reuseSnapshot) styles.InvalidateCascade();
         styles.BeginLayout(metrics.Width, metrics.Height, FocusedElement, null, null, viewportRange: metrics.ViewportRange,
-            reducedMotion: PrefersReducedMotion);
+            reducedMotion: PrefersReducedMotion, queryBoxes: UsedLayout);
         return styles;
     }
 }

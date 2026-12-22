@@ -294,6 +294,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     public void PumpTasks()
     {
         ThrowIfRendererFailed();
+        PollMediaChanges();
         PollGeometryChanges();
         _tasks.Pump();
         _dedicatedJs?.PumpTasks();
@@ -545,7 +546,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         {
             return null;
         }
-        catch (InvalidOperationException error) when (Renderer is not null && IsEngineBudgetError(error))
+        catch (InvalidOperationException error) when (Renderer is not null && (error is HtmlTaskQueue.OverflowException || IsEngineBudgetError(error)))
         {
             TerminateRenderer(error.Message, error);
             throw new RendererBudgetException(error.Message, error);
@@ -564,7 +565,8 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             _report?.Invoke(new HtmlScriptError(source, error)
             {
                 // Only classify the original DOM rejection, never script-provided names or error text.
-                Kind = source == "load" && error is JsException { Value.Data: DomExceptionObject { IsSelfInsertion: true } }
+                Kind = error is HtmlTaskQueue.OverflowException ? HtmlScriptErrorKind.TaskQueueOverflow :
+                    source == "load" && error is JsException { Value.Data: DomExceptionObject { IsSelfInsertion: true } }
                     ? HtmlScriptErrorKind.SiteScriptSelfInsertion : kind,
                 ScriptStack = HtmlJauntScriptHost.GetDiagnosticStack(error),
                 PostMessageReceiverCategory = HtmlJauntScriptHost.GetPostMessageReceiverCategory(error),
@@ -642,7 +644,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
 
     private static bool IsEngineBudgetError(InvalidOperationException error) => error is not JsException && error.Message is
         "Execution limit exceeded" or "Execution step limit exceeded" or "Execution nesting limit exceeded" or "Call depth limit exceeded" or
-        "Microtask queue limit exceeded" or "Promise reaction limit exceeded" or "Source length limit exceeded" or "Page task queue limit exceeded.";
+        "Microtask queue limit exceeded" or "Promise reaction limit exceeded" or "Source length limit exceeded";
 
     private NodeObject GetWrapper(INode node) => _wrappers.GetValue(node, CreateWrapper);
 

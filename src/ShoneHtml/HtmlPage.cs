@@ -102,7 +102,9 @@ public enum HtmlScriptErrorKind
     WindowMessageListener,
     MessagePortListener,
     /// <summary>A load listener tried to insert a node into itself, not a failed resource load.</summary>
-    SiteScriptSelfInsertion
+    SiteScriptSelfInsertion,
+    /// <summary>A pending page task was rejected, independently of the JS execution budget.</summary>
+    TaskQueueOverflow
 }
 
 /// <summary>The category of a failed page resource request or decode.</summary>
@@ -210,7 +212,7 @@ public sealed partial class HtmlPage : IDisposable
     public string Title => Document.Title ?? "";
     private bool _prefersReducedMotion;
 
-    /// <summary>The host's reduced-motion preference, used by CSS and new matchMedia queries.</summary>
+    /// <summary>The host's reduced-motion preference, used by CSS and matchMedia queries.</summary>
     public bool PrefersReducedMotion
     {
         get => Browser?.PrefersReducedMotion ?? _prefersReducedMotion;
@@ -229,6 +231,7 @@ public sealed partial class HtmlPage : IDisposable
 
     internal void MotionPreferenceChanged()
     {
+        ScriptHost?.QueueMediaChanges();
         MarkDirty();
         PublishChanges();
     }
@@ -254,6 +257,15 @@ public sealed partial class HtmlPage : IDisposable
     internal SynchronizationContext? Context { get; }
     internal CancellationToken Lifetime { get; }
 
+    internal double DevicePixelRatio
+    {
+        get
+        {
+            var scale = Browser?.Options.GetDisplayMetrics?.Invoke().DevicePixelRatio ?? 1;
+            return double.IsFinite(scale) && scale > 0 ? scale : 1;
+        }
+    }
+
     internal HtmlLayoutMetrics? SurfaceMetrics { get; private set; }
     internal Func<IElement, HtmlDomRect?>? ScrollPort { get; set; }
     internal Func<IElement, HtmlLayoutMetrics?>? NestedMetrics { get; set; }
@@ -270,6 +282,7 @@ public sealed partial class HtmlPage : IDisposable
             (previous.ScrollX != current.ScrollX || previous.ScrollY != current.ScrollY);
         SurfaceMetrics = metrics;
         if (scrolled) ScriptHost?.QueueViewportScroll();
+        ScriptHost?.QueueMediaChanges();
         ScriptHost?.QueueGeometryObservation();
     }
 
@@ -987,6 +1000,9 @@ public sealed partial class HtmlPage : IDisposable
             : null;
     }
 
+    internal static bool IsImageType(string media) => media is "image/png" or "image/apng" or "image/jpeg" or
+        "image/gif" or "image/bmp" or "image/webp" or "image/avif" or "image/svg+xml";
+
     private static HtmlResource? DecodeEmbeddedImage(string reference, int limit, bool playback = false)
     {
         var comma = reference.IndexOf(',');
@@ -994,8 +1010,7 @@ public sealed partial class HtmlPage : IDisposable
         var metadata = reference.AsSpan(5, comma - 5);
         var parameterStart = metadata.IndexOf(';');
         var media = (parameterStart < 0 ? metadata : metadata[..parameterStart]).Trim().ToString().ToLowerInvariant();
-        if (playback ? !IsMediaType(media) : media is not ("image/png" or "image/apng" or "image/jpeg" or "image/gif" or "image/bmp" or "image/webp" or "image/avif" or "image/svg+xml"))
-            return null;
+        if (playback ? !IsMediaType(media) : !IsImageType(media)) return null;
 
         var payload = reference.AsSpan(comma + 1);
         var fragment = payload.IndexOf('#');

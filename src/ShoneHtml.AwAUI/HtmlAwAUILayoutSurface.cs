@@ -41,6 +41,8 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
     private HtmlScrollFrame? _paintedFrame;
     private UiSize _frameSize;
     private TextEngine? _textEngine;
+    private HtmlFontRule[] _fontFaces = [];
+    private int _fontRevision;
     private Func<string, HtmlTextStyle, LayoutSize>? _measureText;
     private float _width;
     private float _height;
@@ -60,6 +62,15 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
         _page = page ?? throw new ArgumentNullException(nameof(page));
         Key = page;
         HtmlCssBridge.EnsureRegistered();
+        _layout.PrepareFonts = styles =>
+        {
+            var rules = styles.ActiveFontFaces();
+            if (_fontRevision == _page.FontRevision && rules.AsSpan().SequenceEqual(_fontFaces)) return false;
+            _fontRevision = _page.FontRevision;
+            _fontFaces = rules;
+            ClearTextCaches();
+            return true;
+        };
         // CSSOM 读取（getComputedStyle/getBoundingClientRect）需要实测盒模型：按需排版，等价于浏览器的同步重排。
         _page.LayoutBoxesProvider = EnsureLayoutBoxes;
         _page.PlaceBox = PlaceBox;
@@ -424,6 +435,12 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
 
     private void PaintText(DrawingSurfacePaintContext context, string text, HtmlTextStyle htmlStyle, UiRect bounds, HtmlDrawItem.TextPaint? decoration = null)
     {
+        var key = new PaintTextKey(text, htmlStyle, decoration);
+        if (_paintTextLayouts.TryGetValue(key, out var cached))
+        {
+            cached.PaintDirect(context.DrawingContext, new UiPoint(bounds.X, bounds.Y));
+            return;
+        }
         var lines = TextDecorationLine.None;
         TextShadow[]? shadows = null;
         Color Ink(HtmlColor color) => ToUiColor(color with { A = (byte)Math.Round(color.A * decoration!.Opacity) });
@@ -436,9 +453,11 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
                 shadows = Array.ConvertAll(layers, s => new TextShadow((float)s.X.Value, (float)s.Y.Value, (float)s.Blur.Value,
                     s.Color is { } color ? Ink(color) : ToUiColor(htmlStyle.Color)));
         }
+        var families = ResolveFontFamilies(htmlStyle);
+        var engine = _page.SelectFont(_fontFaces, ref text, htmlStyle.Bold, htmlStyle.Italic, ref families, context.TextEngine);
         var style = new TextStyle
         {
-                FontFamilies = ResolveFontFamilies(htmlStyle),
+                FontFamilies = families,
                 FontSize = Math.Clamp((float)htmlStyle.FontSize, 1, TextStyle.MaxFontSize),
                 FontWeight = htmlStyle.Bold ? FontWeight.Bold : FontWeight.Normal,
                 FontStyle = htmlStyle.Italic ? FontStyle.Italic : FontStyle.Normal,
@@ -460,12 +479,8 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
                 },
             Shadows = shadows
         };
-        var key = new PaintTextKey(text, htmlStyle, decoration);
-        if (!_paintTextLayouts.TryGetValue(key, out var layout))
-        {
-            layout = context.TextEngine.CreateLayout(text, new ParagraphStyle { TextStyle = style });
-            CacheTextLayout(key, layout);
-        }
+        var layout = engine.CreateLayout(text, new ParagraphStyle { TextStyle = style });
+        CacheTextLayout(key, layout);
         // Keep the whole run shaped: an isolated layout for a space has zero
         // paragraph width, and splitting graphemes also loses shaping context.
         layout.PaintDirect(context.DrawingContext, new UiPoint(bounds.X, bounds.Y));
@@ -543,9 +558,11 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
     {
         var key = new MeasureTextKey(text, htmlStyle);
         if (_textMeasures.TryGetValue(key, out var cached)) return cached;
+        var families = ResolveFontFamilies(htmlStyle);
+        engine = _page.SelectFont(_fontFaces, ref text, htmlStyle.Bold, htmlStyle.Italic, ref families, engine);
         var style = new TextStyle
         {
-            FontFamilies = ResolveFontFamilies(htmlStyle),
+            FontFamilies = families,
             FontSize = Math.Clamp((float)htmlStyle.FontSize, 1, TextStyle.MaxFontSize),
             FontWeight = htmlStyle.Bold ? FontWeight.Bold : FontWeight.Normal,
             FontStyle = htmlStyle.Italic ? FontStyle.Italic : FontStyle.Normal,

@@ -78,6 +78,8 @@ internal sealed partial class HtmlScriptHost
         // Keep a generic system fallback after explicit names such as Opificio.
         var families = font.Families.Length == 0 || !font.Families.Contains("sans-serif", StringComparer.OrdinalIgnoreCase)
             ? [.. font.Families, "sans-serif"] : font.Families;
+        var engine = _page.SelectFont(_page.ScriptFontFaces(), ref text, font.Bold, font.Italic, ref families,
+            _canvasText ??= CreateCanvasTextEngine());
         var style = new TextStyle
         {
             FontSize = font.Size, FontFamilies = families,
@@ -86,7 +88,6 @@ internal sealed partial class HtmlScriptHost
             LetterSpacing = spacing, WordSpacing = wordSpacing
         };
         var rtl = s.Direction == "rtl";
-        var engine = _canvasText ??= CreateCanvasTextEngine();
         var layout = engine.CreateLayout(text, new ParagraphStyle { TextStyle = style,
             Direction = rtl ? ParagraphDirection.RightToLeft : ParagraphDirection.LeftToRight });
         var width = layout.Width;

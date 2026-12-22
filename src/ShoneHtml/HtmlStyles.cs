@@ -69,6 +69,9 @@ internal readonly record struct CssSides<T>(T Top, T Right, T Bottom, T Left)
 internal record struct HtmlStyle(HtmlTextStyle Text)
 {
     internal HtmlDisplay Display;
+    internal bool IsQueryContainer;
+    internal string[]? ContainerNames;
+    internal CssQueryContainer? Containers;
     internal HtmlWhiteSpace WhiteSpace;
     internal CssEdges Margin;
     internal CssEdges Padding;
@@ -170,8 +173,9 @@ internal sealed partial class HtmlStyles
     private readonly Dictionary<IElement, InheritedStyle> _inherited = new(ReferenceEqualityComparer.Instance);
     private sealed record InheritedStyle(HtmlStyle Style, double RootFont);
     private double _initialRootFont;
-    private readonly Dictionary<string, Rule?[]> _selectorListCache = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, (char Relation, Rule? Rule)[]> _relativeSelectorListCache = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string, NestingSelectors?), Rule?[]> _selectorListCache = new();
+    private readonly Dictionary<(string, NestingSelectors?), (char Relation, Rule? Rule)[]> _relativeSelectorListCache = new();
+    private readonly Dictionary<(NestingSelectors, IElement, IElement?), bool> _nestingMatches = new();
     private readonly Stack<(IElement Element, int Part, bool Expanded)> _selectorStack = new();
     private bool _matchingHas;
     private readonly record struct SheetSource(string Text, string Media, IElement? Link = null);
@@ -184,22 +188,27 @@ internal sealed partial class HtmlStyles
     {
         public readonly int Index = index;
         public int Order;
+        public int RemainingNestedRules = 65_536;
         public readonly List<Rule> Rules = [];
         public readonly List<(string Name, string[] Media, KeyframeRule[] Frames)> Keyframes = [];
+        public readonly List<HtmlFontRule> FontFaces = [];
     }
 
     private Dictionary<IShadowRoot, HtmlStyles> _shadowStyles = new(ReferenceEqualityComparer.Instance);
     private double _width;
     private double _height;
     private HtmlViewportRange _viewportRange;
+    private HtmlUsedLayout? _queryBoxes;
     private IElement? _focused;
     private IElement? _hovered;
     private IElement? _active;
     private bool _dark, _reducedMotion, _groupOpacity, _scriptingEnabled;
 
     internal void BeginLayout(double width, double height, IElement? focused, IElement? hovered, IElement? active, bool dark = true,
-        HtmlViewportRange viewportRange = default, bool reducedMotion = false, bool groupOpacity = false)
+        HtmlViewportRange viewportRange = default, bool reducedMotion = false, bool groupOpacity = false, HtmlUsedLayout? queryBoxes = null)
     {
+        if (!ReferenceEquals(queryBoxes, _queryBoxes)) _inherited.Clear();
+        _queryBoxes = queryBoxes;
         if (_width != width || _height != height || _viewportRange != viewportRange || _dark != dark ||
             _reducedMotion != reducedMotion || _groupOpacity != groupOpacity || !ReferenceEquals(_focused, focused) ||
             !ReferenceEquals(_hovered, hovered) || !ReferenceEquals(_active, active))
@@ -232,6 +241,7 @@ internal sealed partial class HtmlStyles
     internal void InvalidateCascade()
     {
         _matches.Clear();
+        _nestingMatches.Clear();
         _prefixCount = 0;
         _ancestorKeys.Clear();
         _inherited.Clear();
@@ -316,7 +326,7 @@ internal sealed partial class HtmlStyles
             else
             {
                 sheets[i] = new(i);
-                ReadRules(StripComments(source.Text), sheets[i], string.IsNullOrWhiteSpace(source.Media) ? [] : [source.Media], source.Link, 0);
+                ReadRules(StripComments(source.Text), sheets[i], new(string.IsNullOrWhiteSpace(source.Media) ? [] : [source.Media]), source.Link, 0);
             }
         }
         _sources = sources;
@@ -369,7 +379,7 @@ internal sealed partial class HtmlStyles
         return ComputeInScope(element, parent, rootFont, values, forPaint, pseudo, null, attached);
 
         void BeginScopedLayout(HtmlStyles scoped) => scoped.BeginLayout(_width, _height, _focused, _hovered,
-            _active, _dark, _viewportRange, _reducedMotion, _groupOpacity);
+            _active, _dark, _viewportRange, _reducedMotion, _groupOpacity, _queryBoxes);
     }
 
     private HtmlStyle ComputeInScope(IElement element, in HtmlStyle parent, double rootFont, Dictionary<string, string>? values,
@@ -455,6 +465,9 @@ internal sealed partial class HtmlStyles
         if (element.LocalName is "head" or "script" or "style" or "template" or "link" ||
             element.NamespaceUri == "http://www.w3.org/1999/xhtml" && HtmlScriptHost.IsLanguageTag(element.LocalName) ||
             element is IHtmlInputElement { Type: "hidden" }) style.Display = HtmlDisplay.None;
+        style.Containers = parentStyle.Containers;
+        if (style.IsQueryContainer && style.Display is not (HtmlDisplay.None or HtmlDisplay.Contents))
+            style.Containers = new(style.ContainerNames, QueryWidth(style, rootFont, _queryBoxes?.GetBox(element)), font, style.Containers);
         if (!forPaint) return style;
         if (!_groupOpacity) style.Opacity *= parentStyle.Opacity;
         var paintOpacity = _groupOpacity ? 1 : style.Opacity;
@@ -498,6 +511,9 @@ internal sealed partial class HtmlStyles
                 if (pseudo is not null && rule.Pseudo != pseudo) continue;
                 if (rule.Starting && (!forPaint || pseudo is not null || rule.Pseudo is not null)) continue;
                 if (!MatchesAllMedia(rule.Media) || !index.Matches(rule, element, host)) continue;
+                // For ::before/::after the originating element can itself be the
+                // container. Check its query when computing the pseudo, not before.
+                if (rule.Pseudo == pseudo && rule.Container is { } query && !query.Matches(parentStyle.Containers, rootFont)) continue;
                 if (rule.Pseudo == pseudo) matching.Add(rule);
                 else if (pseudo is null && rule.Pseudo == "before") style.HasBefore = true;
                 else if (pseudo is null && rule.Pseudo == "after") style.HasAfter = true;
@@ -540,7 +556,7 @@ internal sealed partial class HtmlStyles
                 var expanded = ExpandVariables(declaration.Value, name => style.Variables?.GetValueOrDefault(name));
                 declaration = declaration with { Value = expanded?.Trim() ?? "unset" };
             }
-            var resolved = ResolveViewportUnits(declaration.Name, declaration.Value, _width, _height, _viewportRange);
+            var resolved = ResolveViewportUnits(declaration.Name, declaration.Value, _width, _height, _viewportRange, parentStyle.Containers?.Width);
             if (IsAnimationDeclaration(declaration.Name))
             {
                 if ((style.AnimationValues ??= new()).Read(declaration.Name, resolved, parentStyle.AnimationValues, fromVariable) && values is not null)
@@ -668,45 +684,56 @@ internal sealed partial class HtmlStyles
         ? null : relation is ' ' or '>' ? element.ParentElement ?? (element.Parent is IShadowRoot ? scopeHost : null)
         : element.PreviousElementSibling;
 
-    private bool MatchesSelectorList(IElement element, string pseudo, IElement? scopeHost)
+    private bool MatchesNesting(IElement element, NestingSelectors parents, IElement? scopeHost)
     {
-        foreach (var rule in ParsedSelectorList(pseudo))
+        // Evaluate a shared parent once per candidate, including repeated && and & + &.
+        var key = (parents, element, scopeHost);
+        if (_nestingMatches.TryGetValue(key, out var matches)) return matches;
+        _prefixCount++;
+        foreach (var rule in parents.Rules)
+            if (rule.Pseudo is null && Matches(rule, element, scopeHost)) return _nestingMatches[key] = true;
+        return _nestingMatches[key] = false;
+    }
+
+    private bool MatchesSelectorList(IElement element, string pseudo, IElement? scopeHost, NestingSelectors? parents)
+    {
+        foreach (var rule in ParsedSelectorList(pseudo, parents))
             if (rule is not null && Matches(rule, element, scopeHost)) return true;
         return false;
     }
 
     // Keep syntax (including invalid alternatives) with the stylesheet, never DOM match results.
     // Use the existing pseudo string so a cache hit doesn't allocate a substring per element.
-    private Rule?[] ParsedSelectorList(string pseudo)
+    private Rule?[] ParsedSelectorList(string pseudo, NestingSelectors? parents)
     {
-        if (_selectorListCache.TryGetValue(pseudo, out var cached)) return cached;
+        if (_selectorListCache.TryGetValue((pseudo, parents), out var cached)) return cached;
         var parsed = SplitSelectorList(pseudo[(pseudo.IndexOf('(') + 1)..^1])
-            .Select(static selector => Rule.TryParse(selector, [], [], 0, out var rule) ? rule : null)
+            .Select(selector => Rule.TryParse(selector, [], [], 0, out var rule, parents: parents) ? rule : null)
             .ToArray();
         // Bound stylesheet-controlled cache growth; parsing remains correct after the cap.
-        if (_selectorListCache.Count < 4096) _selectorListCache[pseudo] = parsed;
+        if (_selectorListCache.Count < 4096) _selectorListCache[(pseudo, parents)] = parsed;
         return parsed;
     }
 
-    private (char Relation, Rule? Rule)[] ParsedRelativeSelectorList(string pseudo)
+    private (char Relation, Rule? Rule)[] ParsedRelativeSelectorList(string pseudo, NestingSelectors? parents)
     {
-        if (_relativeSelectorListCache.TryGetValue(pseudo, out var cached)) return cached;
-        var parsed = SplitSelectorList(pseudo[4..^1]).Select(static selector =>
+        if (_relativeSelectorListCache.TryGetValue((pseudo, parents), out var cached)) return cached;
+        var parsed = SplitSelectorList(pseudo[4..^1]).Select(selector =>
         {
-            var valid = TryRelativeSelector(selector, out var relation, out var rule);
+            var valid = TryRelativeSelector(selector, out var relation, out var rule, parents);
             return (relation, valid ? rule : null);
         }).ToArray();
-        if (_relativeSelectorListCache.Count < 4096) _relativeSelectorListCache[pseudo] = parsed;
+        if (_relativeSelectorListCache.Count < 4096) _relativeSelectorListCache[(pseudo, parents)] = parsed;
         return parsed;
     }
 
-    private bool MatchesHasSelector(IElement element, string pseudo, IElement? scopeHost)
+    private bool MatchesHasSelector(IElement element, string pseudo, IElement? scopeHost, NestingSelectors? parents)
     {
         if (_matchingHas) return false; // :has() cannot be nested.
         _matchingHas = true;
         try
         {
-            foreach (var (relation, rule) in ParsedRelativeSelectorList(pseudo))
+            foreach (var (relation, rule) in ParsedRelativeSelectorList(pseudo, parents))
             {
                 if (rule is null) continue;
                 // Each step starts at the previous compound, with the anchor itself as
@@ -763,11 +790,11 @@ internal sealed partial class HtmlStyles
         }
     }
 
-    private static bool TryRelativeSelector(string selector, out char relation, out Rule rule)
+    private static bool TryRelativeSelector(string selector, out char relation, out Rule rule, NestingSelectors? parents = null)
     {
         relation = selector[0] is '>' or '+' or '~' ? selector[0] : ' ';
         var relative = relation == ' ' ? selector.AsSpan() : selector.AsSpan(1);
-        return Rule.TryParse(relative, [], [], 0, out rule) && rule.Pseudo is null &&
+        return Rule.TryParse(relative, [], [], 0, out rule, parents: parents) && rule.Pseudo is null &&
                !rule.Parts.Any(static part => part.Pseudos.Any(static p => p.StartsWith("has(", StringComparison.Ordinal)));
     }
 
@@ -798,8 +825,9 @@ internal sealed partial class HtmlStyles
 
     private static readonly char[] HtmlSpace = [' ', '\t', '\r', '\n', '\f'];
 
-    private bool MatchesPseudo(IElement element, string pseudo, IElement? scopeHost) => pseudo switch
+    private bool MatchesPseudo(IElement element, string pseudo, IElement? scopeHost, NestingSelectors? parents) => pseudo switch
     {
+        "&" => parents is not null && MatchesNesting(element, parents, scopeHost),
         "checked" => element is IHtmlInputElement input && IsCheckable(input) && input.IsChecked ||
             element is IHtmlOptionElement { IsSelected: true },
         "disabled" => IsControl(element) && IsDisabled(element),
@@ -815,11 +843,11 @@ internal sealed partial class HtmlStyles
         "root" => element.Parent is IDocument,
         _ when pseudo.StartsWith("state(", StringComparison.Ordinal) => HtmlScriptHost.HasCustomState(element, pseudo[6..^1]),
         _ when pseudo.StartsWith("is(", StringComparison.Ordinal) || pseudo.StartsWith("where(", StringComparison.Ordinal)
-            => MatchesSelectorList(element, pseudo, scopeHost),
+            => MatchesSelectorList(element, pseudo, scopeHost, parents),
         _ when pseudo.StartsWith("not(", StringComparison.Ordinal)
-            => !MatchesSelectorList(element, pseudo, scopeHost),
+            => !MatchesSelectorList(element, pseudo, scopeHost, parents),
         _ when pseudo.StartsWith("has(", StringComparison.Ordinal)
-            => MatchesHasSelector(element, pseudo, scopeHost),
+            => MatchesHasSelector(element, pseudo, scopeHost, parents),
         "first-child" => element.PreviousElementSibling is null,
         "last-child" => element.NextElementSibling is null,
         "only-child" => element.PreviousElementSibling is null && element.NextElementSibling is null,
@@ -1102,9 +1130,10 @@ internal sealed partial class HtmlStyles
         }
     }
 
-    private static void ReadRules(ReadOnlySpan<char> css, ParsedSheet sheet, string[] media, IElement? link, int depth, bool starting = false)
+    private static void ReadRules(ReadOnlySpan<char> css, ParsedSheet sheet, RuleConditions conditions, IElement? link, int depth)
     {
         if (depth > 32) return;
+        var media = conditions.Media;
         while (!(css = css.TrimStart()).IsEmpty)
         {
             var isAtRule = css[0] == '@';
@@ -1122,20 +1151,13 @@ internal sealed partial class HtmlStyles
             if (closing < 0)
                 break;
             if (!isAtRule)
-                ReadStyleBlock(selectors, css[..closing], sheet, media, link, depth, starting);
-            else if (selectors.TrimEnd().Equals("@starting-style", StringComparison.OrdinalIgnoreCase))
-                ReadRules(css[..closing], sheet, media, link, depth + 1, starting: true);
-            else if (selectors.StartsWith("@supports", StringComparison.OrdinalIgnoreCase) && selectors.Length > 9 &&
-                     (char.IsWhiteSpace(selectors[9]) || selectors[9] == '(') && SupportsCondition(selectors[9..].Trim().ToString()))
-                ReadRules(css[..closing], sheet, media, link, depth + 1, starting);
-            else if (selectors.StartsWith("@layer", StringComparison.OrdinalIgnoreCase) &&
-                     (selectors.Length == 6 || char.IsWhiteSpace(selectors[6])))
-                ReadRules(css[..closing], sheet, media, link, depth + 1, starting);
+                ReadStyleRule(selectors, css[..closing], sheet, conditions, link, depth);
             else if (selectors.StartsWith("@keyframes", StringComparison.OrdinalIgnoreCase) && selectors.Length > 10 && char.IsWhiteSpace(selectors[10]))
                 ReadKeyframes(sheet, selectors[10..].Trim().ToString(), css[..closing], media);
-            else if (selectors.StartsWith("@media", StringComparison.OrdinalIgnoreCase) && selectors.Length > 6 &&
-                     (char.IsWhiteSpace(selectors[6]) || selectors[6] == '('))
-                ReadRules(css[..closing], sheet, [.. media, selectors[6..].Trim().ToString()], link, depth + 1, starting);
+            else if (!conditions.Starting && selectors.TrimEnd().Equals("@font-face", StringComparison.OrdinalIgnoreCase))
+                ReadFontFace(sheet, css[..closing], media, link);
+            else if (conditions.TryGroup(selectors, out var nested))
+                ReadRules(css[..closing], sheet, nested, link, depth + 1);
             css = css[(closing + 1)..];
         }
     }
@@ -1198,7 +1220,8 @@ internal sealed partial class HtmlStyles
         var separator = feature.IndexOf(':');
         if (separator < 0) return feature switch
         {
-            "width" => _width > 0, "height" => _height > 0, "prefers-reduced-motion" => _reducedMotion, _ => false
+            "width" => _width > 0, "height" => _height > 0, "prefers-reduced-motion" => _reducedMotion,
+            "hover" or "any-hover" or "pointer" or "any-pointer" => true, _ => false
         };
         var name = feature[..separator].TrimEnd();
         var value = feature[(separator + 1)..].Trim();
@@ -1232,7 +1255,7 @@ internal sealed partial class HtmlStyles
     private static string StripComments(string css) => !css.Contains("/*", StringComparison.Ordinal) ? css :
         Comments.Replace(css, static match => match.Value[0] == '/' ? "" : match.Value);
 
-    private static string DecodeCssString(string text)
+    internal static string DecodeCssString(string text)
     {
         if (!text.Contains('\\')) return text;
         var result = new System.Text.StringBuilder(text.Length);
@@ -1319,6 +1342,7 @@ internal sealed partial class HtmlStyles
         return name switch
         {
             "display" => ParseDisplay(keyword) is not null,
+            "container-type" => keyword is "inline-size" or "size" or "normal",
             "box-sizing" => keyword is "border-box" or "content-box",
             "aspect-ratio" => keyword == "auto" || TryAspectRatio(keyword, out _),
             "float" => keyword is "none" or "left" or "right" or "inline-start" or "inline-end",
@@ -1369,6 +1393,7 @@ internal sealed partial class HtmlStyles
         if (text.StartsWith("selector(", StringComparison.OrdinalIgnoreCase) && text[^1] == ')')
         {
             var selector = text[9..^1];
+            if (selector.Trim() is "&") return true;
             if (selector.Contains('\\') || !Rule.TryParse(selector, [], [], 0, out var rule)) return false;
             return rule.Parts.All(part => ValidName(part.Tag) && part.Ids.All(ValidName) && part.Classes.All(ValidName) &&
                 part.Attributes.All(attribute => ValidName(attribute.Name) && attribute.Flag != 's') &&
@@ -1643,6 +1668,9 @@ internal sealed partial class HtmlStyles
         var initial = keyword == "initial";
         switch (declaration.Name)
         {
+            case "container" or "container-type" or "container-name":
+                ApplyContainer(ref style, declaration.Name, value, parent);
+                break;
             case "display":
                 style.Display = ParseDisplay(keyword) ?? (keyword switch
                 {
@@ -1743,7 +1771,7 @@ internal sealed partial class HtmlStyles
             case "background": case "background-color":
                 if (declaration.Name == "background")
                 {
-                    style.BackgroundImage = inherit ? parent.BackgroundImage : keyword.Contains("url(") || keyword.Contains("-gradient(") ? value : null;
+                    style.BackgroundImage = inherit ? parent.BackgroundImage : keyword.Contains("url(") || keyword.Contains("-gradient(") || keyword.Contains("image-set(") ? value : null;
                     style.BackgroundSize = inherit ? parent.BackgroundSize : null;
                     style.BackgroundPosition = inherit ? parent.BackgroundPosition : null;
                     style.BackgroundPositionX = inherit ? parent.BackgroundPositionX : null;
@@ -2433,9 +2461,10 @@ internal sealed partial class HtmlStyles
 
     // Resolve dimension tokens after var() expansion, not when caching the stylesheet.
     // Percentages and font-relative terms in calc() still use their usual layout bases.
-    private static string ResolveViewportUnits(string name, string value, double width, double height, HtmlViewportRange limits = default)
+    private static string ResolveViewportUnits(string name, string value, double width, double height,
+        HtmlViewportRange limits = default, double? containerWidth = null)
     {
-        if (!value.AsSpan().ContainsAny('v', 'V') || name is not (
+        if (!value.AsSpan().ContainsAny('v', 'V') && !value.Contains("cq", StringComparison.OrdinalIgnoreCase) || name is not (
             "width" or "height" or "min-width" or "max-width" or "min-height" or "max-height" or
             "inset" or "top" or "right" or "bottom" or "left" or "transform" or "transform-origin" or "filter" or "clip-path" or
             "offset-path" or "offset-distance" or
@@ -2453,17 +2482,19 @@ internal sealed partial class HtmlStyles
         foreach (var range in value.AsSpan().SplitAny(" \r\n\t\f,()*/"))
         {
             var token = value.AsSpan(range);
-            var unit = token.LastIndexOfAny('v', 'V');
+            var container = token.EndsWith("cqw", StringComparison.OrdinalIgnoreCase) || token.EndsWith("cqi", StringComparison.OrdinalIgnoreCase);
+            var unit = container ? token.Length - 3 : token.LastIndexOfAny('v', 'V');
             if (unit <= 0) continue;
             var number = token[..unit];
             var prefix = char.ToLowerInvariant(number[^1]);
-            if (prefix is 's' or 'l' or 'd') number = number[..^1];
+            if (!container && prefix is 's' or 'l' or 'd') number = number[..^1];
             if (!TryNumber(number, out var magnitude)) continue;
             // Unprefixed units use the large viewport. Dynamic units always follow the live dimensions.
             var w = Axis(width, limits.SmallWidth, limits.LargeWidth, prefix);
             var h = Axis(height, limits.SmallHeight, limits.LargeHeight, prefix);
             var suffix = token[unit..];
-            var basis = suffix.Equals("vw", StringComparison.OrdinalIgnoreCase) || suffix.Equals("vi", StringComparison.OrdinalIgnoreCase) ? w :
+            var basis = container ? containerWidth ?? Axis(width, limits.SmallWidth, limits.LargeWidth, 's') :
+                suffix.Equals("vw", StringComparison.OrdinalIgnoreCase) || suffix.Equals("vi", StringComparison.OrdinalIgnoreCase) ? w :
                 suffix.Equals("vh", StringComparison.OrdinalIgnoreCase) || suffix.Equals("vb", StringComparison.OrdinalIgnoreCase) ? h :
                 suffix.Equals("vmin", StringComparison.OrdinalIgnoreCase) ? Math.Min(w, h) :
                 suffix.Equals("vmax", StringComparison.OrdinalIgnoreCase) ? Math.Max(w, h) : -1;
@@ -2777,6 +2808,7 @@ internal sealed partial class HtmlStyles
         int Order, Declaration[] Declarations, string[] Media, string? Pseudo, bool Starting = false)
     {
         internal IElement? Link { get; set; }
+        internal ContainerQuery? Container { get; set; }
         internal int SheetIndex { get; set; }
         internal string Key { get; } = Parts[^1].Key;
         internal ulong AncestorKeys { get; } = RequiredKeys(Parts, Combinators);
@@ -2804,7 +2836,8 @@ internal sealed partial class HtmlStyles
             return compare == 0 ? x.Order.CompareTo(y.Order) : compare;
         }
 
-        internal static bool TryParse(ReadOnlySpan<char> selector, Declaration[] declarations, string[] media, int order, out Rule rule, bool starting = false)
+        internal static bool TryParse(ReadOnlySpan<char> selector, Declaration[] declarations, string[] media, int order,
+            out Rule rule, bool starting = false, NestingSelectors? parents = null)
         {
             rule = null!;
             List<Compound> parts = [];
@@ -2812,6 +2845,7 @@ internal sealed partial class HtmlStyles
             var ids = 0;
             var classes = 0;
             var tags = 0;
+            var nesting = 0;
             selector = selector.Trim();
             string? pseudo = selector.EndsWith(":before", StringComparison.OrdinalIgnoreCase) ? "before" :
                 selector.EndsWith(":after", StringComparison.OrdinalIgnoreCase) ? "after" : null;
@@ -2827,8 +2861,11 @@ internal sealed partial class HtmlStyles
                 var offset = FindDelimiter(selector, " \t\r\n\f>+~");
                 var current = offset < 0 ? selector : selector[..offset];
                 selector = offset < 0 ? [] : selector[offset..].TrimStart();
-                if (!Compound.TryParse(current, out var compound)) return false;
+                if (!Compound.TryParse(current, out var compound, parents: parents)) return false;
                 parts.Add(compound);
+                if (parents is not null)
+                    foreach (var test in compound.Pseudos)
+                        if (test == "&") nesting++;
                 ids += compound.Ids.Length;
                 classes += compound.Classes.Length + compound.Attributes.Length + compound.Pseudos.Length + (compound.IsHost ? 1 : 0);
                 if (compound.Tag is not null) tags++;
@@ -2846,20 +2883,30 @@ internal sealed partial class HtmlStyles
                 combinators.Add(relation);
             }
             if (parts.Count == 0) return false;
+            if (nesting > 0 && parents?.MostSpecific is { } max)
+            {
+                // Each & has the specificity of the strongest parent alternative.
+                ids = Add(ids, max.IdCount);
+                classes = Add(classes - nesting, max.ClassCount);
+                tags = Add(tags, max.TagCount);
+                int Add(int count, int extra) => (int)Math.Min(int.MaxValue, count + (long)nesting * extra);
+            }
             rule = new([.. parts], [.. combinators], ids, classes, tags, order, declarations, media, pseudo, starting);
             return true;
         }
     }
 
     private sealed record Compound(string? Tag, string[] Ids, string[] Classes, AttributeTest[] Attributes, string[] Pseudos,
-        bool IsHost, Compound? HostTest)
+        bool IsHost, Compound? HostTest, NestingSelectors? Parents)
     {
-        internal string Key => IsHost ? ":host" : Ids.Length > 0 ? "#" + Ids[0] : Classes.Length > 0 ? "." + Classes[0] : Tag ?? "*";
+        // Keep common &:hover / &::before rules out of the universal bucket.
+        private string? ParentKey => Parents?.Rules is [var only] && Pseudos.Contains("&") ? only.Key : null;
+        internal string Key => IsHost ? ":host" : Ids.Length > 0 ? "#" + Ids[0] : Classes.Length > 0 ? "." + Classes[0] : Tag ?? ParentKey ?? "*";
 
         internal bool Matches(IElement element, HtmlStyles styles, IElement? scopeHost)
         {
             // The scoping host is featureless in its shadow tree, except through :host.
-            if (IsHost != ReferenceEquals(element, scopeHost) || HostTest is { } test && !test.Matches(element, styles, null))
+            if ((IsHost || ParentKey == ":host") != ReferenceEquals(element, scopeHost) || HostTest is { } test && !test.Matches(element, styles, null))
                 return false;
             if (Tag is not null && !Tag.Equals(element.LocalName, StringComparison.OrdinalIgnoreCase))
                 return false;
@@ -2871,11 +2918,11 @@ internal sealed partial class HtmlStyles
             foreach (var attribute in Attributes)
                 if (!attribute.Matches(element)) return false;
             foreach (var pseudo in Pseudos)
-                if (!styles.MatchesPseudo(element, pseudo, scopeHost)) return false;
+                if (!styles.MatchesPseudo(element, pseudo, scopeHost, Parents)) return false;
             return true;
         }
 
-        internal static bool TryParse(ReadOnlySpan<char> text, out Compound compound, bool allowHost = true)
+        internal static bool TryParse(ReadOnlySpan<char> text, out Compound compound, bool allowHost = true, NestingSelectors? parents = null)
         {
             compound = null!;
             List<string>? ids = null;
@@ -2887,7 +2934,7 @@ internal sealed partial class HtmlStyles
             Compound? hostTest = null;
             if (text.IsEmpty) return false;
             if (text[0] == '*') text = text[1..];
-            else if (text[0] is not ('#' or '.' or '[' or ':'))
+            else if (text[0] is not ('#' or '.' or '[' or ':' or '&'))
             {
                 tag = ReadName(ref text)?.ToLowerInvariant();
                 if (tag is null) return false;
@@ -2902,6 +2949,11 @@ internal sealed partial class HtmlStyles
                     if (end < 0 || !AttributeTest.TryParse(text[..end].Trim(), out var attribute)) return false;
                     (attributes ??= []).Add(attribute);
                     text = text[(end + 1)..];
+                    continue;
+                }
+                if (prefix == '&' && parents is not null)
+                {
+                    (pseudos ??= []).Add("&");
                     continue;
                 }
                 if (prefix is not ('#' or '.' or ':')) return false;
@@ -2931,7 +2983,7 @@ internal sealed partial class HtmlStyles
                 }
                 else (pseudos ??= []).Add(name.ToLowerInvariant());
             }
-            compound = new(tag, ids?.ToArray() ?? [], classes?.ToArray() ?? [], attributes?.ToArray() ?? [], pseudos?.ToArray() ?? [], isHost, hostTest);
+            compound = new(tag, ids?.ToArray() ?? [], classes?.ToArray() ?? [], attributes?.ToArray() ?? [], pseudos?.ToArray() ?? [], isHost, hostTest, parents);
             return true;
         }
 

@@ -1,5 +1,7 @@
 using AngleSharp.Dom;
 using System.Net.Http.Headers;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Unicode;
@@ -286,16 +288,27 @@ internal sealed partial class HtmlScriptHost
         var source = $"script[{script.Index}]";
         try
         {
-            // Never materialize the payload as a System.Uri (length limit) or a diagnostic source name.
-            if (script.Src.AsSpan().TrimStart().StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+            var isData = script.Src.AsSpan().TrimStart().StartsWith("data:", StringComparison.OrdinalIgnoreCase);
+            // V8 can re-enter with the same graph after a pending dependency finishes.
+            if (isData && graph is null)
             {
-                var text = ReadDataScript(script);
-                if (!PostLoadingTask(source, () => EvaluateClassic(text, DataScriptAddress))) FailToSchedule();
-                return;
+                var text = ReadDataScript(script, out var size);
+                if (!script.Module)
+                {
+                    if (!PostLoadingTask(source, () => EvaluateClassic(text, DataScriptAddress))) FailToSchedule();
+                    return;
+                }
+                // Use the URL (including its fragment), not the decoded text, as module identity.
+                // A bounded opaque id keeps long payloads out of System.Uri and diagnostic names.
+                var key = SHA256.HashData(MemoryMarshal.AsBytes(script.Src.AsSpan().TrimStart()[5..]));
+                var id = new Uri($"data:,shone-module-{Convert.ToHexString(key)}");
+                var root = GetModuleSourceAsync(id, () => Task.FromResult(CreateModule(id, text, size)));
+                graph = await DownloadGraphAsync(id, root, _page.ReferrerFor(script.Element)).ConfigureAwait(false);
             }
-            var address = script.External ? graph?.Root ?? ScriptAddress(script) : null;
+            // Data URLs are already charged by ReadDataScript, including on dynamic insertion.
+            var address = script.External && !isData ? graph?.Root ?? ScriptAddress(script) : null;
             if (address is not null) source += $" ({address.AbsoluteUri})";
-            if (script.Written && script.External && graph is null && _page.Browser is { } browser &&
+            if (script.Written && address is not null && graph is null && _page.Browser is { } browser &&
                 !_page.ReserveImageRequest(browser.Options.MaximumPageResources))
                 throw new HttpRequestException("Page resource count limit exceeded for written script.");
             if (script.Module)
@@ -304,7 +317,7 @@ internal sealed partial class HtmlScriptHost
                 graph ??= await DownloadGraphAsync(script).ConfigureAwait(false);
                 if (!PostLoadingTask(source, () =>
                 {
-                    if (dependency is null && script.External && !CheckWrittenScriptBytes(graph.Sources[graph.Root].Source.Size)) return;
+                    if (dependency is null && address is not null && !CheckWrittenScriptBytes(graph.Sources[graph.Root].Source.Size)) return;
                     EvaluateGraph(script, graph, done);
                 })) FailToSchedule();
             }
@@ -444,9 +457,9 @@ internal sealed partial class HtmlScriptHost
     private static readonly Uri DataScriptAddress = new("data:,");
     private const int MaximumDataScriptSize = 2 * 1024 * 1024;
 
-    private string ReadDataScript(Script script)
+    private string ReadDataScript(Script script, out int size)
     {
-        if (!IsTrustedInProcess || script.Module) throw new HttpRequestException("Invalid script URL.");
+        if (!IsTrustedInProcess) throw new HttpRequestException("Invalid script URL.");
         if (script.Src!.Length > MaximumDataScriptSize) throw new HttpRequestException("Data script URL length limit exceeded.");
         if (!_page.ReserveImageRequest(BrowserOptions?.MaximumPageResources ?? DefaultImageRequestLimit))
             throw new HttpRequestException("Page resource count limit exceeded for data script.");
@@ -470,7 +483,8 @@ internal sealed partial class HtmlScriptHost
         var decoded = base64 ? HtmlDataUrl.TryDecodeBase64(payload, limit, out var bytes)
             : HtmlDataUrl.TryDecodePayload(payload, limit, out bytes);
         if (!decoded || !Utf8.IsValid(bytes)) throw new HttpRequestException("Invalid or oversized data script payload.");
-        if (!_page.CountResourceBytes(bytes.Length, pageLimit))
+        size = bytes.Length;
+        if (!_page.CountResourceBytes(size, pageLimit))
             throw new HttpRequestException("Page resource byte limit exceeded for data script.");
         return Encoding.UTF8.GetString(bytes.AsSpan().StartsWith(Encoding.UTF8.Preamble) ? bytes.AsSpan(3) : bytes);
     }
@@ -524,17 +538,21 @@ internal sealed partial class HtmlScriptHost
     private readonly System.Collections.Concurrent.ConcurrentDictionary<Uri, Lazy<Task<ModuleSource>>> _moduleSources = new();
     private readonly HashSet<Uri> _registeredModules = [];
 
-    private Task<ModuleGraph> DownloadGraphAsync(Script root) => root.External
-        ? DownloadGraphAsync(ScriptAddress(root), referrer: _page.ReferrerFor(root.Element))
-        : DownloadGraphAsync(new Uri($"about:shone-inline-module-{root.Index}"), root.Text, _page.ReferrerFor(root.Element));
+    private Task<ModuleGraph> DownloadGraphAsync(Script root)
+    {
+        var referrer = _page.ReferrerFor(root.Element);
+        if (root.External) return DownloadGraphAsync(ScriptAddress(root), referrer: referrer);
+        var id = new Uri($"about:shone-inline-module-{root.Index}");
+        return DownloadGraphAsync(id, Task.FromResult(CreateModule(id, root.Text, root.Text.Length * 2L)), referrer);
+    }
 
-    private async Task<ModuleGraph> DownloadGraphAsync(Uri rootRequest, string? inlineText = null, HtmlReferrer? referrer = null)
+    private async Task<ModuleGraph> DownloadGraphAsync(Uri rootRequest, Task<ModuleSource>? rootSource = null, HtmlReferrer? referrer = null)
     {
         var sources = new Dictionary<Uri, ModuleEntry>();
         var requested = new Dictionary<Uri, Uri>();
         var inlineBase = _page.BaseAddress;
         long bytes = 0;
-        var key = await Visit(rootRequest, inlineText).ConfigureAwait(false);
+        var key = await Visit(rootRequest, rootSource).ConfigureAwait(false);
         return new ModuleGraph(key, sources, ResolveAsync);
 
         async Task<ModuleSource> ResolveAsync(Uri parent, string specifier)
@@ -544,7 +562,7 @@ internal sealed partial class HtmlScriptHost
             if (!specifier.StartsWith("./", StringComparison.Ordinal) && !specifier.StartsWith("../", StringComparison.Ordinal) &&
                 !specifier.StartsWith('/') && !Uri.TryCreate(specifier, UriKind.Absolute, out _))
                 throw new HttpRequestException($"Unsupported bare module specifier '{specifier}'.");
-            var baseAddress = parent == rootRequest && inlineText is not null ? inlineBase : parent;
+            var baseAddress = parent == rootRequest && parent.Scheme == "about" ? inlineBase : parent;
             if (!TryResolveModuleSpecifier(baseAddress, specifier, out var dependency))
                 throw new HttpRequestException($"Invalid module specifier '{specifier}'.");
             address = await Visit(HtmlResources.WithoutFragment(dependency)).ConfigureAwait(false);
@@ -552,7 +570,7 @@ internal sealed partial class HtmlScriptHost
             return sources[address].Source;
         }
 
-        async Task<Uri> Visit(Uri url, string? inline = null)
+        async Task<Uri> Visit(Uri url, Task<ModuleSource>? supplied = null)
         {
             if (requested.TryGetValue(url, out var key)) return key;
             if (requested.Count >= MaximumScripts)
@@ -561,9 +579,7 @@ internal sealed partial class HtmlScriptHost
                 throw new InvalidOperationException("Module dependency count exceeded.");
             }
             _page.Lifetime.ThrowIfCancellationRequested();
-            var source = inline is null
-                ? await GetModuleSourceAsync(url, referrer).ConfigureAwait(false)
-                : CreateModule(url, inline, inline.Length * 2L);
+            var source = await (supplied ?? GetModuleSourceAsync(url, referrer)).ConfigureAwait(false);
             requested.Add(url, source.Address);
             if (sources.ContainsKey(source.Address)) return source.Address;
             bytes += source.Size;
@@ -628,7 +644,7 @@ internal sealed partial class HtmlScriptHost
 
     private bool TryResolveModuleAddress(Uri? parent, string specifier, out Uri address)
     {
-        // Blob URLs are opaque origins: URI base resolution against one cannot resolve
+        // Blob and data URLs are opaque: URI base resolution against one cannot resolve
         // relative paths. Bundlers pass the absolute URL returned by createObjectURL.
         if (Uri.TryCreate(specifier, UriKind.Absolute, out var absolute))
         {
@@ -641,7 +657,7 @@ internal sealed partial class HtmlScriptHost
             address = null!;
             return false;
         }
-        if (parent is { IsAbsoluteUri: true, Scheme: "blob" })
+        if (parent is { IsAbsoluteUri: true, Scheme: "blob" or "data" })
         {
             address = null!;
             return false;
@@ -665,14 +681,17 @@ internal sealed partial class HtmlScriptHost
         return HtmlResources.WithoutFragment(url);
     }
 
-    private Task<ModuleSource> GetModuleSourceAsync(Uri address, HtmlReferrer? referrer = null)
+    private Task<ModuleSource> GetModuleSourceAsync(Uri address, HtmlReferrer? referrer = null) =>
+        GetModuleSourceAsync(address, () => DownloadModuleAsync(address, referrer ?? _page.ReferrerFor()));
+
+    private Task<ModuleSource> GetModuleSourceAsync(Uri address, Func<Task<ModuleSource>> load)
     {
         Lazy<Task<ModuleSource>> source;
         lock (_moduleSources)
         {
             if (_moduleSources.Count >= MaximumScripts && !_moduleSources.ContainsKey(address))
                 throw new IOException("Module dependency count exceeded.");
-            source = _moduleSources.GetOrAdd(address, uri => new Lazy<Task<ModuleSource>>(() => DownloadModuleAsync(uri, referrer ?? _page.ReferrerFor())));
+            source = _moduleSources.GetOrAdd(address, _ => new Lazy<Task<ModuleSource>>(load));
         }
         return source.Value;
     }

@@ -202,6 +202,7 @@ internal sealed partial class HtmlScriptHost
             if (!byType.TryGetValue(type, out var list)) byType.Add(type, list = []);
             if (!list.Any(entry => ReferenceEquals(entry.Callback, callback) && entry.Capture == capture))
                 list.Add(new Listener(callback, capture, Option(options, "once"), Option(options, "passive")));
+            if (owner is MediaQueryList query && type == "change") ObserveMedia(query);
             return JsValue.Undefined;
         });
         Method(target, "removeEventListener", 2, (receiver, args) =>
@@ -212,6 +213,7 @@ internal sealed partial class HtmlScriptHost
             if (_listeners.TryGetValue(owner, out var types) && types.TryGetValue(Arg(args, 0).ToJsString(), out var list) &&
                 list.Find(entry => ReferenceEquals(entry.Callback, Arg(args, 1).Data) && entry.Capture == capture) is { } entry)
                 Remove(list, entry);
+            if (owner is MediaQueryList query) ObserveMedia(query);
             return JsValue.Undefined;
         });
         Method(target, "dispatchEvent", 1, (receiver, args) => JsValue.From(Dispatch(ListenerTarget(receiver), Event(Arg(args, 0)))));

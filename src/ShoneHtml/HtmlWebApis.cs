@@ -132,8 +132,13 @@ internal sealed partial class HtmlScriptHost
         Accessor(navigator, "maxTouchPoints", _ => JsValue.From(0d));
         Accessor(_window, "navigator", _ => JsValue.From(navigator));
 
-        // A host without a display reports zero dimensions and uses unit device scale.
-        HtmlDisplayMetrics Metrics() => _page.Browser?.Options.GetDisplayMetrics?.Invoke() ?? new(0, 0, 1);
+        // Offscreen hosts can provide a viewport without a physical display.
+        HtmlDisplayMetrics Metrics()
+        {
+            if (_page.Browser?.Options.GetDisplayMetrics?.Invoke() is { } display) return display;
+            var viewport = _page.GetLayoutMetrics();
+            return new((int)Math.Min(int.MaxValue, viewport.Width), (int)Math.Min(int.MaxValue, viewport.Height), 1);
+        }
         var screen = NewEventTarget();
         // The host supplies display dimensions but no separate work area.
         foreach (var name in new[] { "width", "availWidth" })
@@ -152,11 +157,7 @@ internal sealed partial class HtmlScriptHost
         Method(_window, "scrollTo", 0, (_, args) => Scroll(args, relative: false));
         _window.DefineOwnProperty("scroll", _window.GetOwnProperty("scrollTo")!);
         Method(_window, "scrollBy", 0, (_, args) => Scroll(args, relative: true));
-        Accessor(_window, "devicePixelRatio", _ =>
-        {
-            var scale = Metrics().DevicePixelRatio;
-            return JsValue.From(double.IsFinite(scale) && scale > 0 ? scale : 1);
-        });
+        Accessor(_window, "devicePixelRatio", _ => JsValue.From(_page.DevicePixelRatio));
 
         var css = NewObject();
         Method(css, "supports", 1, (_, args) =>

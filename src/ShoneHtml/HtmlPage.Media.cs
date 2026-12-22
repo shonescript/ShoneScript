@@ -170,7 +170,10 @@ public sealed partial class HtmlPage
 
     // Conservative subset: unknown source expressions do not authorize a load. Every
     // response policy and every meta policy must permit both the URL and redirects.
-    private static bool AllowsMedia(IEnumerable<string> policies, Uri? origin, Uri? url, bool poster)
+    private static bool AllowsMedia(IEnumerable<string> policies, Uri? origin, Uri? url, bool poster) =>
+        AllowsSource(policies, origin, url, poster ? "img-src" : "media-src");
+
+    private static bool AllowsSource(IEnumerable<string> policies, Uri? origin, Uri? url, string directiveName)
     {
         foreach (var header in policies)
         foreach (var policy in header.Split(','))
@@ -181,7 +184,7 @@ public sealed partial class HtmlPage
                 var parts = directive.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
                 if (parts.Length == 0) continue;
                 if (parts[0].Equals("default-src", StringComparison.OrdinalIgnoreCase)) fallback ??= parts;
-                if (parts[0].Equals(poster ? "img-src" : "media-src", StringComparison.OrdinalIgnoreCase)) specific ??= parts;
+                if (parts[0].Equals(directiveName, StringComparison.OrdinalIgnoreCase)) specific ??= parts;
             }
             if ((specific ?? fallback) is { } sources && !sources.Skip(1).Any(Matches)) return false;
         }

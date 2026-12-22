@@ -6,6 +6,7 @@ namespace ShoneHtml;
 internal sealed class HtmlTaskQueue(SynchronizationContext? context, CancellationToken lifetime, Action<string, Action> run,
     Action<HtmlOwnerTaskTiming>? trace = null) : IDisposable
 {
+    internal sealed class OverflowException() : InvalidOperationException("Page task queue limit exceeded.");
     private const int Capacity = 1024;
     private const int TurnSize = 64;
     private static readonly TimeSpan TurnBudget = TimeSpan.FromMilliseconds(8);
@@ -84,7 +85,7 @@ internal sealed class HtmlTaskQueue(SynchronizationContext? context, Cancellatio
                     if (_overflow)
                     {
                         _overflow = false;
-                        item = new("task queue", static () => throw new InvalidOperationException("Page task queue limit exceeded."));
+                        item = new("task queue", static () => throw new OverflowException());
                     }
                     else if (_recovery is { } recovery)
                     {
