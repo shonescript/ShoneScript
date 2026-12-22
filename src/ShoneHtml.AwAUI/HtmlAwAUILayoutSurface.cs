@@ -122,6 +122,7 @@ public sealed partial class HtmlAwAUILayoutSurface : Component
                 LayoutVersion = LayoutVersion,
                 ClipToBounds = true,
                 OnClick = OnSurfaceClick,
+                OnWheel = OnSurfaceWheel,
                 OnPointerMove = OnSurfacePointerMove,
                 OnPointerLeave = _ => _page.SetHoverTarget(null, 0, 0),
             },

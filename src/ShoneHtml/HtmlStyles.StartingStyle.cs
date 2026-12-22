@@ -25,7 +25,7 @@ internal sealed record CssFade(CssFade? Parent, CssEntryClock Clock, CssTransiti
 internal sealed partial class HtmlStyles
 {
     // Keep declaration runs on either side of nested blocks in their original source order.
-    private void ReadStyleBlock(ReadOnlySpan<char> selectors, ReadOnlySpan<char> body, ref int order, string[] media, int depth, bool starting)
+    private void ReadStyleBlock(ReadOnlySpan<char> selectors, ReadOnlySpan<char> body, ref int order, string[] media, IElement? link, int depth, bool starting)
     {
         if (depth > 32) return;
         var offset = 0;
@@ -40,25 +40,25 @@ internal sealed partial class HtmlStyles
                 offset = open + 1;
                 continue;
             }
-            AddRules(selectors, body[..offset], ref order, media, starting);
+            AddRules(selectors, body[..offset], ref order, media, link, starting);
             var header = body[offset..open].Trim();
             body = body[(open + 1)..];
             var end = EndBlock(body);
             if (end < 0) return;
             if (header.Equals("@starting-style", StringComparison.OrdinalIgnoreCase))
-                ReadStyleBlock(selectors, body[..end], ref order, media, depth + 1, true);
+                ReadStyleBlock(selectors, body[..end], ref order, media, link, depth + 1, true);
             else if (header is "&")
-                ReadStyleBlock(selectors, body[..end], ref order, media, depth + 1, starting);
+                ReadStyleBlock(selectors, body[..end], ref order, media, link, depth + 1, starting);
             else if (header.StartsWith("@media", StringComparison.OrdinalIgnoreCase) && header.Length > 6 &&
                      (char.IsWhiteSpace(header[6]) || header[6] == '('))
-                ReadStyleBlock(selectors, body[..end], ref order, [.. media, header[6..].Trim().ToString()], depth + 1, starting);
+                ReadStyleBlock(selectors, body[..end], ref order, [.. media, header[6..].Trim().ToString()], link, depth + 1, starting);
             body = body[(end + 1)..];
             offset = 0;
         }
-        AddRules(selectors, body, ref order, media, starting);
+        AddRules(selectors, body, ref order, media, link, starting);
     }
 
-    private void AddRules(ReadOnlySpan<char> selectors, ReadOnlySpan<char> body, ref int order, string[] media, bool starting)
+    private void AddRules(ReadOnlySpan<char> selectors, ReadOnlySpan<char> body, ref int order, string[] media, IElement? link, bool starting)
     {
         var declarations = ReadDeclarations(body);
         if (declarations.Length == 0) return;
@@ -69,6 +69,7 @@ internal sealed partial class HtmlStyles
             selectors = comma < 0 ? [] : selectors[(comma + 1)..];
             if (!Rule.TryParse(text, declarations, media, order, out var rule, starting)) continue;
             if (!_rules.TryGetValue(rule.Key, out var list)) _rules.Add(rule.Key, list = []);
+            rule.Link = link;
             list.Add(rule);
         }
         order++;

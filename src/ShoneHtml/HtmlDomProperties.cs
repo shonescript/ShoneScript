@@ -67,10 +67,15 @@ internal sealed partial class HtmlScriptHost
         }
     }
 
+    // AngleSharp uppercases XHTML tag names even when their owner is an XML document.
+    private static string DomNodeName(INode node) => node is IHtmlElement { Owner: DetachedXmlDocument } element
+        ? element.Prefix is { } prefix ? $"{prefix}:{element.LocalName}" : element.LocalName
+        : node.NodeName;
+
     private void BindDomProperties()
     {
         Accessor(_nodePrototype, "nodeType", e => JsValue.From((double)Node(e).NodeType));
-        Accessor(_nodePrototype, "nodeName", e => JsValue.From(Node(e).NodeName));
+        Accessor(_nodePrototype, "nodeName", e => JsValue.From(DomNodeName(Node(e))));
         Accessor(_nodePrototype, "nodeValue", e => NullableString(Node(e).NodeValue), (e, v) =>
         {
             var node = Node(e);
@@ -176,7 +181,12 @@ internal sealed partial class HtmlScriptHost
             return JsValue.From(rects);
         });
         Method(_elementPrototype, "closest", 1, (e, a) => Wrap(Element(e).Closest(Arg(a, 0).ToJsString())));
-        Method(_elementPrototype, "hasAttribute", 1, (e, a) => JsValue.From(Element(e).HasAttribute(Arg(a, 0).ToJsString())));
+        Method(_elementPrototype, "hasAttribute", 1, (e, a) =>
+        {
+            var element = Element(e);
+            var name = Arg(a, 0).ToJsString();
+            return JsValue.From(element.Owner is DetachedXmlDocument ? FindAttribute(element, name) is not null : element.HasAttribute(name));
+        });
         Method(_elementPrototype, "hasAttributes", 0, (e, _) => JsValue.From(Element(e).Attributes.Length != 0));
         Method(_elementPrototype, "getAttributeNames", 0, (e, _) =>
         {

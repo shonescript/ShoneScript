@@ -93,6 +93,8 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
             JsEngineEnum.ClearScriptV8 when Renderer is null => new HtmlV8ScriptHost(page.Lifetime),
             JsEngineEnum.Jaunt => new HtmlJauntScriptHost(page.Lifetime, new Jaunt.JsEngineOptions
             {
+                // Jaunt defaults to UTC; browser Date and Intl use the host's local time zone.
+                TimeZone = TimeZoneInfo.Local,
                 Limits = new Jaunt.JsLimits
                 {
                     Timeout = options.ScriptTimeout,
@@ -412,7 +414,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
     private void BindElement()
     {
         Constructor("Element", 0, _ => throw TypeError("Illegal constructor"), _elementPrototype);
-        Accessor(_elementPrototype, "tagName", receiver => JsValue.From(Element(receiver).TagName));
+        Accessor(_elementPrototype, "tagName", receiver => JsValue.From(DomNodeName(Element(receiver))));
         AttributeProperty("id", "id");
         AttributeProperty("className", "class");
         Method(_elementPrototype, "querySelector", 1, (receiver, args) => Wrap(Element(receiver).QuerySelector(Arg(args, 0).ToJsString())));
@@ -420,6 +422,7 @@ internal sealed partial class HtmlScriptHost : IHtmlScriptHost
         {
             var element = Element(receiver);
             var name = Arg(args, 0).ToJsString();
+            if (element.Owner is DetachedXmlDocument) return NullableString(FindAttribute(element, name)?.Value);
             return NullableString(name.Equals("style", StringComparison.OrdinalIgnoreCase) ? AuthorStyle(element) : element.GetAttribute(name));
         });
         Method(_elementPrototype, "setAttribute", 2, (receiver, args) =>

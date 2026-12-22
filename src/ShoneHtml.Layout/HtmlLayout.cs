@@ -38,7 +38,8 @@ public readonly record struct HtmlDrawItem(Rect Bounds, IElement Element, Color?
         }
     }
     internal BackgroundPaint? Backdrop { get; init; }
-    internal sealed record BackgroundPaint(string Image, string? Size, string? Position, string? Repeat, double RootFont);
+    internal sealed record BackgroundPaint(string Image, string? Size, string? Position, string? Repeat, double RootFont,
+        IElement? Sheet, string? PositionX, string? PositionY);
     internal MaskPaint? Mask { get; init; }
     internal sealed record MaskPaint(string Image, string? Composite, CssSides<double> Insets, double RootFont);
     internal BorderPaint? Borders { get; init; }
@@ -822,9 +823,9 @@ public sealed partial class HtmlLayout
                 var min = max > available ? IntrinsicItemWidth(child, flow.Width, minimum: true) : 0;
                 preferred = Math.Max(0, Math.Max(min, Math.Min(available, max)) - insets.Horizontal);
             }
-            // A normal-flow block fills its containing block, but its provisional width
-            // must not force an auto inline-block to fill the entire line as well.
-            if (!_probing && forceWidth is null && preferred is null && style.Display == HtmlDisplay.InlineBlock &&
+            // An auto-width child (including a clearfix) fills its containing block. Probe
+            // the intrinsic width first so that child cannot force a shrink-to-fit box to fill the line.
+            if (!_probing && forceWidth is null && preferred is null && (floating || style.Display == HtmlDisplay.InlineBlock) &&
                 element.FirstElementChild is not null)
                 preferred = Math.Max(0, ProbeShrinkWidth(element, style, flow.Width, flow.ExplicitHeight) - insets.Horizontal);
             var outerWidth = forceWidth is { } forced ? Math.Max(insets.Horizontal, forced) : insets.Horizontal +
@@ -993,6 +994,8 @@ public sealed partial class HtmlLayout
                 plane.Moves = HtmlElementMotion.Moves(style);
                 plane.Effects = HtmlElementMotion.Effects(style);
                 plane.Positioned = style.Position != HtmlPosition.Static;
+                plane.Floating = frame.Floating;
+                plane.AtomicInline = frame.IsAtomic;
                 plane.MayBlur = HtmlElementMotion.Blurs(style);
                 // Out-of-flow motion paths need the final insets and containing border box.
                 if ((plane.Moves || plane.Effects) && (style.OffsetPath is null || style.Position is not (HtmlPosition.Absolute or HtmlPosition.Fixed)))
@@ -1947,7 +1950,8 @@ public sealed partial class HtmlLayout
                 Effects = Effects(style),
                 Mask = style.MaskImage is { } mask ? new(mask, style.MaskComposite,
                     new(insets.Top, insets.Right, insets.Bottom, insets.Left), _rootFont) : null,
-                Backdrop = style.BackgroundImage is { } image ? new(image, style.BackgroundSize, style.BackgroundPosition, style.BackgroundRepeat, _rootFont) : null
+                Backdrop = style.BackgroundImage is { } image ? new(image, style.BackgroundSize, style.BackgroundPosition,
+                    style.BackgroundRepeat, _rootFont, style.BackgroundSheet, style.BackgroundPositionX, style.BackgroundPositionY) : null
             }));
             return index;
         }
@@ -1959,7 +1963,7 @@ public sealed partial class HtmlLayout
         }
 
         private readonly record struct PaintEntry(HtmlDrawItem Item, Plane? Nested = null, int ZIndex = 0,
-            InlinePaint? Inline = null, bool OwnInline = false);
+            InlinePaint? Inline = null, bool OwnInline = false, bool InlineBox = false);
         private sealed record InlinePaint(IElement Element, HtmlStyle Style, InlinePaint? Parent);
         private readonly record struct ScrollPlane(HtmlOverflow X, HtmlOverflow Y, double IntrinsicRight, double IntrinsicBottom);
         private record struct PaintFrame(IReadOnlyList<PaintEntry> Items, double X, double Y, HtmlScrollRegion? Parent,
@@ -1996,18 +2000,26 @@ public sealed partial class HtmlLayout
             internal double Y;
             internal ScrollPlane? Scroll;
             internal StickyPlane? Sticky;
-            internal bool Positioned;
+            internal bool Positioned, Floating, AtomicInline;
             internal CssTransform Transform = CssTransform.Identity;
             internal HtmlElementMotion? Animation;
             internal bool Moves, Effects, MayBlur, ViewportFixed;
-            private bool _sort;
+            private bool _sort, _hasFloats;
             internal IReadOnlyList<PaintEntry> PaintItems => !_sort ? Items : Items[0].Nested is null
                 ? Items.Take(1).Concat(Items.Skip(1).OrderBy(PaintOrder)).ToArray()
                 : Items.OrderBy(PaintOrder).ToArray();
 
             private int _order;
-            private static (int ZIndex, bool Positioned, int Order) PaintOrder(PaintEntry entry) =>
-                (entry.ZIndex, entry.Nested?.Positioned == true, entry.Nested is { Positioned: true } child ? child._order : 0);
+            private (int ZIndex, int Phase, int Order) PaintOrder(PaintEntry entry)
+            {
+                if (entry.Nested is { Positioned: true } child) return (entry.ZIndex, 3, child._order);
+                // Float controls paint above later in-flow block backgrounds, but below
+                // inline content. Hit testing consumes this same order in reverse.
+                if (!_hasFloats) return (entry.ZIndex, 0, 0);
+                if (entry.Nested is { Floating: true }) return (entry.ZIndex, 1, 0);
+                var inline = entry.InlineBox || entry.Item.Text is not null || entry.Nested is { AtomicInline: true };
+                return (entry.ZIndex, inline ? 2 : 0, 0);
+            }
 
             internal void AddNested(Plane nested, int zIndex = 0, InlinePaint? inline = null, int? order = null)
             {
@@ -2018,7 +2030,8 @@ public sealed partial class HtmlLayout
                 // Keep tree order within that phase instead of promoting sticky backgrounds.
                 if (Items.Count == 0 && nested.Positioned) Positioned = true;
                 Items.Add(new(default, nested, zIndex, inline));
-                _sort |= zIndex != 0 || nested.Positioned;
+                _hasFloats |= nested.Floating;
+                _sort |= zIndex != 0 || nested.Positioned || nested.Floating;
             }
         }
 
@@ -2355,12 +2368,9 @@ public sealed partial class HtmlLayout
             {
                 RecordLineItem(TextBaseline(span.Style, owner.LineHeight(span.Style, span.Style.Text.FontSize)));
                 span.Index = owner.AddBox(Plane, span.Element, span.Style, span.Border, span.Insets);
-                if (HtmlElementMotion.Effects(span.Style))
-                {
-                    _inline = span.Inline = new(span.Element, span.Style with { Animation = null }, _inline);
-                    Plane.Items[span.Index] = Plane.Items[span.Index] with { Inline = _inline, OwnInline = true };
-                }
-                else if (_inline is not null) Plane.Items[span.Index] = Plane.Items[span.Index] with { Inline = _inline };
+                var ownInline = HtmlElementMotion.Effects(span.Style);
+                if (ownInline) _inline = span.Inline = new(span.Element, span.Style with { Animation = null }, _inline);
+                Plane.Items[span.Index] = Plane.Items[span.Index] with { Inline = _inline, OwnInline = ownInline, InlineBox = true };
                 span.Start = Cursor;
                 span.OuterTop = outerTop;
                 span.OuterBottom = outerBottom;

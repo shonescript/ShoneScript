@@ -5,6 +5,33 @@ namespace ShoneHtml.Tests;
 public sealed class HtmlJauntProjectionTests
 {
     [Fact]
+    public void BrowserDatesUseTheLocalZoneWithoutChangingUtcTime()
+    {
+        var utc = new DateTime(2026, 12, 22, 3, 0, 0, DateTimeKind.Utc);
+        using var page = HtmlPage.Parse("""
+            <script>
+              const date = new Date('2026-12-22T03:00:00Z');
+              document.title = [date.getTimezoneOffset(), date.getHours(), date.getUTCHours()].join('|');
+            </script>
+            """, new() { ScriptEngine = JsEngineEnum.Jaunt });
+        Assert.Equal($"{-TimeZoneInfo.Local.GetUtcOffset(utc).TotalMinutes}|{utc.ToLocalTime().Hour}|3", page.Title);
+    }
+
+    [Fact]
+    public void TitleElementTextCanPopulateThePageHeading()
+    {
+        using var page = HtmlPage.Parse("""
+            <title>办税指南</title><h1 id='heading'></h1><script>
+              const title = document.getElementsByTagName('title')[0];
+              document.getElementById('heading').textContent = title.text;
+              title.text = '新标题';
+            </script>
+            """, new() { ScriptEngine = JsEngineEnum.Jaunt });
+        Assert.Equal("办税指南", page.Document.GetElementById("heading")!.TextContent);
+        Assert.Equal("新标题", page.Title);
+    }
+
+    [Fact]
     public void CryptoTypedArrayWritesUseJauntScriptRecordBridge()
     {
         var errors = new List<HtmlScriptError>();

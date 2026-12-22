@@ -62,7 +62,7 @@ public sealed partial class HtmlAwAUILayoutSurface
             var embedded = url.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase);
             if (!embedded)
             {
-                if (url.Length is 0 or > 8192 || url[0] == '#' || _page.ResolveAddress(url) is not { } address) return;
+                if (url.Length is 0 or > 8192 || url[0] == '#' || _page.ResolveBackgroundAddress(background.Sheet, url) is not { } address) return;
                 url = HtmlResources.WithoutFragment(address).AbsoluteUri;
             }
             else if (url.Length > 512_000) return;
@@ -107,8 +107,8 @@ public sealed partial class HtmlAwAUILayoutSurface
             }
             if (w < .25f || h < .25f) return;
             var position = background.Position?.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            var x = rect.X + Dimension(position?.FirstOrDefault(), rect.Width - w, 0);
-            var y = rect.Y + Dimension(position?.ElementAtOrDefault(1), rect.Height - h, position is null ? 0 : (rect.Height - h) / 2);
+            var x = rect.X + Dimension(background.PositionX ?? position?.FirstOrDefault(), rect.Width - w, 0);
+            var y = rect.Y + Dimension(background.PositionY ?? position?.ElementAtOrDefault(1), rect.Height - h, position is null ? 0 : (rect.Height - h) / 2);
             var repeatX = background.Repeat is not ("no-repeat" or "repeat-y");
             var repeatY = background.Repeat is not ("no-repeat" or "repeat-x");
             // Snap repeated tile edges together; independently antialiased edges leave seams.

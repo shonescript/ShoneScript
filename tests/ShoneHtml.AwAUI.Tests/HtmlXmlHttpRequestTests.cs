@@ -66,7 +66,9 @@ public sealed class HtmlXmlHttpRequestTests
         await Reply(server, "GET /", $$"""
             <title></title><script type=module>
               const x = new XMLHttpRequest(), foreign = 'http://{{other.LocalEndpoint}}/';
-              try { x.open('GET', '/', false); } catch (e) { document.title += 'S'; }
+              x.open('GET', '/', false);
+              if (x.readyState === XMLHttpRequest.OPENED) document.title += 'S';
+              try { x.open('GET', foreign, false); } catch (e) { if (e.name === 'SecurityError') document.title += 'C'; }
               try { x.open('TRACE', '/'); } catch (e) { document.title += 'T'; }
               try { x.open('GET', 'file:///blocked'); } catch (e) { document.title += 'F'; }
               x.onabort = () => document.title += 'A' + x.readyState;
@@ -96,7 +98,7 @@ public sealed class HtmlXmlHttpRequestTests
         var headers = await Reply(other, "GET /allowed", "ok", extra: "Access-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: X-Visible\r\nX-Visible: yes\r\nX-Private: no\r\n");
         await navigate.WaitAsync(TimeSpan.FromSeconds(8));
         Assert.Empty(errors);
-        Assert.Equal("STFA40PXXLok", browser.Page!.Title);
+        Assert.Equal("SCTFA40PXXLok", browser.Page!.Title);
         Assert.Equal($"http://{server.LocalEndpoint}", headers["Origin"]);
     }
 

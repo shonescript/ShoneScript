@@ -771,10 +771,9 @@ public sealed partial class HtmlPage : IDisposable
                     continue;
                 }
 
-                var mediaType = result.ContentType?.Split(';', 2)[0].Trim();
-                if (mediaType is not null && !mediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase) ||
-                    mediaType is null && (_publicScope is not null || RendererContext is not null))
+                if (!CanOpenPageImage(result))
                 {
+                    var mediaType = result.ContentType?.Split(';', 2)[0].Trim();
                     diagnostics.Add(new(sample.Address, sample.KindName, HtmlResourceFailureCategory.ContentType,
                         $"Expected image content type, received '{mediaType ?? "none"}'."));
                     continue;
@@ -858,10 +857,15 @@ public sealed partial class HtmlPage : IDisposable
         return image?.Pixels;
     }
 
-    private bool HasValidImageContentType(HtmlResource resource) =>
-        resource.ContentType is { } contentType
-            ? contentType.Split(';', 2)[0].Trim().StartsWith("image/", StringComparison.OrdinalIgnoreCase)
-            : _publicScope is null && RendererContext is null;
+    private bool CanOpenPageImage(HtmlResource resource)
+    {
+        if (!resource.IsSuccess) return false;
+        if (resource.ContentType.AsSpan().TrimStart().StartsWith("image/", StringComparison.OrdinalIgnoreCase)) return true;
+        // Only trusted subresources may recover from a wrong MIME type. A raster signature
+        // permits a bounded decode attempt, never SVG parsing or acceptance by extension.
+        return _publicScope is null && RendererContext is null && !IsRendererMirror &&
+            (resource.ContentType is null || HtmlRaster.HasSignature(resource.Bytes));
+    }
 
     // Decoders and animation playback share one page budget. Never hold a lock during codec work.
     private bool ReserveImagePixels(long pixels, out long remaining)
@@ -887,7 +891,7 @@ public sealed partial class HtmlPage : IDisposable
         int maximumPixels = HtmlRaster.MaximumImagePixels)
     {
         exceededPixelBudget = false;
-        if (!HasValidImageContentType(resource)) return null;
+        if (!CanOpenPageImage(resource)) return null;
         // Charge raster sizes before decoding, even if the rest of the file is invalid.
         var rasterPixels = HtmlRaster.GetPixelCount(resource.Bytes);
         if (rasterPixels > maximumPixels || !ReserveImagePixels(rasterPixels, out var remaining))

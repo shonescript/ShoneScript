@@ -39,6 +39,7 @@ internal sealed partial class HtmlScriptHost
                 {
                     var engine = target.Engine = new Jaunt.JsEngine(new Jaunt.JsEngineOptions
                     {
+                        TimeZone = TimeZoneInfo.Local,
                         Limits = new()
                         {
                             Timeout = _options.ScriptTimeout, MaxInstructions = _options.MaximumExecutionSteps,

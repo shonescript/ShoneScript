@@ -1,4 +1,6 @@
+using System.Numerics;
 using AngleSharp.Dom;
+using AwAUI.Platform;
 using AwAUI.UI;
 using ShoneHtml.Layout;
 using LayoutPoint = ShoneHtml.Layout.Point;
@@ -86,11 +88,61 @@ public sealed partial class HtmlAwAUILayoutSurface
         return new(port.Width, port.Height, port.Width + region.MaxX, port.Height + region.MaxY, offset.X, offset.Y);
     }
 
+    private void OnSurfaceWheel(WheelEvent e)
+    {
+        if (_disposed || e.DefaultPrevented || (e.DeltaX == 0 && e.DeltaY == 0) ||
+            SurfaceRef.Current is not DrawingSurfaceElement surface || Root?.Pipeline is not RenderPipeline pipeline) return;
+        if (_result is null) EnsureLayoutBoxes();
+        if (_result is not { ScrollRegions.Count: > 0 } layout) return;
+
+        // Undo host transforms and the canvas origin. PaintDocument compensates for AwAUI's
+        // native scrolling; the HTML frame already includes that offset in its placements.
+        if (!Matrix3x2.Invert(pipeline.GetElementTransform(surface), out var inverse)) return;
+        var position = Vector2.Transform(new Vector2(e.Position.X, e.Position.Y), inverse);
+        var bounds = surface.BoundingRect;
+        var content = surface.LastContentBox;
+        var point = new LayoutPoint(position.X - bounds.X - content.X, position.Y - bounds.Y - content.Y) - _viewportScroll;
+
+        // Several wheel events may arrive before repaint. Hit-test using the latest offsets.
+        var frame = _frame ?? new HtmlScrollFrame(layout, new(0, 0, _frameSize.Width, _frameSize.Height), PageOffset, NestedOffset)
+        {
+            AnimationTime = _paintedFrame?.AnimationTime ?? DocumentAnimationTime()
+        };
+        if (frame.HitTest(point) is not { } hit) return;
+        var region = layout.RegionsByElement.GetValueOrDefault(hit.Element) ?? hit.ScrollParent;
+        for (; region is not null; region = region.Parent)
+        {
+            var current = region.Clamp(NestedOffset(region.Element));
+            double dx = region.UserX ? e.DeltaX : 0;
+            double dy = region.UserY ? e.DeltaY : 0;
+            if (e.DeltaMode == WheelDeltaMode.Page)
+            {
+                var window = Root.ViewportSize;
+                dx = PageDelta(dx, window.Width, region.Port.Width);
+                dy = PageDelta(dy, window.Height, region.Port.Height);
+            }
+            var next = region.Clamp(current.Offset(dx, dy));
+            if (next == current) continue;
+            SetNestedOffset(region.Element, next);
+            e.PreventDefault();
+            e.StopPropagation();
+            return;
+        }
+
+        // AwAUI already normalizes lines and Shift. Match ScrollManager.PageSize for page units.
+        static double PageDelta(double pixels, double window, double port) =>
+            window > 0 ? pixels / window * Math.Max(40, port * .875) : 0;
+    }
+
     private void ScrollNested(IElement element, double x, double y)
     {
         if (_result == null || !_result.RegionsByElement.TryGetValue(element, out var region)) return;
         var next = region.Clamp(new(x, y));
-        if (next == NestedOffset(element)) return;
+        if (next != NestedOffset(element)) SetNestedOffset(element, next);
+    }
+
+    private void SetNestedOffset(IElement element, LayoutPoint next)
+    {
         _nestedOffsets[element] = next;
         _frame = null;
         _page.ScriptHost?.QueueGeometryObservation();

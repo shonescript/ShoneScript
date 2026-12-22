@@ -107,6 +107,121 @@ public sealed class HtmlBrowserTests
     private static readonly byte[] Pixel = Convert.FromBase64String(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=");
 
+    [Theory]
+    [InlineData(2, 1024, 2, 2)]
+    [InlineData(1, 1024, 2, 1)]
+    [InlineData(2, 80, 2, 1)]
+    [InlineData(2, 1024, 1, 1)]
+    public async Task TrustedMislabeledRastersUseTheirBytesAndRespectPageBudgets(int requests, int bytes, int pixels, int expected)
+    {
+        var webp = Convert.FromBase64String(HtmlRasterTests.Webp);
+        await using var server = new BrowserHttpFixture(request => request.Target switch
+        {
+            "/" => Response.Text("<img src='/pixel.jpg'><img src='/asset'>"),
+            "/pixel.jpg" => new("text/html;charset=UTF-8", Pixel),
+            _ => new("application/octet-stream", webp)
+        });
+        using var browser = new HtmlBrowser(new()
+        {
+            ScriptMode = StaticFixture.ScriptMode, ScriptOptions = StaticFixture.ScriptOptions,
+            MaximumPageResources = requests, MaximumPageResourceBytes = bytes, MaximumPageImagePixels = pixels
+        });
+        await browser.NavigateAsync(server.Root);
+        var page = Assert.IsType<HtmlPage>(browser.Page);
+        var images = page.Document.QuerySelectorAll("img");
+        Assert.Equal(Pixel, page.GetImage(images[0]));
+        Assert.Equal(expected, images.Count(image => page.GetImageSnapshot(image) is not null));
+        if (expected == 2)
+        {
+            Assert.Equal(webp, page.GetImage(images[1]));
+            Assert.Empty(page.ResourceFailures);
+            Assert.Empty(page.ResourceStatus);
+        }
+        else
+            Assert.Equal(HtmlResourceFailureCategory.Budget, Assert.Single(page.ResourceFailures).Category);
+    }
+
+    [Fact]
+    public async Task TrustedDynamicAndLazyImagesDecodePngServedAsHtml()
+    {
+        await using var server = new BrowserHttpFixture(request => request.Target == "/"
+            ? Response.Text("""
+                <img loading=lazy src='/lazy.jpg'>
+                <script>
+                  const image = new Image();
+                  document.body.appendChild(image);
+                  image.src = '/dynamic.jpg';
+                </script>
+                """)
+            : new Response("text/html;charset=UTF-8", Pixel));
+        using var browser = new HtmlBrowser(new()
+        {
+            ScriptMode = HtmlBrowserScriptMode.TrustedInProcess,
+            GetLayoutMetrics = () => new(100, 100), GetBoundingClientRect = _ => new(0, 0, 10, 10)
+        });
+        await browser.NavigateAsync(server.Root);
+        var page = Assert.IsType<HtmlPage>(browser.Page);
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await browser.RunAsync(() =>
+        {
+            var images = page.Document.QuerySelectorAll("img");
+            Assert.Equal(2, images.Length);
+            void Check()
+            {
+                if (page.ResourceFailures.Count != 0 || images.All(page.HasDecodedImage)) finished.TrySetResult();
+            }
+            page.Changed += Check;
+            Check();
+            return Task.CompletedTask;
+        });
+        await finished.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Empty(page.ResourceFailures);
+        Assert.All(page.Document.QuerySelectorAll("img"), image => Assert.Equal(Pixel, page.GetImage(image)));
+    }
+
+    [Fact]
+    public async Task MislabeledRastersRequireSuccessfulHttpAndFullDecodeAndCannotSubstituteForCss()
+    {
+        await using var server = new BrowserHttpFixture(request => request.Target switch
+        {
+            "/" => Response.Text("""
+                <img src='/html.png'><img src='/text.png'><img src='/svg.png'>
+                <img src='/truncated.png'><img src='/error.png'><link rel='stylesheet' href='/style.css'>
+                """),
+            "/html.png" => Response.Text("<html><body>Not found</body></html>"),
+            "/text.png" => Response.Text("not an image", "text/plain"),
+            "/svg.png" => Response.Text("<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'><rect width='1' height='1'/></svg>"),
+            "/truncated.png" => new("text/html", Pixel[..24]),
+            "/error.png" => new("text/html", Pixel, "404 Not Found"),
+            _ => new("text/html", Pixel)
+        });
+        using var browser = new HtmlBrowser(StaticFixture);
+        await browser.NavigateAsync(server.Root);
+        var page = Assert.IsType<HtmlPage>(browser.Page);
+        Assert.All(page.Document.QuerySelectorAll("img"), image => Assert.Null(page.GetImage(image)));
+        Assert.Null(page.GetExternalStyle(page.Document.QuerySelector("link")!));
+        Assert.Equal(new[] { HtmlResourceFailureCategory.ContentType, HtmlResourceFailureCategory.ContentType,
+            HtmlResourceFailureCategory.ContentType, HtmlResourceFailureCategory.Decode, HtmlResourceFailureCategory.HttpStatus,
+            HtmlResourceFailureCategory.ContentType }, page.ResourceFailures.Select(failure => failure.Category));
+    }
+
+    [Fact]
+    public async Task PublicAndIsolatedPagesStillRequireImageContentTypeForValidRasters()
+    {
+        var origin = new Uri("https://example.com/");
+        var image = new HtmlResource(new Uri(origin, "pixel.jpg"), System.Net.HttpStatusCode.OK, Pixel,
+            "text/html;charset=UTF-8", new Dictionary<string, string>(), false);
+        using var browser = new HtmlBrowser(new() { ScriptMode = HtmlBrowserScriptMode.Disabled });
+        await browser.LoadHtmlAsync("<title>Public</title>");
+        Assert.Null(browser.Page!.DecodePageImage(image, default));
+
+        var renderer = new HtmlRendererDocument(new(), origin, false, (_, _) => Task.FromResult(image), _ => { }, () => { });
+        var document = image with { Address = origin, Bytes = "<img src='/pixel.jpg'>"u8.ToArray() };
+        using var page = await HtmlPage.LoadRendererDocumentAsync(renderer, new SynchronizationContext(), document, default);
+        Assert.Equal(HtmlResourceFailureCategory.ContentType, Assert.Single(page.ResourceFailures).Category);
+        Assert.Null(page.GetImage(page.Document.QuerySelector("img")!));
+    }
+
     [Fact]
     public async Task RedirectEncodingBaseStylesAndRasterUseResolvedAddresses()
     {

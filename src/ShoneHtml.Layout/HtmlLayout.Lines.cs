@@ -64,6 +64,9 @@ public sealed partial class HtmlLayout
                     top = edges.Next;
                     edges = FloatEdges(top);
                 }
+                // Floats don't advance Cursor, but their margin boxes still contribute to
+                // shrink-to-fit width. Count both occupied sides, not the gap between them.
+                MaxUsedWidth = Math.Max(MaxUsedWidth, edges.Left + w + (Width - edges.Right));
                 var left = X + (item.Float == HtmlFloat.Left ? edges.Left : edges.Right - w);
                 nested.X = left + margin.Left + dx;
                 nested.Y = top + margin.Top + dy;

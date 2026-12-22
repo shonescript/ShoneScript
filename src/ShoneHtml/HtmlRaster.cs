@@ -15,6 +15,8 @@ internal static class HtmlRaster
 
     internal static bool IsPng(ReadOnlySpan<byte> bytes) => bytes.StartsWith(PngHeader);
 
+    internal static bool HasSignature(ReadOnlySpan<byte> bytes) => ImageCodecs.CanDecode(bytes);
+
     internal static long GetPixelCount(ReadOnlySpan<byte> bytes)
     {
         ReadOnlySpan<byte> pngHeader = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82];

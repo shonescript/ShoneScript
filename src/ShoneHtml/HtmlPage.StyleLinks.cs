@@ -28,7 +28,16 @@ public sealed partial class HtmlPage
         internal int QueueRejected;
     }
 
-    internal readonly record struct StylesheetResult(string? Css, HtmlResourceFailure? Failure, bool OriginClean = false);
+    internal readonly record struct StylesheetResult(string? Css, HtmlResourceFailure? Failure, bool OriginClean = false, Uri? ResponseAddress = null);
+
+    internal Uri? ResolveBackgroundAddress(IElement? sheet, string reference)
+    {
+        if (sheet is null) return ResolveAddress(reference);
+        // A relative url() uses the final stylesheet URL, not the document or a later <base>.
+        var source = CurrentStyleLink(sheet) is { } link && _styleDownloads.TryGetValue(link.Key, out var download) && download.IsCompletedSuccessfully
+            ? download.Result.ResponseAddress : ResolveAddress(sheet.GetAttribute("href") ?? "");
+        return Uri.TryCreate(source, reference, out var address) && HtmlResources.IsHttpAddress(address) ? address : null;
+    }
 
     internal bool CanReadStyleRules(StyleLink link) => _styleDownloads.TryGetValue(link.Key, out var download) &&
         download.IsCompletedSuccessfully && download.Result.OriginClean;
@@ -104,7 +113,7 @@ public sealed partial class HtmlPage
         // A cross-origin sheet can participate in the cascade without exposing its rules to scripts.
         var originClean = Address is { } origin && HtmlResources.SameOrigin(origin, address) &&
             HtmlResources.SameOrigin(origin, resource.Address);
-        try { return new(resource.DecodeText(), null, originClean); }
+        try { return new(resource.DecodeText(), null, originClean, resource.Address); }
         catch (DecoderFallbackException) { return Failure(HtmlResourceFailureCategory.Decode, "Stylesheet text could not be decoded."); }
 
         StylesheetResult Failure(HtmlResourceFailureCategory category, string message) => new(null, new(address, "stylesheet", category, message));

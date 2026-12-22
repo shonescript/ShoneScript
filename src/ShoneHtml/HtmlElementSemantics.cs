@@ -127,13 +127,14 @@ internal sealed partial class HtmlScriptHost
         _htmlElementPrototype.DefineOwnProperty("onbeforematch", PropertyDescriptor.Data(JsValue.Null, writable: true, configurable: true));
         ReflectBoolean(input, "capture", "capture");
         ReflectBoolean(input, "webkitdirectory", "webkitdirectory");
-        Accessor(script, "text", e => JsValue.From(Element(e).TextContent), (e, v) =>
-        {
-            var text = v.ToJsString();
-            CheckDomText(text, "Script text");
-            Element(e).TextContent = text;
-            MarkDomDirty(Element(e));
-        });
+        foreach (var prototype in new[] { script, _htmlPrototypes["title"] })
+            Accessor(prototype, "text", e => JsValue.From(Element(e).TextContent), (e, v) =>
+            {
+                var text = v.ToJsString();
+                CheckDomText(text, prototype == script ? "Script text" : "Title text");
+                Element(e).TextContent = text;
+                MarkDomDirty(Element(e));
+            });
         ReflectBoolean(script, "async", "async");
         ReflectBoolean(script, "defer", "defer");
         ReflectBoolean(script, "noModule", "nomodule");

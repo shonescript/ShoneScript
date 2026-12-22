@@ -98,6 +98,8 @@ internal record struct HtmlStyle(HtmlTextStyle Text)
     internal CssFade? Fade;
     internal string ObjectFit = "fill";
     internal string? BackgroundImage, BackgroundSize, BackgroundPosition, BackgroundRepeat;
+    internal IElement? BackgroundSheet;
+    internal string? BackgroundPositionX, BackgroundPositionY;
     internal bool BackgroundClipsToText;
     internal string? MaskImage, MaskComposite;
     internal bool Ellipsis;
@@ -167,7 +169,8 @@ internal sealed partial class HtmlStyles
     private readonly Dictionary<string, (char Relation, Rule? Rule)[]> _relativeSelectorListCache = new(StringComparer.Ordinal);
     private readonly Stack<(IElement Element, int Part, bool Expanded)> _selectorStack = new();
     private bool _matchingHas;
-    private List<(string Text, string Media)> _sources = [];
+    private readonly record struct SheetSource(string Text, string Media, IElement? Link = null);
+    private List<SheetSource> _sources = [];
     private readonly Dictionary<IShadowRoot, HtmlStyles> _shadowStyles = new(ReferenceEqualityComparer.Instance);
     private double _width;
     private double _height;
@@ -210,12 +213,12 @@ internal sealed partial class HtmlStyles
         _shadowStyles.Clear();
         // Equal sheet sequences share a rule index. Match caches key on actual DOM nodes,
         // so one constructed sheet adopted by many roots need not be parsed per component.
-        var indexes = new Dictionary<List<(string Text, string Media)>, HtmlStyles>(new SourceComparer());
+        var indexes = new Dictionary<List<SheetSource>, HtmlStyles>(new SourceComparer());
         var pending = new Stack<INode>();
         pending.Push(document);
         while (pending.TryPop(out var scope))
         {
-            List<(string Text, string Media)> sources = [];
+            List<SheetSource> sources = [];
             for (var node = scope.FirstChild; node is not null; node = NextNode(node, scope))
             {
                 if (node is not IElement element) continue;
@@ -226,9 +229,9 @@ internal sealed partial class HtmlStyles
                     "link" when HtmlPage.IsStylesheetLink(element) => externalStyleSheet?.Invoke(element),
                     _ => null
                 };
-                if (text is not null) sources.Add((text, element.GetAttribute("media") ?? ""));
+                if (text is not null) sources.Add(new(text, element.GetAttribute("media") ?? "", element.LocalName == "link" ? element : null));
             }
-            foreach (var css in HtmlScriptHost.AdoptedStylesheetText(scope)) sources.Add((css, ""));
+            foreach (var css in HtmlScriptHost.AdoptedStylesheetText(scope)) sources.Add(new(css, ""));
             if (scope is IShadowRoot root)
             {
                 if (!indexes.TryGetValue(sources, out var scoped))
@@ -243,11 +246,11 @@ internal sealed partial class HtmlStyles
         }
     }
 
-    private sealed class SourceComparer : IEqualityComparer<List<(string Text, string Media)>>
+    private sealed class SourceComparer : IEqualityComparer<List<SheetSource>>
     {
-        public bool Equals(List<(string, string)>? x, List<(string, string)>? y) =>
+        public bool Equals(List<SheetSource>? x, List<SheetSource>? y) =>
             ReferenceEquals(x, y) || x is not null && y is not null && x.SequenceEqual(y);
-        public int GetHashCode(List<(string, string)> sources)
+        public int GetHashCode(List<SheetSource> sources)
         {
             var hash = new HashCode();
             foreach (var source in sources) hash.Add(source);
@@ -255,7 +258,7 @@ internal sealed partial class HtmlStyles
         }
     }
 
-    private void UpdateRules(List<(string Text, string Media)> sources)
+    private void UpdateRules(List<SheetSource> sources)
     {
         if (sources.SequenceEqual(_sources))
             return;
@@ -267,7 +270,7 @@ internal sealed partial class HtmlStyles
         _relativeSelectorListCache.Clear();
         var order = 0;
         foreach (var source in sources)
-            ReadSheet(source.Text, ref order, string.IsNullOrWhiteSpace(source.Media) ? [] : [source.Media]);
+            ReadRules(StripComments(source.Text), ref order, string.IsNullOrWhiteSpace(source.Media) ? [] : [source.Media], source.Link, 0);
     }
 
     private static INode? NextNode(INode node, INode root, bool descend = true)
@@ -452,12 +455,12 @@ internal sealed partial class HtmlStyles
                     if (rule.Starting) continue;
                     foreach (var declaration in rule.Declarations)
                         if (declaration.Important == important && declaration.Phase == phase)
-                            ApplyDeclaration(declaration);
+                            ApplyDeclaration(declaration, rule.Link);
                 }
             }
         }
 
-        void ApplyDeclaration(Declaration declaration)
+        void ApplyDeclaration(Declaration declaration, IElement? link = null)
         {
             if (declaration.IsVariable)
             {
@@ -479,6 +482,9 @@ internal sealed partial class HtmlStyles
             }
             if (values is not null) values[declaration.Name] = resolved;
             Apply(ref style, declaration with { Value = resolved }, parentStyle, rootFont);
+            // Carry the winning image's base through the cascade without rewriting author CSS.
+            if (declaration.Name is "background" or "background-image")
+                style.BackgroundSheet = resolved.Equals("inherit", StringComparison.OrdinalIgnoreCase) ? parentStyle.BackgroundSheet : link;
         }
     }
 
@@ -982,9 +988,7 @@ internal sealed partial class HtmlStyles
         }
     }
 
-    private void ReadSheet(string input, ref int order, string[] media) => ReadRules(StripComments(input), ref order, media, 0);
-
-    private void ReadRules(ReadOnlySpan<char> css, ref int order, string[] media, int depth, bool starting = false)
+    private void ReadRules(ReadOnlySpan<char> css, ref int order, string[] media, IElement? link, int depth, bool starting = false)
     {
         if (depth > 32) return;
         while (!(css = css.TrimStart()).IsEmpty)
@@ -1004,20 +1008,20 @@ internal sealed partial class HtmlStyles
             if (closing < 0)
                 break;
             if (!isAtRule)
-                ReadStyleBlock(selectors, css[..closing], ref order, media, depth, starting);
+                ReadStyleBlock(selectors, css[..closing], ref order, media, link, depth, starting);
             else if (selectors.TrimEnd().Equals("@starting-style", StringComparison.OrdinalIgnoreCase))
-                ReadRules(css[..closing], ref order, media, depth + 1, starting: true);
+                ReadRules(css[..closing], ref order, media, link, depth + 1, starting: true);
             else if (selectors.StartsWith("@supports", StringComparison.OrdinalIgnoreCase) && selectors.Length > 9 &&
                      (char.IsWhiteSpace(selectors[9]) || selectors[9] == '(') && SupportsCondition(selectors[9..].Trim().ToString()))
-                ReadRules(css[..closing], ref order, media, depth + 1, starting);
+                ReadRules(css[..closing], ref order, media, link, depth + 1, starting);
             else if (selectors.StartsWith("@layer", StringComparison.OrdinalIgnoreCase) &&
                      (selectors.Length == 6 || char.IsWhiteSpace(selectors[6])))
-                ReadRules(css[..closing], ref order, media, depth + 1, starting);
+                ReadRules(css[..closing], ref order, media, link, depth + 1, starting);
             else if (selectors.StartsWith("@keyframes", StringComparison.OrdinalIgnoreCase) && selectors.Length > 10 && char.IsWhiteSpace(selectors[10]))
                 ReadKeyframes(selectors[10..].Trim().ToString(), css[..closing], media);
             else if (selectors.StartsWith("@media", StringComparison.OrdinalIgnoreCase) && selectors.Length > 6 &&
                      (char.IsWhiteSpace(selectors[6]) || selectors[6] == '('))
-                ReadRules(css[..closing], ref order, [.. media, selectors[6..].Trim().ToString()], depth + 1, starting);
+                ReadRules(css[..closing], ref order, [.. media, selectors[6..].Trim().ToString()], link, depth + 1, starting);
             css = css[(closing + 1)..];
         }
     }
@@ -1520,7 +1524,8 @@ internal sealed partial class HtmlStyles
             case "display":
                 style.Display = ParseDisplay(keyword) ?? (keyword switch
                 {
-                    "flow-root" => HtmlDisplay.Block, "initial" or "unset" => HtmlDisplay.Inline,
+                    // Table wrappers participate in block flow, including empty clearfix pseudo-elements.
+                    "flow-root" or "table" => HtmlDisplay.Block, "initial" or "unset" => HtmlDisplay.Inline,
                     "inherit" => parent.Display, _ => style.Display
                 });
                 break;
@@ -1602,7 +1607,13 @@ internal sealed partial class HtmlStyles
                 style.BackgroundImage = inherit ? parent.BackgroundImage : keyword is "none" or "initial" or "unset" ? null : value;
                 break;
             case "background-size": style.BackgroundSize = inherit ? parent.BackgroundSize : keyword; break;
-            case "background-position": style.BackgroundPosition = inherit ? parent.BackgroundPosition : keyword; break;
+            case "background-position-x": style.BackgroundPositionX = inherit ? parent.BackgroundPositionX : keyword; break;
+            case "background-position-y": style.BackgroundPositionY = inherit ? parent.BackgroundPositionY : keyword; break;
+            case "background-position":
+                style.BackgroundPosition = inherit ? parent.BackgroundPosition : keyword;
+                style.BackgroundPositionX = inherit ? parent.BackgroundPositionX : null;
+                style.BackgroundPositionY = inherit ? parent.BackgroundPositionY : null;
+                break;
             case "background-repeat": style.BackgroundRepeat = inherit ? parent.BackgroundRepeat : keyword; break;
             case "background-clip": case "-webkit-background-clip":
                 style.BackgroundClipsToText = inherit ? parent.BackgroundClipsToText : keyword == "text";
@@ -1613,6 +1624,8 @@ internal sealed partial class HtmlStyles
                     style.BackgroundImage = inherit ? parent.BackgroundImage : keyword.Contains("url(") || keyword.Contains("-gradient(") ? value : null;
                     style.BackgroundSize = inherit ? parent.BackgroundSize : null;
                     style.BackgroundPosition = inherit ? parent.BackgroundPosition : null;
+                    style.BackgroundPositionX = inherit ? parent.BackgroundPositionX : null;
+                    style.BackgroundPositionY = inherit ? parent.BackgroundPositionY : null;
                     style.BackgroundRepeat = inherit ? parent.BackgroundRepeat : null;
                     style.BackgroundClipsToText = inherit && parent.BackgroundClipsToText;
                     if (!inherit && style.BackgroundImage is not null)
@@ -2641,6 +2654,7 @@ internal sealed partial class HtmlStyles
     private sealed record Rule(Compound[] Parts, char[] Combinators, int IdCount, int ClassCount, int TagCount,
         int Order, Declaration[] Declarations, string[] Media, string? Pseudo, bool Starting = false)
     {
+        internal IElement? Link { get; set; }
         internal string Key => Parts[^1].Key;
 
         internal static int Compare(Rule x, Rule y)

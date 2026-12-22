@@ -64,6 +64,7 @@ internal sealed partial class HtmlScriptHost
     {
         private RequestObject? _request;
         private bool _sending;
+        private bool _synchronous;
         public int ReadyState { get; private set; }
         public ResponseObject? Response { get; private set; }
         public string Text => ReadyState >= 3 ? Response?.Text ?? "" : "";
@@ -84,13 +85,15 @@ internal sealed partial class HtmlScriptHost
         public void Open(JsValue[] args)
         {
             if (args.Length < 2) throw TypeError("Expected a method and URL");
-            if (Arg(args, 2).Type != JsType.Undefined && !args[2].ToBoolean()) throw TypeError("Synchronous XMLHttpRequest is not supported");
+            var synchronous = Arg(args, 2).Type != JsType.Undefined && !args[2].ToBoolean();
             if (args.Skip(3).Take(2).Any(v => v.Type is not (JsType.Null or JsType.Undefined))) throw TypeError("Credentials are not supported");
             var init = new JsObject();
             init.DefineOwnProperty("method", PropertyDescriptor.Data(JsValue.From(args[0].ToJsString())));
             var request = host.CreateRequest(JsValue.From(args[1].ToJsString()), JsValue.From(init));
+            if (synchronous) host.RequireSynchronousXhrBrowser(request.Address);
             if (_sending) _request!.Signal.Cancel(AbortReason(JsValue.Undefined));
             _request = request;
+            _synchronous = synchronous;
             _sending = false;
             Response = null;
             if (ReadyState != 1) ChangeState(1);
@@ -106,6 +109,20 @@ internal sealed partial class HtmlScriptHost
             if (opened != _request) return;
             _request = request;
             _sending = true;
+            if (_synchronous)
+            {
+                // Synchronous send skips intermediate events. Network errors throw instead of
+                // dispatching error/loadend, and a successful load may itself reopen this XHR.
+                try { Response = host.FetchSynchronously(request, WithCredentials); }
+                catch
+                {
+                    _sending = false;
+                    ReadyState = 4;
+                    throw;
+                }
+                Finish(request, "load");
+                return;
+            }
             Fire("loadstart");
             if (_request != request || !_sending) return;
             try { host.StartFetch(request, value => Complete(request, AsResponse(value)), _ => Complete(request, null), withCredentials: WithCredentials); }

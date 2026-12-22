@@ -8,12 +8,13 @@ namespace ShoneHtml.AwAUI;
 
 public sealed partial class HtmlAwAUILayoutSurface
 {
-    private static void PaintScrollBars(DrawingContext dc, HtmlScrollRegion region, UiRect box)
+    private void PaintScrollBars(DrawingContext dc, HtmlScrollRegion region, UiRect box)
     {
+        var offset = region.Clamp(NestedOffset(region.Element));
         var w = region.BarY ? Math.Min(HtmlScrollRegion.BarSize, box.Width) : 0;
         var h = region.BarX ? Math.Min(HtmlScrollRegion.BarSize, box.Height) : 0;
-        if (w > 0) PaintScrollBar(dc, new(box.Right - w, box.Y, w, box.Height - h), true, box.Height + region.MaxY);
-        if (h > 0) PaintScrollBar(dc, new(box.X, box.Bottom - h, box.Width - w, h), false, box.Width + region.MaxX);
+        if (w > 0) PaintScrollBar(dc, new(box.Right - w, box.Y, w, box.Height - h), true, box.Height - h + region.MaxY, offset.Y);
+        if (h > 0) PaintScrollBar(dc, new(box.X, box.Bottom - h, box.Width - w, h), false, box.Width - w + region.MaxX, offset.X);
         if (w > 0 && h > 0) dc.FillRect(new UiRect(box.Right - w, box.Bottom - h, w, h), Color.FromRgb(250, 250, 250));
     }
 

@@ -72,6 +72,8 @@ internal sealed partial class HtmlScriptHost
                 var root = Root(e);
                 if (a.Length == 0) throw TypeError("Expected a tag name");
                 var tag = a[0].ToJsString();
+                if (root is DetachedXmlDocument || root.Owner is DetachedXmlDocument)
+                    return HtmlCollection(() => root.Descendants().OfType<IElement>().Where(element => tag == "*" || DomNodeName(element) == tag));
                 var matches = root is IDocument doc ? doc.GetElementsByTagName(tag) : ((IElement)root).GetElementsByTagName(tag);
                 return HtmlCollection(() => matches);
             });

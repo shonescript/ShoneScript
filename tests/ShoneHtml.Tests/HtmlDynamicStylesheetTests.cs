@@ -10,6 +10,39 @@ public sealed class HtmlDynamicStylesheetTests
     private static TaskCompletionSource Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
     private static Response Css(string css) => Response.Text(css, "text/css; charset=utf-8");
 
+    [Fact]
+    public async Task BackgroundUrlsUseTheWinningStylesheetsFinalAddressAndKeepSpriteOffsets()
+    {
+        const string css = "@media screen { div { height:18px; background:url('../images/arrows.png'); background-position-y:-18px } }";
+        await using var server = new BrowserHttpFixture(request => request.Target switch
+        {
+            "/" => Response.Text("""
+                <base href='/docs/'><link rel='stylesheet' href='theme.css'>
+                <style>#prev { background-position-x:-15px; background-color:white }</style>
+                <div id='prev'></div><div id='own' style='background:url(own.png)'></div>
+                """),
+            "/docs/theme.css" => Response.Redirect("/assets/style/base.css"),
+            "/assets/style/base.css" => Css(css),
+            _ => new Response("text/plain", [], "404 Not Found")
+        });
+        using var browser = new HtmlBrowser(new() { ScriptMode = HtmlBrowserScriptMode.TrustedInProcess });
+        await browser.NavigateAsync(server.Root).WaitAsync(Timeout);
+        await browser.RunAsync(() =>
+        {
+            var page = browser.Page!;
+            var layout = new HtmlLayout().Get(page.Document, page.Version, 320, static (_, _) => new Size(8, 16),
+                externalStyleSheet: page.GetExternalStyle);
+            var prev = Assert.Single(layout.Items, i => i.Element.Id == "prev").Backdrop!;
+            Assert.Equal("/assets/images/arrows.png", page.ResolveBackgroundAddress(prev.Sheet, "../images/arrows.png")?.AbsolutePath);
+            Assert.Equal(("-15px", "-18px"), (prev.PositionX, prev.PositionY));
+            var own = Assert.Single(layout.Items, i => i.Element.Id == "own").Backdrop!;
+            Assert.Equal("/docs/own.png", page.ResolveBackgroundAddress(own.Sheet, "own.png")?.AbsolutePath);
+            Assert.Null(own.PositionY);
+            Assert.Equal(css, page.GetStylesheets()[0].CssText);
+            return Task.CompletedTask;
+        });
+    }
+
     [Theory]
     [InlineData(2, 1024, 2, 2)]
     [InlineData(1, 1024, 2, 1)]

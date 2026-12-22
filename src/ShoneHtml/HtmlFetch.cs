@@ -133,13 +133,51 @@ internal sealed partial class HtmlScriptHost
                 }
             }
         }
-        if (Interlocked.Increment(ref _fetches) > 64)
-        {
-            Interlocked.Decrement(ref _fetches);
-            throw BudgetError("Page fetch limit exceeded");
-        }
+        ReserveFetch();
         if (original is not null && request.Text is not null) original.Used = true;
         _ = FetchAsync(browser, renderer, origin, request, headers, cross, trusted, preflight, resolve, reject, jar);
+    }
+
+    private void ReserveFetch()
+    {
+        if (Interlocked.Increment(ref _fetches) <= 64) return;
+        Interlocked.Decrement(ref _fetches);
+        throw BudgetError("Page fetch limit exceeded");
+    }
+
+    private HtmlBrowser RequireSynchronousXhrBrowser(Uri address)
+    {
+        if (!IsTrustedInProcess || _page.Browser is not { } browser || _page.Address is not { } origin ||
+            !HtmlResources.IsHttpAddress(origin) || !HtmlResources.SameOrigin(origin, address))
+            throw new JsException(NewDomException("SecurityError", "Synchronous XMLHttpRequest requires a trusted same-origin HTTP(S) page"));
+        return browser;
+    }
+
+    private ResponseObject FetchSynchronously(RequestObject request, bool withCredentials)
+    {
+        var browser = RequireSynchronousXhrBrowser(request.Address);
+        ReserveFetch();
+        try
+        {
+            if (!_page.ReserveImageRequest(browser.Options.MaximumPageResources))
+                throw new HttpRequestException("Page resource count limit exceeded");
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(_page.Lifetime, _activeScript, request.Signal.Token);
+            // Wait only on the context-free HTTP transport (ConfigureAwait(false) throughout
+            // HtmlResources). Never wait for a posted fetch completion or pump unrelated JS.
+            var response = browser.Resources.LoadAsync(request.Address, linked.Token, new HttpMethod(request.Method),
+                request.Bytes, headers: request.Headers.Fields,
+                allowRedirect: (_, next) => !withCredentials && request.Redirect == "follow" && HtmlResources.SameOrigin(request.Address, next),
+                xhrCookies: withCredentials ? browser.Resources.Cookies : null, includeCookies: false).GetAwaiter().GetResult();
+            linked.Token.ThrowIfCancellationRequested();
+            if (!_page.CountResourceBytes(response.Bytes.Length, browser.Options.MaximumPageResourceBytes))
+                throw new HttpRequestException("Page resource byte limit exceeded");
+            return CreateFetchResponse(response, FetchResponseBody(response, request.Method), "basic");
+        }
+        catch (Exception error) when (error is HttpRequestException or IOException or ArgumentException or InvalidOperationException)
+        {
+            throw new JsException(NewDomException("NetworkError", error.Message));
+        }
+        finally { Interlocked.Decrement(ref _fetches); }
     }
 
     private void BindBody(JsObject prototype)
@@ -290,18 +328,11 @@ internal sealed partial class HtmlScriptHost
             }
             var exposed = enforceCors && response.Headers.TryGetValue("Access-Control-Expose-Headers", out var names)
                 ? names.Split(',').Select(n => n.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase) : null;
-            var data = opaque || request.Method == "HEAD" || (int)response.Status is 204 or 205 or 304 ? null : response.Bytes.ToArray();
-            Post(() =>
-            {
-                var outputHeaders = new HeadersObject { Prototype = _headersPrototype, Immutable = true };
-                if (!opaque)
-                    foreach (var (name, value) in response.Headers)
-                        if (!IsCookieHeader(name) && (!enforceCors || SafeResponseHeaders.Contains(name) || exposed?.Contains(name) == true || jar is null && exposed?.Contains("*") == true))
-                            outputHeaders.Fields[name.ToLowerInvariant()] = value;
-                resolve(JsValue.From(new ResponseObject(data, outputHeaders, opaque ? "" : HtmlResources.WithoutFragment(response.Address).AbsoluteUri,
-                    opaque ? 0 : (int)response.Status, opaque ? "" : StatusText(response.Status), !opaque && response.Redirected,
-                    opaque ? "opaque" : cross ? "cors" : "basic") { Prototype = _responsePrototype }));
-            });
+            var data = opaque ? null : FetchResponseBody(response, request.Method);
+            var type = opaque ? "opaque" : cross ? "cors" : "basic";
+            bool Expose(string name) => !enforceCors || SafeResponseHeaders.Contains(name) || exposed?.Contains(name) == true ||
+                jar is null && exposed?.Contains("*") == true;
+            Post(() => resolve(JsValue.From(CreateFetchResponse(response, data, type, Expose))));
         }
         catch (OperationCanceledException) when (linked.IsCancellationRequested) { Post(() => reject(request.Signal.Reason)); }
         catch (Exception error) when (error is HttpRequestException or IOException or ArgumentException or InvalidOperationException)
@@ -315,6 +346,22 @@ internal sealed partial class HtmlScriptHost
                 if (request.Signal.Canceled) reject(request.Signal.Reason); else settle();
             })) Interlocked.Decrement(ref _fetches);
         }
+    }
+
+    private static byte[]? FetchResponseBody(HtmlResource response, string method) =>
+        method == "HEAD" || (int)response.Status is 204 or 205 or 304 ? null : response.Bytes.ToArray();
+
+    private ResponseObject CreateFetchResponse(HtmlResource response, byte[]? data, string type, Func<string, bool>? expose = null)
+    {
+        var opaque = type == "opaque";
+        var outputHeaders = new HeadersObject { Prototype = _headersPrototype, Immutable = true };
+        if (!opaque)
+            foreach (var (name, value) in response.Headers)
+                if (!IsCookieHeader(name) && (expose is null || expose(name)))
+                    outputHeaders.Fields[name.ToLowerInvariant()] = value;
+        return new ResponseObject(data, outputHeaders, opaque ? "" : HtmlResources.WithoutFragment(response.Address).AbsoluteUri,
+            opaque ? 0 : (int)response.Status, opaque ? "" : StatusText(response.Status), !opaque && response.Redirected, type)
+            { Prototype = _responsePrototype };
     }
 
     private RequestObject CreateRequest(JsValue input, JsValue options)
