@@ -2,14 +2,6 @@
 
 ShoneScript 是基于 .NET 11 和 C# 编写的脚本解释器，支持 ShoneJs（面向AI、数据、文档节点的JavaScript/JSON/JSON5超集扩展语言，同时默认接受支持范围内的 TypeScript 语法）、Python (3.15)、Scheme 风格 Lisp、Lua 5.4 风格脚本和 Prolog 核心子集。可通过命令行运行，也可以嵌入 .NET 应用。TypeScript 类型语法只参与解析，不做静态类型检查，运行时按 JavaScript 语义执行。
 
-## ShoneHtml
-随着本项目脚本功能与性能的增强，项目尝试为脚本提供宿主，从而实现了纯托管的轻量化Html解析运行组件，兼容常用的html5标准（除了webgl、重媒体等高级特性）。
-[ShoneHtml](src/ShoneHtml)，可在 .NET 应用中解析 HTML/MD/ShoneJs文档、执行页面脚本并读写 DOM。需要显示网页时，可使用共享布局引擎和 AwAUI 控件。参见 [桌面示例](#运行-shonehtml-桌面示例) 和 [宿主 API](#shonehtml-宿主-api)。
-
-## ShoneBrowser
-为了验证ShoneHtml能力，本项目增加了ShoneBrowser示例，支持切换WebView与轻量化两大模式，同时在轻量化模式中还支持切换 ClearScriptV8、Jaunt、ShoneJs三种javascript引擎，用于验证轻量化浏览器的开发。
-<img width="1381" height="857" alt="image" src="https://github.com/user-attachments/assets/4b2d0b2d-f442-4163-9968-d0dba0a84a3f" />
-
 ## 快速开始 JavaScript
 
 在仓库根目录使用 [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0) 运行以下命令。ShoneJS 是 JavaScript、JSON 和 JSON5 的严格超集，默认也接受支持范围内的 TypeScript 语法。
@@ -28,10 +20,8 @@ dotnet run --project samples/ShoneScript.Cli < script.js
 
 单次执行成功时退出码为 `0`，脚本出错时为 `1`，命令用法错误时为 `2`。错误诊断写入标准错误流。运行 `dotnet run --project samples/ShoneScript.Cli -- --help` 可查看参数。
 
-## ShoneJs 与 Jaunt.X 语言
+## ShoneJs 语言
 ShoneJs 是最早开发的面向AI和数据的动态可计算语言，也是面向声明式文档节点的JavaScript/JSON/JSON5超集扩展。ShoneJs 保持为 JavaScript、JSON 和 JSON5 的严格超集：这些格式的输入都可以直接解析运行；ShoneJS 的扩展语法不保证能被它们反向解析。JavaScript 的对象字段使用 `:`，对象简写和解构默认值遵循 JavaScript 规则，语句分号遵循 JavaScript 的自动插入规则。
-随着功能的增加，发现 ShoneJs 的解析运行性能，远远落后于支持 AOT 的 Jaunt 引擎。为此在 Jaunt 项目分支的基础上，扩展了 ShoneJs 已验证内容，形成了 Jaunt.X (详见独立项目 https://github.com/shonescript/Jaunt.X)。在本项目中使用 git submodule 进行集成。
-ShoneJs 与 Jaunt.X 都符合javascript标准，扩展范围也保持一致，最大差异在内部实现方式和性能。今后维护的重点将转向 Jaunt.X 。
 
 ### JSON 对象与数组
 
@@ -198,18 +188,6 @@ X = carol.
 
 没有变量绑定的成功解输出 `true.`；没有解时输出 `false.` 并返回退出码 `1`。有解时退出码为 `0`；语法、运行时或文件读取错误写入 stderr，退出码为 `1`，用法错误为 `2`。
 
-## 运行 ShoneHtml 桌面示例
-
-在仓库根目录运行 [AwAUI 浏览器示例](samples/ShoneHtml.AwAUI.Demo)，使用 ShoneHtml 渲染页面，并指定 ShoneJs 执行脚本：
-
-```bash
-dotnet run --project samples/ShoneHtml.AwAUI.Demo -c Release -- --engine shone
-```
-
-`--engine` 可选 `shone`、`jaunt` 或 `v8`（示例默认值）。用 `--url` 指定启动地址。在 Windows 上，还可用 `--system` 切换到系统 WebView 进行对比。
-
-**仅用此示例打开可信页面。** 示例的 ShoneHtml 模式在宿主进程中执行脚本，并允许跨域请求。这与 `HtmlBrowser` 的默认策略不同。
-
 ## 嵌入 .NET 应用
 
 ### JavaScript 和 TypeScript 宿主 API
@@ -229,27 +207,6 @@ Console.WriteLine(engine.Execute(script)); // 42
 一次性求值可用 `JsEngine.Evaluate`。宿主可在作业检查点调用 `JsEngine.DrainJobs()` 执行待处理的 Promise 作业，CLI 会在每次成功求值后调用它。需要独立的全局环境时，创建单独的 `JsEngine` 实例。
 
 `JsEngine.Evaluate`、`ParseScript` 和 `eval` 默认接受标准 JavaScript 与支持的 TypeScript 语法。`EvaluateTypeScript`、`ParseTypeScript` 和 `ExecuteTypeScript` 保留为显式 API；它们同样不运行静态类型检查。
-
-### ShoneHtml 宿主 API
-
-给宿主项目添加对 [ShoneHtml 项目](src/ShoneHtml/ShoneHtml.csproj) 的引用。以下示例无需创建窗口：页面脚本计算结果，C# 再从 DOM 中读取它。
-
-```csharp
-using ShoneHtml;
-
-using var page = HtmlPage.Parse("""
-    <output id="result"></output>
-    <script>document.getElementById('result').textContent = String(6 * 7);</script>
-    """);
-
-Console.WriteLine(page.Document.QuerySelector("#result")?.TextContent); // 42
-```
-
-`HtmlPage.Parse` 先用 AngleSharp 构建完整的 DOM，再按文档顺序执行内联经典脚本，不加载外部脚本，也不执行模块脚本。默认引擎为 ShoneJs；可通过 `HtmlPageOptions.ScriptEngine` 选择 `JsEngineEnum.Jaunt` 或 `JsEngineEnum.ClearScriptV8`，后者需要对应平台的 ClearScript V8 原生包。只需提取内容或输入不可信时，请传入 `new HtmlPageOptions { EnableScripts = false }` 作为第二个参数。
-
-需要加载外部资源或管理浏览历史时，使用 `HtmlBrowser.NavigateAsync` 打开网址，或用 `LoadHtmlAsync` 加载 HTML 字符串。当前版本尚未启用隔离渲染器，因此默认配置（`Auto`）和 `Isolated` 模式只渲染页面，不执行脚本。仅对可信内容使用 `TrustedInProcess`。请在页面所属线程上访问 `page.Document`，并在使用完毕后释放页面或浏览器。
-
-在 AwAUI 中显示页面时，引用 [ShoneHtml.AwAUI](src/ShoneHtml.AwAUI/ShoneHtml.AwAUI.csproj)。`HtmlBrowserView` 可以直接接收可信 HTML 字符串，也可以显示已有的 `HtmlPage` 或 `HtmlBrowser`。
 
 ### Lisp 和 Lua 宿主 API
 
@@ -364,26 +321,16 @@ dotnet test tests/ShoneHtml.AwAUI.Tests -c Release
 | --- | --- |
 | [ShoneJs](src/ShoneJS) | JavaScript 和 TypeScript 宿主 API、语法前端、解释器及内建对象。 |
 | [`samples/ShoneScript.Cli`](samples/ShoneScript.Cli) | ShoneJS 交互模式和多语言单次执行入口。 |
-| [`src/ShoneHtml`](src/ShoneHtml) | HTML 解析、DOM 与脚本交互、样式计算、资源加载和页面导航。 |
-| [`src/ShoneHtml.Layout`](src/ShoneHtml.Layout) | 共享布局引擎，负责文本排版、分栏和表格布局等。 |
-| [`src/ShoneHtml.AwAUI`](src/ShoneHtml.AwAUI) | AwAUI 页面绘制与输入交互。 |
-| [`src/ShoneHtml.Worker`](src/ShoneHtml.Worker) | Windows 隔离渲染子进程入口，由宿主调用。 |
-| [`samples/ShoneHtml.AwAUI.Demo`](samples/ShoneHtml.AwAUI.Demo) | 可切换脚本引擎和系统 WebView 的桌面浏览器示例。 |
 | [`src/ShonePy`](src/ShonePy) | Python 前端、解释器、宿主 API 和基础值转换。 |
 | [`src/ShoneLisp`](src/ShoneLisp) | Scheme 风格读取器、解释器及宿主 API。 |
 | [`src/ShoneLua`](src/ShoneLua) | Lua 风格语法前端、解释器及宿主 API。 |
 | [`src/ShoneProlog`](src/ShoneProlog) | Prolog 语法前端、统一与回溯搜索、宿主 API。 |
-| [`tests/ShoneHtml.Tests`](tests/ShoneHtml.Tests) | DOM、脚本、资源加载、样式和布局测试。 |
-| [`tests/ShoneHtml.AwAUI.Tests`](tests/ShoneHtml.AwAUI.Tests) | AwAUI 渲染与交互测试。 |
 | [`tests/ShonePy.Tests`](tests/ShonePy.Tests) | Python 解释执行及跨语言值转换测试。 |
 | [`tests/ShoneLisp.Tests`](tests/ShoneLisp.Tests) | Lisp 语法、运行时和宿主 API 测试。 |
 | [`tests/ShoneLua.Tests`](tests/ShoneLua.Tests) | Lua 语法、运行时、宿主 API 和 Lisp/Lua CLI 集成测试。 |
 | [`tests/ShoneProlog.Tests`](tests/ShoneProlog.Tests) | Prolog 查询与 CLI 集成测试。 |
 | [ShoneJs 单元测试](tests/ShoneJS.Tests) | xUnit 语法、运行时和宿主集成测试。 |
 | [ShoneJs Test262 runner](tests/ShoneJS.Test262) | 固定版本的 Test262 smoke 清单、上游语料及 runner。 |
-| [`tools/ShoneHtml.SiteSmoke`](tools/ShoneHtml.SiteSmoke) | 禁用脚本，联网检查预设站点的导航和资源加载。 |
-| [`tools/ShoneHtml.SiteCompare`](tools/ShoneHtml.SiteCompare) | 对比 V8 与 ShoneJs 加载站点后的 DOM、布局和脚本错误。仅用于可信站点。 |
-| [`tools/ShoneHtml.HtmlDiff`](tools/ShoneHtml.HtmlDiff) | 对比 ShoneHtml 与本机无头 Edge 或 Chrome 的测试页面指标和截图。 |
 
 ## 许可
 
