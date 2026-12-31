@@ -20,10 +20,10 @@
 
   <!-- Jaunt is the fully managed third engine under comparison; same source reference as ShoneHtml. -->
   <ItemGroup>
-    <ProjectReference Include="../../Jaunt.X/src/Jaunt/Jaunt.csproj" />
     <PackageReference Include="Microsoft.ICU.ICU4C.Runtime" Version="72.1.0.3" Condition="'$(OS)' == 'Windows_NT'" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\..\Shone.Jaunt\src\Jaunt\Jaunt.csproj" />
     <ProjectReference Include="..\..\src\ShoneJs\ShoneJs.csproj" />
   </ItemGroup>
 
