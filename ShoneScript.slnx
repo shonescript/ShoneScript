@@ -7,21 +7,10 @@
   <Folder Name="/benchmarks/">
     <Project Path="benchmarks/ShoneScript.Benchmarks/ShoneScript.Benchmarks.csproj" />
   </Folder>
-  <Folder Name="/Jaunt/">
-    <Project Path="../Shone.Jaunt/src/Jaunt.Generators/Jaunt.Generators.csproj" />
-    <Project Path="../Shone.Jaunt/src/Jaunt.Jit/Jaunt.Jit.csproj" />
-    <Project Path="../Shone.Jaunt/src/Jaunt/Jaunt.csproj" />
-  </Folder>
   <Folder Name="/samples/">
-    <Project Path="samples/ShoneHtml.AwAUI.Demo/ShoneHtml.AwAUI.Demo.csproj" />
     <Project Path="samples/ShoneScript.Cli/ShoneScript.Cli.csproj" />
   </Folder>
   <Folder Name="/src/">
-    <Project Path="src/ShoneBrowser/ShoneHtml.Win.csproj" />
-    <Project Path="src/ShoneHtml.AwAUI/ShoneHtml.AwAUI.csproj" />
-    <Project Path="src/ShoneHtml.Layout/ShoneHtml.Layout.csproj" />
-    <Project Path="src/ShoneHtml.Worker/ShoneHtml.Worker.csproj" />
-    <Project Path="src/ShoneHtml/ShoneHtml.csproj" />
     <Project Path="src/ShoneJs/ShoneJs.csproj" />
     <Project Path="src/ShoneLisp/ShoneLisp.csproj" />
     <Project Path="src/ShoneLua/ShoneLua.csproj" />
@@ -30,21 +19,12 @@
     <Project Path="src/ShoneSharp/ShoneCs.csproj" />
   </Folder>
   <Folder Name="/tests/">
-    <Project Path="Jaunt.X/tests/Jaunt.Tests/Jaunt.Tests.csproj" />
     <Project Path="tests/ShoneCs.Tests/ShoneCs.Tests.csproj" />
-    <Project Path="tests/ShoneHtml.AwAUI.Tests/ShoneHtml.AwAUI.Tests.csproj" />
-    <Project Path="tests/ShoneHtml.Tests/ShoneHtml.Tests.csproj" />
     <Project Path="tests/ShoneJs.Test262/ShoneJs.Test262.csproj" />
     <Project Path="tests/ShoneJs.Tests/ShoneJs.Tests.csproj" />
     <Project Path="tests/ShoneLisp.Tests/ShoneLisp.Tests.csproj" />
     <Project Path="tests/ShoneLua.Tests/ShoneLua.Tests.csproj" />
     <Project Path="tests/ShoneProlog.Tests/ShoneProlog.Tests.csproj" />
     <Project Path="tests/ShonePy.Tests/ShonePy.Tests.csproj" />
-  </Folder>
-  <Folder Name="/tools/">
-    <Project Path="tools/ShoneHtml.HtmlDiff/ShoneHtml.HtmlDiff.csproj" />
-    <Project Path="tools/ShoneHtml.JsDiff/ShoneHtml.JsDiff.csproj" />
-    <Project Path="tools/ShoneHtml.SiteCompare/ShoneHtml.SiteCompare.csproj" />
-    <Project Path="tools/ShoneHtml.SiteSmoke/ShoneHtml.SiteSmoke.csproj" />
   </Folder>
 </Solution>
