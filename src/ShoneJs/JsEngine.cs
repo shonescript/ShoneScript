@@ -78,6 +78,15 @@ public sealed class JsEngineOptions
 
     /// <summary>Captures bounded snapshots on depth guard exceptions. Read when the engine is created.</summary>
     public bool CaptureDepthDiagnostics { get; set; }
+
+    /// <summary>Installs the Node-compatible require loader when the engine is created.</summary>
+    public bool EnableNodeCoreModules { get; set; } = true;
+
+    /// <summary>Optional root directory used to constrain Node fs calls.</summary>
+    public string? NodeFileSystemRoot { get; set; }
+
+    /// <summary>Allows Node net/http/https modules to create network connections.</summary>
+    public bool EnableNodeNetworkAccess { get; set; } = true;
 }
 
 /// <summary>A parsed JavaScript script that can be passed to <see cref="JsEngine.Execute"/>.</summary>
@@ -134,7 +143,13 @@ public sealed class JsEngine : IJavaScriptEngine
         _interpreter = new Interpreter(Options.EnableBigFloat, Options.IsolateSymbolRegistry, Options.EnableStructuredClone,
             Options.CaptureDepthDiagnostics);
         _interpreter.InitializeEval();
+        if (Options.EnableNodeCoreModules)
+            NodeCoreModules.Install(this, Options.NodeFileSystemRoot, Console.Out, Console.Error, Options.EnableNodeNetworkAccess);
     }
+
+    /// <summary>Installs Node-compatible core modules into this engine's global realm.</summary>
+    public void InstallNodeCoreModules(string? fileSystemRoot = null, TextWriter? output = null, TextWriter? error = null,
+        bool enableNetworkAccess = true) => NodeCoreModules.Install(this, fileSystemRoot, output, error, enableNetworkAccess);
 
     /// <summary>Parses ShoneJS without executing it. Supports standalone object roots and TypeScript syntax. Assignment statements require an explicit semicolon.</summary>
     public JsParsedScript ParseScript(string source) => ParseScript(source, cancellationToken: default);

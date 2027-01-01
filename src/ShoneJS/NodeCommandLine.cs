@@ -15,6 +15,10 @@ public sealed class NodeCommandLineOptions
     public TextWriter Error { get; init; } = Console.Error;
     public TextReader Input { get; init; } = Console.In;
     public JsEngineOptions EngineOptions { get; init; } = new();
+    /// <summary>Optional root limiting file-system APIs exposed by the Node modules.</summary>
+    public string? FileSystemRoot { get; init; }
+    /// <summary>Enables network-backed core modules. It defaults to enabled for Node compatibility.</summary>
+    public bool EnableNetworkAccess { get; init; } = true;
 }
 
 /// <summary>Captured output from an external command.</summary>
@@ -98,7 +102,8 @@ public static class NodeCommandLine
         {
             var scriptArguments = isInline ? command.Skip(2) : command.Skip(1);
             var args = (isInline ? new[] { "node" } : new[] { "node", fileName }).Concat(scriptArguments).Select(JsValue.From).ToArray();
-            engine.SetGlobal("process", JsValue.From(CreateProcessObject(args)));
+            engine.SetGlobal("process", JsValue.From(CreateProcessObject(args, engine)));
+            NodeCoreModules.Install(engine, options.FileSystemRoot, options.Output, options.Error, options.EnableNetworkAccess);
             InstallConsole(engine, options.Output, options.Error);
             var result = engine.EvaluateScript(source, fileName == "<stdin>" || fileName == "<command>" ? null : new Uri(Path.GetFullPath(fileName)));
             engine.DrainJobs();
@@ -154,7 +159,7 @@ public static class NodeCommandLine
         return new NodeExternalProcessResult(process.ExitCode, await output.ConfigureAwait(false), await error.ConfigureAwait(false));
     }
 
-    private static JsObject CreateProcessObject(JsValue[] argv)
+    private static JsObject CreateProcessObject(JsValue[] argv, JsEngine engine)
     {
         var process = new JsObject();
         var args = new JsArray();
@@ -166,6 +171,21 @@ public static class NodeCommandLine
                 environment.DefineOwnProperty(name, PropertyDescriptor.Data(JsValue.From(entry.Value.ToString()!), writable: true, enumerable: true, configurable: true));
         process.DefineOwnProperty("env", PropertyDescriptor.Data(JsValue.From(environment), writable: true, configurable: true));
         process.DefineOwnProperty("cwd", PropertyDescriptor.Data(JsValue.From(new JsFunction(_ => JsValue.From(Environment.CurrentDirectory))), writable: true, configurable: true));
+        process.DefineOwnProperty("chdir", PropertyDescriptor.Data(JsValue.From(new JsFunction(args =>
+        {
+            if (args.Length == 0) throw new NodeExitException(1);
+            Environment.CurrentDirectory = args[0].ToJsString();
+            return JsValue.Undefined;
+        })), writable: true, configurable: true));
+        process.DefineOwnProperty("platform", PropertyDescriptor.Data(JsValue.From(Environment.OSVersion.Platform.ToString().ToLowerInvariant()), writable: false, configurable: true));
+        process.DefineOwnProperty("version", PropertyDescriptor.Data(JsValue.From("v24.0.0-shone"), writable: false, configurable: true));
+        process.DefineOwnProperty("pid", PropertyDescriptor.Data(JsValue.From((double)Environment.ProcessId), writable: false, configurable: true));
+        process.DefineOwnProperty("nextTick", PropertyDescriptor.Data(JsValue.From(new JsFunction(args =>
+        {
+            if (args.FirstOrDefault().Data is JsFunction callback)
+                engine.EnqueueMicrotask(() => callback.Call(JsValue.Undefined, args.Skip(1).ToArray()));
+            return JsValue.Undefined;
+        })), writable: true, configurable: true));
         process.DefineOwnProperty("exitCode", PropertyDescriptor.Data(JsValue.From(0d), writable: true, configurable: true));
         process.DefineOwnProperty("exit", PropertyDescriptor.Data(JsValue.From(new JsFunction(args =>
         {
