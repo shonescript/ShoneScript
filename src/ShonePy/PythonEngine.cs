@@ -14,6 +14,10 @@ public sealed class PythonOptions
     public CancellationToken CancellationToken { get; set; }
     /// <summary>Explicit source module roots. An empty list prevents filesystem lookups, including for package children.</summary>
     public IList<string> SearchPaths { get; } = new List<string>();
+    /// <summary>Command-line arguments exposed through <c>sys.argv</c>.</summary>
+    public IList<string> Arguments { get; } = new List<string>();
+    /// <summary>Script name exposed through <c>sys.argv[0]</c> when no arguments are supplied.</summary>
+    public string ScriptName { get; set; } = "python";
 }
 
 public sealed class ParsedPythonScript

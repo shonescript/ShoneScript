@@ -150,8 +150,26 @@ public sealed class JsEngine : IJavaScriptEngine
         var token = linked?.Token ?? (cancellationToken.CanBeCanceled ? cancellationToken : Options.CancellationToken);
         var parser = new Parser(Lexer.CreateForParser(source, token, allowHtmlComments: true), forceStrict: forceStrict,
             typeScript: true, cancellationToken: token);
-        var statements = parser.ParseTypeScript();
-        return new JsParsedScript(statements, parser.IsStrict);
+        try
+        {
+            var statements = parser.ParseTypeScript();
+            return new JsParsedScript(statements, parser.IsStrict);
+        }
+        catch (JsSyntaxException original)
+        {
+            // Jaunt-compatible formulas are a fallback grammar. Ordinary
+            // ECMAScript always keeps precedence when it parses successfully.
+            var rewritten = FormulaExpressions.Rewrite(source);
+            if (rewritten == source) throw;
+            var formulaParser = new Parser(Lexer.CreateForParser(rewritten, token, allowHtmlComments: true), forceStrict: forceStrict,
+                typeScript: true, cancellationToken: token);
+            try
+            {
+                var statements = formulaParser.ParseTypeScript();
+                return new JsParsedScript(statements, formulaParser.IsStrict);
+            }
+            catch (JsSyntaxException) { throw original; }
+        }
     }
 
     /// <summary>Executes a parsed script and returns its completion value.</summary>

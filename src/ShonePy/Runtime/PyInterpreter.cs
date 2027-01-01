@@ -486,7 +486,7 @@ public sealed partial class PyInterpreter
     private PyDict ImportModule(string name)
     {
         if (_managedModules.TryGetValue(name, out var module)) return module;
-        try { module = PyModules.Import(name); }
+        try { module = PyModules.Import(name, _options.ScriptName, _options.Arguments); }
         catch (PythonException error) when (error.ErrorName == "ModuleNotFoundError") { return _moduleLoader.Import(name); }
         _managedModules.Add(name, module);
         return module;

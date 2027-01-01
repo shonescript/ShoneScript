@@ -9,7 +9,7 @@ namespace ShonePy.Modules;
 
 internal static class PyModules
 {
-    public static PyDict Import(string name) => name switch
+    public static PyDict Import(string name, string? scriptName = null, IEnumerable<string>? arguments = null) => name switch
     {
         "math" => MathModule(),
         "bigfloat" => PyBigFloatModule.CreateModule(),
@@ -20,7 +20,7 @@ internal static class PyModules
         "collections" => PyCollectionsModule.CreateModule(),
         "datetime" => PyDateTimeModule.CreateModule(),
         "typing" => PyTypingModule.CreateModule(),
-        "sys" => SysModule(),
+        "sys" => SysModule(scriptName, arguments),
         _ => throw new PythonException("ModuleNotFoundError", $"No module named '{name}'")
     };
 
@@ -170,7 +170,7 @@ internal static class PyModules
         return module;
     }
 
-    private static PyDict SysModule()
+    private static PyDict SysModule(string? scriptName, IEnumerable<string>? arguments)
     {
         var module = new PyDict();
         module[PyValue.From("version")] = PyValue.From("ShonePy (Python 3.15 target, partial implementation)");
@@ -182,6 +182,7 @@ internal static class PyModules
             : Environment.OSVersion.Platform.ToString().ToLowerInvariant();
         module[PyValue.From("platform")] = PyValue.From(platform);
         module[PyValue.From("maxsize")] = PyValue.From((long)nint.MaxValue);
+        module[PyValue.From("argv")] = PyValue.From(new PyList((new[] { scriptName ?? "python" }).Concat(arguments ?? []).Select(PyValue.From)));
         return module;
     }
 

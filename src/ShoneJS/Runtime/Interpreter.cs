@@ -111,6 +111,18 @@ public sealed partial class Interpreter
             Console.WriteLine(string.Join(" ", args.Select(x => x.ToJsString())));
             return JsValue.Undefined;
         })));
+        var console = new JsObject();
+        console.DefineOwnProperty("log", PropertyDescriptor.Data(JsValue.From(new JsFunction(args =>
+        {
+            Console.WriteLine(string.Join(" ", args.Select(x => x.ToJsString())));
+            return JsValue.Undefined;
+        })), writable: true, configurable: true));
+        console.DefineOwnProperty("error", PropertyDescriptor.Data(JsValue.From(new JsFunction(args =>
+        {
+            Console.Error.WriteLine(string.Join(" ", args.Select(x => x.ToJsString())));
+            return JsValue.Undefined;
+        })), writable: true, configurable: true));
+        SetGlobal("console", JsValue.From(console));
         _primitives = new Builtins.PrimitiveBuiltins(SetGlobal, _objectPrototype, _arrayPrototype, _regularExpressions, symbolPrototype);
         var bigInt = new JsFunction(args => ToBigInt(args.Length == 0 ? JsValue.Undefined : args[0]), 1);
         bigInt.DefineOwnProperty("name", PropertyDescriptor.Data(JsValue.From("BigInt"), configurable: true));

@@ -19,6 +19,8 @@ const string usage = """
            ShoneScript --lisp [-e <script>]
            ShoneScript --lua [-e <script>]
            ShoneScript --prolog [-e <query>] [<file>]
+           ShoneScript node [-e <script> | <file.js>]
+           ShoneScript python [-c <script> | <file.py>]
            ShoneScript -h | --help
     Pipe a complete script to stdin or use the JavaScript prompt with no arguments.
     """;
@@ -52,6 +54,14 @@ if (args is ["-h" or "--help"])
     return 0;
 }
 
+// Keep the familiar `python script.py` spelling available for agents that
+// invoke this host as a command runner. Python source is interpreted in the
+// current process. Package managers and other tools remain external commands.
+if (args.Length > 0 && PythonCommandLine.IsPythonCommand(args[0]))
+    return PythonCommandLine.RunCommand(args);
+if (args.Length > 0 && NodeCommandLine.IsNodeCommand(args[0]))
+    return NodeCommandLine.RunCommand(args);
+
 if (language is not null)
 {
     if (language == "--prolog")
@@ -66,6 +76,8 @@ if (language is not null)
         if (args is ["-e", var script]) return EvaluateScript(language, script, "<command>");
         if (args.Length == 0 && Console.IsInputRedirected)
             return EvaluateInput((source, fileName) => EvaluateScript(language, source, fileName));
+        if (language == "--py" && args is [var file])
+            return PythonCommandLine.Run(["python", file]);
     }
     Console.Error.WriteLine(usage);
     return 2;
